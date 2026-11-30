@@ -231,17 +231,27 @@ def _is_bare_decision_ask(text: str) -> bool:
 # 呈报必须带「我的建议和理由」。建议信号为固定用词，可枚举；无选项标签的
 # 问事实型开放问题（「绑哪个项目空间？」）不属执法面。
 _ADVICE_WORDS = ("建议", "推荐", "倾向")
+# 是非题拍板的固定问法（问「做不做」而非问事实）；问事实的开放问题不在其中
+_YES_NO_ASKS = (
+    "是否执行", "是否继续", "是否删除", "是否发布", "是否覆盖", "是否提交",
+    "是否推送", "是否开工", "是否推进", "要不要执行", "要不要继续",
+    "执行吗", "继续吗", "删吗", "做吗",
+)
 
 
 def _is_decision_ask_without_advice(text: str) -> bool:
     """Contract: Preconditions: text 为 str（可空）；Postconditions: 拍板请求
-    信号、已定义的选项标签共存且全文无建议信号时返回 True，否则 False。"""
+    信号存在、全文无建议信号，且（已定义的选项标签共存 或 含是非题问法）时
+    返回 True，否则 False。"""
     if not text:
         return False
-    return bool(_DECISION_ASK_RE.search(text)
-                and _OPTION_LABEL_RE.search(text)
-                and _has_option_definitions(text)
-                and not any(word in text for word in _ADVICE_WORDS))
+    if not _DECISION_ASK_RE.search(text):
+        return False
+    if any(word in text for word in _ADVICE_WORDS):
+        return False
+    if _OPTION_LABEL_RE.search(text) and _has_option_definitions(text):
+        return True
+    return any(ask in text for ask in _YES_NO_ASKS)
 
 
 def _is_pushback(text: str) -> bool:

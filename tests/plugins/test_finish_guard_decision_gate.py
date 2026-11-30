@@ -94,6 +94,21 @@ def test_open_question_without_options_never_advice_flagged() -> None:
     assert fg._is_decision_ask_without_advice(response) is False  # 期望: 无选项=不命中
 
 
+def test_yes_no_decision_without_advice_nudged() -> None:
+    """是非题拍板（是否执行/要不要继续）没给建议 → 同样命中。"""
+    response = "修复已备好，但会覆盖生产库，属不可逆操作，必须先确认：是否执行。默认动作=不回复则不执行。"
+    assert fg._is_decision_ask_without_advice(response) is True  # 期望: 是非题无建议=命中
+
+
+def test_yes_no_decision_with_advice_pass() -> None:
+    """是非题拍板写明建议与理由 → 放行。"""
+    response = (
+        "修复已备好，但会覆盖生产库，属不可逆操作，必须先确认：是否执行。"
+        "我建议执行，理由是已备份可回滚；默认动作=不回复则不执行。"
+    )
+    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 有建议=不命中
+
+
 def test_execution_report_not_flagged() -> None:
     """执行汇报含「方案 A」字样但无拍板请求信号 → 不触发（返回 None）。"""
     out = fg._transform_llm_output(
