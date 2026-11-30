@@ -112,3 +112,18 @@ def test_readonly_delegates_to_shared_semantics() -> None:
     assert error_discipline._is_readonly_terminal("ssh deploy@10.0.0.4 'tail -n 80 /var/log/app/error.log'") is True
     assert error_discipline._is_readonly_terminal("docker logs app 2>&1 | tail -50") is True
     assert error_discipline._is_readonly_terminal("cat app.log > out.txt") is False
+
+
+def test_null_exit_code_is_unknown_not_a_format_error(caplog) -> None:
+    """`{"exit_code": null, "error": "process killed"}` 是合法的「退出码未知」,不得报格式错误。"""
+    import logging
+
+    body = '{"output": "", "exit_code": null, "error": "process killed"}'
+    with caplog.at_level(logging.WARNING, logger="plugins.discipline.error_discipline"):
+        assert error_discipline._extract_exit_code(body) is None  # 期望: 未知即 None
+    assert "malformed JSON" not in caplog.text  # 期望: 空值不是格式错误
+    assert error_discipline._extract_exit_code('{"exit_code": 2}') == 2  # 期望: 正常整数不受影响
+    assert error_discipline._extract_exit_code('{"exit_code": "3"}') == 3  # 期望: 字符串数字仍被接受
+    with caplog.at_level(logging.WARNING, logger="plugins.discipline.error_discipline"):
+        assert error_discipline._extract_exit_code('{"exit_code": true}') is None  # 期望: 布尔不是退出码
+    assert "malformed JSON" not in caplog.text

@@ -96,7 +96,8 @@ def _extract_exit_code(text: str) -> int | None:
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             obj = json.loads(stripped)
-            if isinstance(obj, dict) and "exit_code" in obj:
+            # JSON null / bool 的 exit_code 表示未知:不是格式错误,落到后面的格式继续找。
+            if isinstance(obj, dict) and "exit_code" in obj and not isinstance(obj["exit_code"], (type(None), bool)):
                 return int(obj["exit_code"])
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
             logger.warning("exit_code extraction: malformed JSON in result: %s", exc)
