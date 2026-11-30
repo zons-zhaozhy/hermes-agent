@@ -8,7 +8,11 @@
 #
 # Usage:
 #   drive-dmg-install.sh --app-bin <path> --install-dir <path> \
-#     [--install-timeout-secs 2700] [--proof-dir <dir>]
+#     [--install-timeout-secs 2700] [--proof-dir <dir>] \
+#     [--applications-dir /Applications]
+#
+# --applications-dir is where a drag-to-Install copy of Hermes.app may land; tests
+# point it at an empty directory so a previously installed app cannot satisfy the check.
 #
 # Exit 0: install landed. Non-zero: click never registered or the install
 # never landed; desktop screenshots in --proof-dir say which.
@@ -18,12 +22,14 @@ APP_BIN=""
 INSTALL_DIR=""
 INSTALL_TIMEOUT_SECS=2700
 PROOF_DIR="."
+APPLICATIONS_DIR="/Applications"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --app-bin) APP_BIN="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
     --install-timeout-secs) INSTALL_TIMEOUT_SECS="$2"; shift 2 ;;
     --proof-dir) PROOF_DIR="$2"; shift 2 ;;
+    --applications-dir) APPLICATIONS_DIR="$2"; shift 2 ;;
     *) echo "error: unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -110,7 +116,7 @@ installed_app() {
   for cand in \
     "$INSTALL_DIR/apps/desktop/release/mac-arm64/Hermes.app" \
     "$INSTALL_DIR/apps/desktop/release/mac/Hermes.app" \
-    "/Applications/Hermes.app"; do
+    "$APPLICATIONS_DIR/Hermes.app"; do
     [ -d "$cand" ] && return 0
   done
   return 1

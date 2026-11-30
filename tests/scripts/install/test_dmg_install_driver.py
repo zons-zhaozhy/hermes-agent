@@ -70,9 +70,14 @@ def test_dmg_driver_requires_complete_pm_source_install(tmp_path, missing, expec
             f"INFO hermes_bootstrap_lib::bootstrap: bootstrap complete install_root={logged_root}\n",
             encoding="utf-8",
         )
+    # A Hermes.app already in the real /Applications must not satisfy the check for
+    # this install: the driver's fallback location is pointed at an empty directory.
+    applications = tmp_path / "Applications"
+    applications.mkdir()
     result = subprocess.run(
         ["bash", str(DRIVER), "--app-bin", str(app_bin), "--install-dir", str(root),
-         "--install-timeout-secs", "2", "--proof-dir", str(tmp_path / "proof")],
+         "--install-timeout-secs", "2", "--proof-dir", str(tmp_path / "proof"),
+         "--applications-dir", str(applications)],
         env=dict(os.environ, HOME=str(home), PATH=f"{mocks}:{os.environ['PATH']}"),
         capture_output=True, text=True, timeout=15,
         check=False,
