@@ -276,38 +276,48 @@ def _extract_redirect_target(command: str) -> Optional[str]:
             return path
 
     # tee 通道（tee 的目标不由重定向语法承载）
-    idx = command.lower().find("tee")
-    if idx >= 0:
-        rest = command[idx + 3:].lstrip()
-        path = _extract_first_token(rest)
-        if path and not path.startswith("-"):
-            return path
+    for path in _tee_command_targets(command):
+        return path
     return None
 
 
-def _extract_first_token(s: str) -> Optional[str]:
-    """Extract first non-empty token from a string, stopping at shell metachar.
+_TEE_HEAD = "tee"
+# Wrappers after which the wrapped command is still the stage's command.
+_STAGE_WRAPPERS = frozenset({"sudo", "env", "command", "nohup", "time"})
+
+
+def _tee_stages(command: str) -> list[list[str]]:
+    """Token lists of every shell stage whose command is ``tee``.
+
+    ``tee`` counts only in command position — the stage's first word, past wrappers and
+    assignments. The letters inside another word are not a command: ``test_steer.py``
+    contains ``tee``, and taking the next ``.py`` token as its operand blocked read-only
+    commands naming that path.
 
     Contract:
-      Preconditions: s is non-empty string
-      Postconditions: returns first token or None
+      Postconditions: never raises; unparseable stages yield no tokens.
     """
-    # Stop at shell metacharacters: space, &, |, ;, >, newline
-    for i, ch in enumerate(s):
-        if ch in " \t\n&|;>\n":
-            if i == 0:
-                continue
-            return s[:i].strip("'\"")
-    return s.strip("'\"") if s else None
+    stages: list[list[str]] = []
+    for seg in _split_compound(command):
+        for stage in seg.replace("\n", ";").split("|"):
+            toks = _head_tokens(stage)
+            while toks and (
+                toks[0].rsplit("/", 1)[-1] in _STAGE_WRAPPERS
+                or ("=" in toks[0] and not toks[0].startswith("-"))
+            ):
+                toks = toks[1:]
+            if toks and toks[0].rsplit("/", 1)[-1] == _TEE_HEAD:
+                stages.append(toks)
+    return stages
+
+
+def _tee_command_targets(command: str) -> list[str]:
+    """File operands of every ``tee`` stage (its non-flag arguments)."""
+    return [arg for toks in _tee_stages(command) for arg in toks[1:] if not arg.startswith("-")]
 
 
 _RE_CAT_HEREDOC_WRITE = re.compile(
     r"cat\s*>",
-    re.IGNORECASE,
-)
-
-_RE_TEE_WRITE = re.compile(
-    r"\btee\b",
     re.IGNORECASE,
 )
 
@@ -567,7 +577,7 @@ def _detect_source_write(command: str) -> tuple[bool, str]:
         if target and _is_source_file(target) and not _is_safe_path(target):
             return True, f"shell 重定向写入源码文件 ({target})"
 
-    if _RE_TEE_WRITE.search(command):  # re-ok: shell命令扫描器本体
+    if _tee_stages(command):
         target = _extract_redirect_target(command)
         if target and _is_source_file(target) and not _is_safe_path(target):
             return True, f"tee 写入源码文件 ({target})"
@@ -585,8 +595,14 @@ def _detect_source_write(command: str) -> tuple[bool, str]:
     # Layer 3: In-place edit (sed -i, perl -pi)
     # 只在「会被 shell 执行」的文本上匹配：引号外部分 + shell 求值标志（-c/-exec/eval）
     # 后的引号段。否则提交信息/grep 模式里出现该字样即拦住整条无关命令。
-    if _RE_INPLACE_EDIT.search(_executable_text(command)):  # re-ok: shell命令扫描器本体
-        target = _extract_inplace_target(command)
+    # python 脚本体（-c 参数 / heredoc 体）同样是数据不是 shell 命令：先抹掉，
+    # 否则脚本里的正则字样（r"\bsed\s+-i"）会被当成真的就地编辑。
+    shell_text = command
+    for payload, _trusted in _python_payloads(command):
+        if payload:
+            shell_text = shell_text.replace(payload, " ")
+    if _RE_INPLACE_EDIT.search(_executable_text(shell_text)):  # re-ok: shell命令扫描器本体
+        target = _extract_inplace_target(shell_text)
         if target and _is_source_file(target) and not _is_safe_path(target):
             return True, f"in-place 编辑源码文件 ({target})"
         # If can't extract target but pattern matches, block conservatively

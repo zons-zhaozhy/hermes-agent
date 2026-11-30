@@ -1,0 +1,128 @@
+"""守卫误拦修复判据（红绿测试）：只读命令不得被写闸门拦下。
+
+规则来源（独立期望，取自近 14 天拦截账本里的真实被拦命令）：
+1. sed 不带 -i、没有文件操作数、输出也没有重定向到文件 = 管道里的只读过滤，不是写。
+2. python 脚本体里的文本（例如正则字样）不是 shell 命令，不能触发就地编辑判定。
+3. 本会话自己写过（write_file/patch）的文件，内容已知，再次修改前不必先读。
+4. execute_code 里的目录字面量不是文件写入目标。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from plugins.guards import pre_write, source_write
+from plugins.guards.terminal_semantics import sed_writes_file
+
+SID = "test-guard-false-positive"
+
+
+# ── 1. sed 只读过滤 ────────────────────────────────────────────────────
+
+def test_sed_stdout_filter_in_pipeline_is_read_only() -> None:
+    for command in (
+        "ps eww -o command= -p 1 | tr ' ' '\\n' | sed 's#postgresql+asyncpg://#postgresql://#' | head -1",
+        "grep -E '^PG_' deploy/.env | sed 's/PASSWORD=.*/PASSWORD=***/'",
+        "U=$(cat x.txt | sed 's#a#b#') && psql \"$U\" -Atc 'select 1'",
+        "echo abc | sed \"s/b/x/\"",
+    ):
+        assert sed_writes_file(command) is False, command
+
+
+def test_sed_substitution_still_blocks_when_it_touches_a_file() -> None:
+    for command in (
+        "sed -i '' 's/a/b/' src.py",
+        "sed 's/a/b/' src.py",
+        "sed 's/a/b/' src.py > out.txt",
+        "cat list | sed 's/a/b/' notes.md | grep x",
+    ):
+        assert sed_writes_file(command) is True, command
+
+
+# ── 2. python 脚本体不是 shell 命令 ─────────────────────────────────────
+
+def test_python_heredoc_text_does_not_trigger_inplace_edit_guard() -> None:
+    command = (
+        "cd /tmp && python3 - <<'EOF'\n"
+        "import re\n"
+        "pattern = r\"\\bsed\\s+-i\"\n"
+        "print(open('/Users/x/logs/agent.log', errors='replace').read().count(pattern))\n"
+        "EOF"
+    )
+    assert source_write._detect_source_write(command) == (False, "")
+
+
+def test_real_inplace_edit_still_blocks() -> None:
+    blocked, reason = source_write._detect_source_write("sed -i 's/a/b/' src/app.py")
+    assert blocked is True
+    assert "in-place" in reason
+
+
+# ── 3. 本会话写过的文件视为已知内容 ────────────────────────────────────
+
+def test_session_authored_file_can_be_patched_without_read(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PW_READ_PROBE_CACHE", str(tmp_path / "markers"))
+    target = tmp_path / "draft.py"
+    target.write_text("print('v1')\n", encoding="utf-8")
+    pre_write._get_read_files(SID).clear()
+
+    first = pre_write.on_pre_tool_call(
+        session_id=SID, tool_name="write_file", args={"path": str(target), "content": "x"},
+    )
+    assert first is not None and first["action"] == "block"  # 未读过也未写过：仍然拦
+
+    pre_write.on_post_tool_call(
+        session_id=SID, tool_name="write_file", args={"path": str(target), "content": "x"},
+    )
+    pre_write._get_read_files(SID).discard(str(target))
+    pre_write._get_read_files(SID).add(str(tmp_path / "other.py"))  # 保证放行来自「写过」而非残留已读
+    again = pre_write.on_pre_tool_call(
+        session_id=SID, tool_name="patch",
+        args={"path": str(target), "old_string": "v1", "new_string": "v2"},
+    )
+    assert again is None
+
+
+# ── 4. 目录字面量不是写入目标 ──────────────────────────────────────────
+
+def test_directory_literal_is_not_a_write_target(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PW_READ_PROBE_CACHE", str(tmp_path / "markers"))
+    pre_write._get_read_files(SID).clear()
+    code = (
+        "import os\n"
+        f"base = '{tmp_path}'\n"
+        f"for name in sorted(os.listdir('{tmp_path}')):\n"
+        "    print(name)\n"
+    )
+    # 只读脚本本就不该被拦；加入真实写入调用后，目录字面量仍不得成为「未读目标」。
+    code_with_write = code + f"open('{tmp_path}/report.txt', 'w').close()\n"
+    verdict = pre_write.on_pre_tool_call(session_id=SID, tool_name="execute_code", args={"code": code_with_write})
+    if verdict is not None:
+        assert str(tmp_path) not in verdict["message"]
+
+
+# ── 5. tee 只认命令位置 ──────────────────────────────────────────────────
+
+def test_tee_letters_inside_a_word_are_not_a_tee_command() -> None:
+    """``test_steer.py`` contains ``tee``; a read-only command naming such a path is not
+    ``tee`` writing the next ``.py`` token."""
+    for command in (
+        "ruff check tests/agent/test_steer.py agent/interrupt_control.py",
+        "git commit -m 'steer lands' -- tests/agent/test_steer.py",
+        "grep -rn tee Cargo.toml",
+        "echo committed | cat -n",
+    ):
+        assert source_write._detect_source_write(command) == (False, ""), command
+
+
+def test_tee_as_a_pipeline_stage_still_blocks_a_source_target() -> None:
+    for command in (
+        "make | tee build.py",
+        "ls | /usr/bin/tee -a notes.md; echo done",
+        "tee out.py",
+    ):
+        blocked, _reason = source_write._detect_source_write(command)
+        assert blocked is True, command
