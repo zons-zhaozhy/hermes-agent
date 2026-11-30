@@ -34,7 +34,7 @@ v2 改用真实有效通道，三层：
 import json
 import logging
 import re  # re-ok: 中文句式模糊匹配（问句/宣言/豁免词）无 str 等价
-from typing import Any
+from typing import Any, Optional
 
 from plugins._message_intent import turn_is_machine
 
@@ -228,30 +228,94 @@ def _is_bare_decision_ask(text: str) -> bool:
 
 
 # 同类第二形态：选项内容已自包含，但助手只摆事实不给自己的倾向——用户令要求拍板
-# 呈报必须带「我的建议和理由」。建议信号为固定用词，可枚举；无选项标签的
-# 问事实型开放问题（「绑哪个项目空间？」）不属执法面。
-_ADVICE_WORDS = ("建议", "推荐", "倾向")
-# 是非题拍板的固定问法（问「做不做」而非问事实）；问事实的开放问题不在其中
-_YES_NO_ASKS = (
-    "是否执行", "是否继续", "是否删除", "是否发布", "是否覆盖", "是否提交",
-    "是否推送", "是否开工", "是否推进", "要不要执行", "要不要继续",
-    "执行吗", "继续吗", "删吗", "做吗",
+# 呈报必须带「我的建议和理由」。一段回复是不是在请用户拍板属于人话语义，按仓库纪律
+# 走 LLM judge（plugins/_llm_judge.py），不用关键词表；判定失败按未命中处理（fail-open）。
+_DECISION_NO_ADVICE_SYSTEM = (
+    "你是回复纪律审查员。判断下面这段 AI 最终回复是否在向用户请求拍板、授权或选择"
+    "（请用户决定做不做、批不批准、选哪个方案、给哪个口令才动手），并且没有给出助手"
+    "自己的倾向、建议及其理由。只写「不回复则不执行」这类默认动作不算给了建议；"
+    "向用户询问事实信息或索要某个具体值（用哪个环境、密码是什么）不算；"
+    "普通汇报、问答不算。只回答 JSON：{\"decision_no_advice\": true} 或 "
+    "{\"decision_no_advice\": false}"
+)
+_VERBATIM_SYSTEM = (
+    "判断下面这段用户原话是否明确要求 AI 原样、逐字、不加改动地输出指定文字"
+    "（例如「一字不差地输出」「原样复述」「不要加任何别的内容」），"
+    "而不是请 AI 自己分析或拿主意。只回答 JSON：{\"verbatim\": true} 或 {\"verbatim\": false}"
 )
 
 
-def _is_decision_ask_without_advice(text: str) -> bool:
-    """Contract: Preconditions: text 为 str（可空）；Postconditions: 拍板请求
-    信号存在、全文无建议信号，且（已定义的选项标签共存 或 含是非题问法）时
-    返回 True，否则 False。"""
-    if not text:
+def _judge_decision_once(text: str):
+    """一次独立判定调用。Contract: Postconditions: 返回 TypedDecision；绝不 raise。"""
+    from plugins._llm_judge import llm_decision_typed
+
+    return llm_decision_typed(
+        task="reply_side_guards",
+        system=_DECISION_NO_ADVICE_SYSTEM,
+        text=text[:4000],
+        true_key="decision_no_advice",
+    )
+
+
+def _decision_lacks_advice(text: str) -> Optional[bool]:
+    """LLM 语义判定「回复在请用户拍板却没给助手自己的建议与理由」。
+
+    单问题判定（llm_decision_typed）：判定为真且置信度达到「拦」的档位后，再独立判
+    一次，两次都达到才返回 True——判定模型的偶发错误几乎都是把普通汇报判成请拍板，
+    复判专为压这种误伤。失败返回 None。
+
+    Contract:
+      Preconditions: text 为非空 str
+      Postconditions: 返回 True/False/None；绝不 raise
+    """
+    from plugins._llm_judge import judge_action
+
+    first = _judge_decision_once(text)
+    if first.verdict is None:
+        return None
+    if judge_action(first) != "block":
         return False
-    if not _DECISION_ASK_RE.search(text):
+    return judge_action(_judge_decision_once(text)) == "block"
+
+
+def _user_asked_verbatim(words: str) -> bool:
+    """用户本轮原话是否明确要求原样输出指定文字（此时回复里的拍板文字是复述）。
+
+    Contract:
+      Preconditions: words 为 str（可空）
+      Postconditions: 返回 bool；判定失败或无原话返回 False；绝不 raise
+    """
+    if not words:
         return False
-    if any(word in text for word in _ADVICE_WORDS):
-        return False
-    if _OPTION_LABEL_RE.search(text) and _has_option_definitions(text):
-        return True
-    return any(ask in text for ask in _YES_NO_ASKS)
+    from plugins._llm_judge import judge_action, llm_decision_typed
+
+    return judge_action(llm_decision_typed(
+        task="reply_side_guards", system=_VERBATIM_SYSTEM, text=words[:2000],
+        true_key="verbatim",
+    )) == "block"
+
+
+def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict:
+    """Contract: Preconditions: text 为本回合最终回复, attempt 为续跑次数,
+    session_id 用于取用户本轮原话；Postconditions: 语义判定为「请拍板且无建议」
+    时返回强制重写指令，否则（含用户本轮要求原样输出的情况）返回 {}。"""
+    if not text or _decision_lacks_advice(text) is not True:
+        return {}
+    from plugins._message_intent import standing_user_words
+
+    if _user_asked_verbatim(standing_user_words(str(session_id or ""))):
+        return {}
+    logger.warning(
+        "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt
+    )
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 拍板请求没带你自己的建议：列了方案却没说选哪个、为什么。"
+            "重写收尾：讲清现状和为什么要用户决定、每个方案怎么做/代价/风险，"
+            "再写明你建议选哪个、理由是什么、你有多大把握，以及不回复时的默认动作。"
+        ),
+    }
 
 
 def _is_pushback(text: str) -> bool:
@@ -438,8 +502,10 @@ def _on_pre_verify(**kwargs) -> dict:
             }
         # A zero-edit turn is a question/status/explanation answer.  Prose gates such
         # as “needs a decision” or “mentions root fix” must not hide and rewrite it;
-        # execution debt is the only zero-edit continuation owned here.
-        return {}
+        # execution debt is the only zero-edit continuation owned here.  The one
+        # exception is the decision ask itself: asking before any edit is the common
+        # form, and it has to carry the assistant's own advice.
+        return _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
     from . import ui_evidence
     l4 = ui_evidence.check(changed_paths, attempt, _MAX_PRE_VERIFY_NUDGES)
     if l4:
@@ -507,18 +573,9 @@ def _on_pre_verify(**kwargs) -> dict:
                 "这一条消息就必须能拍板。"
             ),
         }
-    if _is_decision_ask_without_advice(final_response):
-        logger.warning(
-            "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt
-        )
-        return {
-            "action": "continue",
-            "message": (
-                "[finish_guard] 拍板请求没带你自己的建议：列了方案却没说选哪个、为什么。"
-                "重写收尾：讲清现状和为什么要用户决定、每个方案怎么做/代价/风险，"
-                "再写明你建议选哪个、理由是什么、你有多大把握，以及不回复时的默认动作。"
-            ),
-        }
+    nudge = _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
+    if nudge:
+        return nudge
     # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾
     if code_changed and not _has_commit_evidence(final_response):
         logger.warning(
@@ -550,8 +607,8 @@ def _transform_llm_output(response_text: str = "", **kwargs) -> "str | None":
     tail = _tail_text(output)
     if _is_rootcause_hidden(output):
         logger.warning("finish_guard: 根因宣称无根因陈述漏网（L1/L2 未覆盖），仅记录诊断")
-    elif _is_bare_decision_ask(output) or _is_decision_ask_without_advice(output):
-        logger.warning("finish_guard: 拍板请求不自包含/无建议漏网（L1/L2 未覆盖），仅记录诊断")
+    elif _is_bare_decision_ask(output):
+        logger.warning("finish_guard: 拍板请求不自包含漏网（L1/L2 未覆盖），仅记录诊断")
     elif _is_pushback(tail) or _is_false_continue(tail) or _is_defer_pushout(tail):
         logger.warning("finish_guard: 请示式/宣言式/推迟式收尾漏网（L1/L2 未覆盖），仅记录诊断")
     else:

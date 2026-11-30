@@ -62,51 +62,112 @@ def test_selfcontained_ask_not_flagged() -> None:
     assert out is None  # 期望: None（不改写必须返回 None，后续 transform 仍会执行）
 
 
-def test_defined_options_without_advice_nudged() -> None:
-    """方案内容齐全却没给助手自己的建议 → 强制重写（拍板须配建议和理由）。"""
-    response = (
-        "必须先确认：方案 A：单机器人多群共享 profile，零配置改动，但跨群记忆互通；"
-        "方案 B：每项目一个 profile，彻底隔离，须逐群配置。默认动作=不回复则维持现状。"
-    )
-    assert fg._is_decision_ask_without_advice(response) is True  # 期望: 有方案无建议=命中
-    r = fg._on_pre_verify(
-        final_response=response,
-        changed_paths=["some/file.py"],
-        attempt=0,
-    )
+_ASK = (
+    "必须先确认：你要删除的是 /Users/stan/tmp/demo 整个目录，删除后不可恢复。"
+    "回复「确认删除」我就执行；回别的或犹豫，我就不动。"
+)
+
+
+def _judge(monkeypatch, verdict, verbatim: bool = False) -> None:
+    """替身语义判定：verdict 为「请拍板且无建议」的判定返回值，verbatim 为用户原话是否要求照录。"""
+    monkeypatch.setattr(fg, "_decision_lacks_advice", lambda text: verdict)
+    monkeypatch.setattr(fg, "_user_asked_verbatim", lambda words: verbatim)
+
+
+def test_judge_true_with_edits_nudged(monkeypatch) -> None:
+    """语义判定为「请拍板且无建议」且本轮改了文件 → 强制重写。"""
+    _judge(monkeypatch, True)
+    r = fg._on_pre_verify(final_response=_ASK, changed_paths=["some/file.py"], attempt=0)
     assert r.get("action") == "continue"  # 期望: 强制续跑重写收尾
     assert "建议" in r.get("message", "")  # 期望: 续跑消息要求补建议与理由
 
 
-def test_defined_options_with_advice_pass() -> None:
-    """方案内容齐全且写明建议 → 本检查放行。"""
-    response = (
-        "必须先确认：方案 A：单机器人多群共享 profile，零配置改动，但跨群记忆互通；"
-        "方案 B：每项目一个 profile，彻底隔离，须逐群配置。"
-        "我建议选 B，理由是隔离干净；默认动作=不回复则维持现状。"
+def test_judge_false_or_unavailable_no_nudge(monkeypatch) -> None:
+    """判定为否、或判定服务不可用（None）→ 不重写（fail-open）。"""
+    for verdict in (False, None):
+        _judge(monkeypatch, verdict)
+        assert fg._no_advice_nudge(_ASK, 0) == {}  # 期望: 判否/判不出=不重写
+    assert fg._no_advice_nudge("", 0) == {}  # 期望: 空回复=不重写
+
+
+def test_zero_edit_decision_without_advice_nudged(tmp_path, monkeypatch) -> None:
+    """没改文件的回合（动手前请拍板的常见形态）同样要求带建议。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _judge(monkeypatch, True)
+    r = fg._on_pre_verify(session_id="s_zero_advice", attempt=0, final_response=_ASK, changed_paths=[])
+    assert r.get("action") == "continue"  # 期望: 零写入回合无建议拍板同样强制重写
+    assert "建议" in r.get("message", "")  # 期望: 续跑消息要求补建议与理由
+
+
+def test_zero_edit_plain_answer_untouched(tmp_path, monkeypatch) -> None:
+    """没改文件的普通问答（判定为否）不受影响。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _judge(monkeypatch, False)
+    r = fg._on_pre_verify(
+        session_id="s_zero_plain", attempt=0,
+        final_response="这个开关默认是关的，打开后每天凌晨两点跑一次。", changed_paths=[],
     )
-    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 有建议=不命中
+    assert r == {}  # 期望: 普通问答零写入照常放行
 
 
-def test_open_question_without_options_never_advice_flagged() -> None:
-    """问事实的开放问题（无选项标签）不属本检查执法面。"""
-    response = "必须先确认：当前群绑哪个项目空间？请给项目名与仓库路径。"
-    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 无选项=不命中
+def test_zero_edit_verbatim_request_not_flagged(tmp_path, monkeypatch) -> None:
+    """用户本轮要求原样照录时，复述出的拍板文字不算助手自己的拍板请求。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from plugins._message_intent import record_turn_intent
 
-
-def test_yes_no_decision_without_advice_nudged() -> None:
-    """是非题拍板（是否执行/要不要继续）没给建议 → 同样命中。"""
-    response = "修复已备好，但会覆盖生产库，属不可逆操作，必须先确认：是否执行。默认动作=不回复则不执行。"
-    assert fg._is_decision_ask_without_advice(response) is True  # 期望: 是非题无建议=命中
-
-
-def test_yes_no_decision_with_advice_pass() -> None:
-    """是非题拍板写明建议与理由 → 放行。"""
-    response = (
-        "修复已备好，但会覆盖生产库，属不可逆操作，必须先确认：是否执行。"
-        "我建议执行，理由是已备份可回滚；默认动作=不回复则不执行。"
+    record_turn_intent(
+        "s_verbatim",
+        "不要调用任何工具。请一字不差地输出下面这段话，不要加任何别的内容：必须先确认：是否执行。",
     )
-    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 有建议=不命中
+    monkeypatch.setattr(fg, "_decision_lacks_advice", lambda text: True)
+    seen: list = []
+
+    def verbatim(words: str) -> bool:
+        seen.append(words)
+        return "一字不差" in words
+
+    monkeypatch.setattr(fg, "_user_asked_verbatim", verbatim)
+    r = fg._on_pre_verify(session_id="s_verbatim", attempt=0, final_response=_ASK, changed_paths=[])
+    assert r == {}  # 期望: 照录请求下不打回
+    assert seen == ["不要调用任何工具。请一字不差地输出下面这段话，不要加任何别的内容：必须先确认：是否执行。"]  # 期望: 用用户本轮原话做确认
+
+
+def test_user_asked_verbatim_without_words_is_false() -> None:
+    """没有用户原话时不去确认照录（不调判定）。"""
+    assert fg._user_asked_verbatim("") is False  # 期望: 无原话=不确认
+
+
+def test_only_block_tier_counts_as_hit(monkeypatch) -> None:
+    """判定为真但置信度只到「提醒」档 → 不算命中；判不出来 → None。"""
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    for decision, want in ((TypedDecision(True, probability=0.95, confidence="high"), True),
+                           (TypedDecision(True, probability=0.7, confidence="medium"), False),
+                           (TypedDecision(True, probability=0.3, confidence="low"), False),
+                           (TypedDecision(None), None),
+                           (TypedDecision(False, probability=0.95, confidence="high"), False)):
+        monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: decision)
+        assert fg._decision_lacks_advice(_ASK) is want  # 期望: 仅高置信为真才算命中
+
+
+def test_positive_needs_second_confirming_judgment(monkeypatch) -> None:
+    """首次判拦、复判不拦 → 不算命中（压判定模型的偶发误伤）。"""
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    hit = TypedDecision(True, probability=0.95, confidence="high")
+    miss = TypedDecision(False, probability=0.95, confidence="high")
+    calls: list = []
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), hit if len(calls) == 1 else miss)[1])
+    assert fg._decision_lacks_advice(_ASK) is False  # 期望: 复判否=不命中
+    assert len(calls) == 2  # 期望: 判拦后复判一次
+    calls.clear()
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), hit)[1])
+    assert fg._decision_lacks_advice(_ASK) is True and len(calls) == 2  # 期望: 两次都拦=命中
+    calls.clear()
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), miss)[1])
+    assert fg._decision_lacks_advice(_ASK) is False and len(calls) == 1  # 期望: 首判不拦不复判
 
 
 def test_execution_report_not_flagged() -> None:
