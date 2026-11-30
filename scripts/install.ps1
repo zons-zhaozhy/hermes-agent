@@ -1370,11 +1370,20 @@ function Get-BootstrapPython {
     # A bare version lets uv pick emulated x86_64 on Windows-on-ARM.
     $pyArch = if ((Get-WindowsArch) -eq 'arm64') { 'aarch64' } else { 'x86_64' }
     $pyRequest = "cpython-$pyVersion-windows-$pyArch-none"
-    $bootPy = (Invoke-Native -Utf8Output { & $uv python find --managed-python --no-project $pyRequest 2>$null }) -join "`n"
-    if ($LASTEXITCODE -or -not $bootPy) {
-        Invoke-Logged "Downloading Python $pyVersion" { & $uv python install --no-bin --no-registry $pyRequest }
-        if ($LASTEXITCODE) { Fail "bootstrap Python installation failed" python_install_failed }
-        $bootPy = (Invoke-Native -Utf8Output { & $uv python find --managed-python --no-project $pyRequest }) -join "`n"
+    # --managed-python cannot coexist with a UV_PYTHON_PREFERENCE inherited from the
+    # user's shell (uv reads it as --python-preference and rejects the pair), so it is
+    # dropped for these lookups only.
+    $previousPythonPreference = $env:UV_PYTHON_PREFERENCE
+    Remove-Item Env:UV_PYTHON_PREFERENCE -ErrorAction SilentlyContinue
+    try {
+        $bootPy = (Invoke-Native -Utf8Output { & $uv python find --managed-python --no-project $pyRequest 2>$null }) -join "`n"
+        if ($LASTEXITCODE -or -not $bootPy) {
+            Invoke-Logged "Downloading Python $pyVersion" { & $uv python install --no-bin --no-registry $pyRequest }
+            if ($LASTEXITCODE) { Fail "bootstrap Python installation failed" python_install_failed }
+            $bootPy = (Invoke-Native -Utf8Output { & $uv python find --managed-python --no-project $pyRequest }) -join "`n"
+        }
+    } finally {
+        $env:UV_PYTHON_PREFERENCE = $previousPythonPreference
     }
     if ($LASTEXITCODE -or -not $bootPy) { Fail "bootstrap Python lookup failed" python_install_failed }
     $script:BootstrapPython = $bootPy.Trim()

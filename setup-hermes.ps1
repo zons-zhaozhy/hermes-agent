@@ -90,10 +90,16 @@ try {
     # caller's console code page. Keep this scope local: install.ps1 must also
     # work as a standalone download before a checkout (and shared files) exists.
     $previousNativeOutputEncoding = [Console]::OutputEncoding
+    # --managed-python cannot coexist with a UV_PYTHON_PREFERENCE inherited from the
+    # user's shell (uv reads it as --python-preference and rejects the pair), so it is
+    # dropped for this lookup only.
+    $previousPythonPreference = $env:UV_PYTHON_PREFERENCE
     try {
         [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        Remove-Item Env:UV_PYTHON_PREFERENCE -ErrorAction SilentlyContinue
         $bootPy = (& $uv python find --managed-python $pyRequest) -join "`n"
     } finally {
+        $env:UV_PYTHON_PREFERENCE = $previousPythonPreference
         [Console]::OutputEncoding = $previousNativeOutputEncoding
     }
     if ($LASTEXITCODE -ne 0 -or -not $bootPy) { throw 'bootstrap Python lookup failed' }
