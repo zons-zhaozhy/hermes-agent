@@ -107,7 +107,9 @@ class TestAtomicSnapshotWrite:
         env._snapshot_ready = True
         wrapped = env._wrap_command("echo hi", "/tmp")
         # Env dump goes to a temp file, not directly over the live snapshot.
-        assert "export -p" in wrapped and "> " in wrapped
+        # (``>|`` forces the overwrite: the temp exists already and a noclobber
+        # BASH_ENV must not silently void the dump.)
+        assert "export -p" in wrapped and ">| " in wrapped
         assert ".tmp." in wrapped
         # Then an atomic rename onto the real snapshot path.
         assert "mv -f " in wrapped
