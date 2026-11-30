@@ -1,8 +1,8 @@
 """Assorted AIAgent runtime helpers (message repair/sanitization, credential recovery, primary
 runtime restore, prompt-cache policy, client construction, model switching, tool invocation).
 Each function takes the parent ``AIAgent`` as ``agent`` except the stateless message helpers.
-``_ra()`` resolves ``run_agent`` lazily so tests patching ``run_agent.X`` keep intercepting.
-"""
+``_ra()`` resolves ``run_agent`` lazily so tests patching ``run_agent.X`` keep intercepting."""
+# health: allow FILE_LINES -- the on_user_steer call must sit at this delivery seam; shrinking this file means a folder split, done separately
 
 from __future__ import annotations
 import contextlib
@@ -1560,7 +1560,7 @@ def dump_api_request_debug(
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")
         if env_var_enabled("HERMES_DUMP_REQUEST_STDOUT"):
-            print(json.dumps(_redacted_payload, ensure_ascii=False, indent=2, default=str))
+            print(json.dumps(_redacted_payload, ensure_ascii=False, indent=2, default=str))  # console-ok: 该环境变量开启时请求转储的输出本体就是标准输出
         return dump_file
     except Exception as dump_error:
         if agent.verbose_logging:
@@ -3699,6 +3699,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(steer_user_row(steer_text))
+    from agent.interrupt_control import fire_user_steer
+    fire_user_steer(agent, steer_text)
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

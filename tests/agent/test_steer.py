@@ -512,6 +512,82 @@ class TestSteerInjection:
         assert messages[-1]["role"] == "user"
         assert _DB_PERSISTED_MARKER not in messages[-1]
 
+    def test_delivered_steer_fires_on_user_steer_hook(self):
+        """A delivered steer is new user input. ``pre_llm_call`` fires once per turn
+        with the turn-opening message, so a plugin that keys per-turn state on the
+        user's words (read_think_gate's intent) only hears a steer through this hook."""
+        from unittest.mock import patch
+
+        agent = _bare_agent()
+        agent.session_id = "sess-steer-notify"
+        agent.steer("fix the gate now")
+        messages = [
+            {"role": "assistant", "tool_calls": [{"id": "a"}]},
+            {"role": "tool", "content": "output", "tool_call_id": "a"},
+        ]
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True) as has,
+            patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as invoke,
+        ):
+            agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
+        has.assert_any_call("on_user_steer")
+        name, payload = invoke.call_args.args[0], invoke.call_args.kwargs
+        assert name == "on_user_steer"
+        assert payload["message"] == "fix the gate now"
+        assert payload["session_id"] == "sess-steer-notify"
+
+    def test_pre_api_steer_drain_fires_on_user_steer_hook(self):
+        from unittest.mock import patch
+
+        from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+
+        agent = _bare_agent()
+        agent.session_id = "sess-steer-pre-api"
+        messages = [
+            {"role": "assistant", "tool_calls": [{"id": "a"}]},
+            {"role": "tool", "content": "output", "tool_call_id": "a"},
+        ]
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as invoke,
+        ):
+            _inject_steer_after_newest_tool_result(agent, messages, "stop and report")
+        assert invoke.call_args.args[0] == "on_user_steer"
+        assert invoke.call_args.kwargs["message"] == "stop and report"
+
+    def test_on_user_steer_hook_failure_never_blocks_delivery(self):
+        from unittest.mock import patch
+
+        agent = _bare_agent()
+        agent.steer("keep going")
+        messages = [
+            {"role": "assistant", "tool_calls": [{"id": "a"}]},
+            {"role": "tool", "content": "output", "tool_call_id": "a"},
+        ]
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.invoke_hook", side_effect=RuntimeError("plugin down")),
+        ):
+            agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
+        assert messages[-1]["role"] == "user"
+        assert "keep going" in messages[-1]["content"]
+        assert agent._pending_steer is None
+
+    def test_requeued_steer_fires_no_hook(self):
+        """Nothing was delivered, so there is no user input to announce."""
+        from unittest.mock import patch
+
+        agent = _bare_agent()
+        agent.steer("later")
+        messages = [{"role": "assistant", "content": "no tools ran"}]
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as invoke,
+        ):
+            agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
+        assert not invoke.called
+        assert agent._pending_steer == "later"
+
     def test_no_op_when_no_steer_pending(self):
         agent = _bare_agent()
         messages = [

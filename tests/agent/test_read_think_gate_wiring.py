@@ -440,3 +440,51 @@ class TestGateFailsafe:
         assert "gate exploded" in result_text, (
             f"the block must NAME the crashing callback and error: {result_text[:200]!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Mid-turn steer: the turn-opening intent snapshot must follow the user's words
+# ---------------------------------------------------------------------------
+class TestSteerRejudgesIntent:
+    @staticmethod
+    def _plugin():
+        spec = importlib.util.spec_from_file_location(
+            "read_think_gate_plugin_steer_test",
+            Path(__file__).resolve().parents[2] / "plugins" / "read_think_gate" / "__init__.py",
+        )
+        assert spec is not None and spec.loader is not None
+        plugin = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = plugin
+        spec.loader.exec_module(plugin)
+        return plugin
+
+    def _read_only_turn_with_terminal_gated(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        plugin = self._plugin()
+        gate = ReadThinkGate(ReadThinkGateConfig(enabled=True), session_id="sess-steer")
+        plugin._GATES["sess-steer"] = gate
+        # Hard-evidence read-only (explicit「只」terms): deterministic without the LLM classifier.
+        gate.reset_for_turn("只分析不改：架构设计做到极致了吗？具备通用性了吗？", None)
+        assert gate._intent == "read_only"
+        block = gate.check_batch("", ["terminal"], tool_args=[{"command": "ls > out.txt"}])
+        assert block is not None, "a file-writing terminal call in a read-only turn must be refused"
+        assert "terminal" in gate._gated_tools
+        return plugin, gate
+
+    def test_modify_steer_reopens_a_turn_that_opened_read_only(self, monkeypatch, tmp_path):
+        plugin, gate = self._read_only_turn_with_terminal_gated(monkeypatch, tmp_path)
+        plugin.on_user_steer(message="把拦截器修好", session_id="sess-steer")
+        assert gate._intent == "modify"
+        assert "terminal" not in gate._gated_tools
+
+    def test_steer_text_becomes_the_current_user_message(self, monkeypatch, tmp_path):
+        """A later refusal must name what the user said now, not the turn-opening words."""
+        plugin, gate = self._read_only_turn_with_terminal_gated(monkeypatch, tmp_path)
+        plugin.on_user_steer(message="先别动，把结论发我", session_id="sess-steer")
+        assert gate._user_message == "先别动，把结论发我"
+        assert gate._intent != "modify"
+
+    def test_steer_for_unknown_session_is_a_noop(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        plugin = self._plugin()
+        plugin.on_user_steer(message="把拦截器修好", session_id="sess-nobody")

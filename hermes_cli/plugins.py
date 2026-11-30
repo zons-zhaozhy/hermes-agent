@@ -128,6 +128,12 @@ VALID_HOOKS: set[str] = {
     # never modifies args. POLICY hook: fails closed — a callback that raises or times out gets a
     # named block directive (see plugins_dispatch), so a broken gate is loud, never a silent allow.
     "pre_tool_batch",
+    # on_user_steer: once per mid-turn steer the turn takes delivery of (agent.interrupt_control
+    # fire_user_steer, from both delivery seams). Kwarg ``message`` is the user's steer text with
+    # authority equal to a chat message; a steer starts no turn, so pre_llm_call never fires for
+    # it and per-turn gates would otherwise judge the whole turn on the opening words. Observer;
+    # return ignored; fails open.
+    "on_user_steer",
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.

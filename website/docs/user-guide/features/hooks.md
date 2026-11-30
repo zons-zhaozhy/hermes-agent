@@ -478,6 +478,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_delete` | Observer | After a session delete or deliberate archive commits (CLI, TUI, Desktop/dashboard, gateway API, sweeps, prune); return ignored. | `session_id`, `reason`, `profile`, optional `deleted_ids` (full set when more than one row went), `sessions_dir` | Session identifiers only; no message content. |
 | `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions, micro-compaction and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
+| `on_user_steer` | Observer | Once per mid-turn user message the turn actually takes delivery of (after the newest tool result, or right before the next model call). Not fired when the text is put back undelivered. A steer starts no turn, so `pre_llm_call` never fires for it — per-turn gates learn the user's new words only here. Timeout-bounded; return ignored. | `session_id`, `turn_id`, `platform`, `message` | Carries the user's steer text. |
 | `post_curator_run` | Observer | After a curator pass wrote its per-run report (`logs/curator/<run>/run.json` + `REPORT.md`), in the process that ran the pass. Return ignored. | `run_dir`, `run_json_path`, `report_md_path`, `dry_run` | Local filesystem paths; the report names skills. |
 | `agent_loop_stopped` | Observer | Immediately after a real running agent is interrupted — gateway `_interrupt_and_clear_session` or TUI/desktop `session.interrupt`; return ignored. | `session_key`, `platform`, `reason`, `invalidation_reason` | Session/routing identifiers and interruption reasons; no message body. |
 | `on_skill_lifecycle` | Observer | After an authoritative skill-usage state change; return ignored. | `action`, `skill_name`, `provenance`, `task_id`, `session_id`, `use_count`, `reused`, `reuse_after_patch` | Exposes the local skill name and provenance. |
@@ -1179,6 +1180,27 @@ def my_callback(session_id: str, reason: str, profile: str | None, **kwargs):
 ---
 
 See the **[Build a Plugin guide](../../developer-guide/plugins/index.md)** for the full walkthrough including tool schemas, handlers, and advanced hook patterns.
+
+---
+
+### `on_user_steer`
+
+Fires once each time the turn takes delivery of a mid-turn user message (`/steer`, or a message the user sends while the agent is still working). A steer never starts a turn, so `pre_llm_call` does not fire for it; a plugin that decides per turn from the user's words must subscribe here or it keeps judging the turn on its opening message.
+
+**Callback signature:**
+
+```python
+def my_callback(session_id: str, turn_id: str, platform: str, message: str, **kwargs):
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `session_id` | `str` | The session the steer was delivered to. |
+| `turn_id` | `str` | The turn that received it (`""` when the agent does not track one). |
+| `platform` | `str` | Surface the agent runs on. |
+| `message` | `str` | The user's steer text, with the same authority as a chat message. |
+
+**Fires:** in the agent loop, right after the steer row is appended — after a tool batch, or right before the next model call when the steer arrived during the previous one. A steer put back because nothing could take it yet fires nothing. Observer: the return value is ignored and a failing callback is logged, never blocking the delivery.
 
 ---
 

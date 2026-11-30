@@ -223,6 +223,34 @@ def pre_llm_call(
         logger.warning("read-think-gate: reset_for_turn failed", exc_info=True)
 
 
+def on_user_steer(
+    message: str = "",
+    session_id: str = "",
+    platform: str = "",
+    **_kwargs: Any,
+) -> None:
+    """Re-judge the turn on a steer the user sent mid-turn.
+
+    A steer starts no turn, so ``pre_llm_call`` never fires for it and the gate would keep
+    judging the whole turn on its opening words: a turn that opened as a question stays
+    read-only after the user says「修好它」, and a「先别动」sent mid-task goes unheard. The
+    steer is the user's own message, so it goes through the same reset as a new turn.
+
+    Contract:
+      Postconditions: never raises; an empty message or a session without a gate is a no-op.
+    """
+    try:
+        gate = _current_gate(effective_session_id(session_id), platform)
+        if gate is None:
+            logger.info("read-think-gate: steer for session without a gate; nothing to re-judge")
+            return
+        if not str(message or "").strip():
+            return
+        gate.reset_for_turn(user_message=message, conversation_history=None, internal=False)
+    except Exception:
+        logger.warning("read-think-gate: steer re-judge failed", exc_info=True)
+
+
 def pre_tool_batch(
     assistant_content: str = "",
     tool_calls: Optional[list] = None,
@@ -310,4 +338,5 @@ def register(ctx) -> None:
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("on_session_reset", on_session_reset)
     ctx.register_hook("on_session_end", on_session_end)
-    logger.info("read-think-gate registered (6 hooks)")
+    ctx.register_hook("on_user_steer", on_user_steer)
+    logger.info("read-think-gate registered (7 hooks)")

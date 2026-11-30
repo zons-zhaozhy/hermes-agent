@@ -120,6 +120,30 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
+def fire_user_steer(agent, steer_text: str) -> None:
+    """The ``on_user_steer`` plugin hook, fired once per steer the turn actually takes delivery of.
+
+    A steer never starts a turn, so ``pre_llm_call`` (the only place a per-turn gate learns the
+    user's words) does not fire for it. Observers only; a callback that raises or hangs must never
+    cost the delivery — the dispatcher bounds it and the exception is logged here.
+    Contract: Postconditions: never raises; a steer put back by ``requeue_drained_steer`` fires
+    nothing (no delivery happened)."""
+    from hermes_cli.lifecycle import has_hook, invoke_hook
+
+    if not has_hook("on_user_steer"):
+        return
+    try:
+        invoke_hook(
+            "on_user_steer",
+            session_id=getattr(agent, "session_id", None) or "",
+            turn_id=getattr(agent, "current_turn_id", None) or "",
+            platform=getattr(agent, "platform", None) or "",
+            message=steer_text,
+        )
+    except Exception:
+        logger.warning("on_user_steer hook failed; steer delivery unaffected", exc_info=True)
+
+
 def _ic_codex_method(agent, name: str):
     """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
     if getattr(agent, "api_mode", None) != "codex_app_server":
@@ -266,7 +290,10 @@ class InterruptControlMixin:
             except Exception as e:
                 logger.debug("Failed to propagate interrupt to child agent: %s", e)
         if not self.quiet_mode:
-            print("\n⚡ Interrupt requested" + (f": '{message[:40]}...'" if message and len(message) > 40 else f": '{message}'" if message else ""))
+            print(  # console-ok: 用户按中断时给终端的即时提示，受 quiet_mode 控制
+                "\n⚡ Interrupt requested"
+                + (f": '{message[:40]}...'" if message and len(message) > 40 else f": '{message}'" if message else "")
+            )
         return True
 
     def hard_interrupt(self, message: Optional[str] = None, *, tool_reason: Optional[str] = None) -> None:
