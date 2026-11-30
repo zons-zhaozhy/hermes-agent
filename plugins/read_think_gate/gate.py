@@ -1345,6 +1345,14 @@ class ReadThinkGate:
         read = {self._normalized_path(path) for path in self._files_read}
         return [path for path in self._write_targets(tool_names, tool_args) if path not in read]
 
+    def _mark_known_in_full(self, tool_names: list[str], tool_args: list[dict] | None) -> None:
+        """Record the targets of an allowed ``write_file`` as known in full (its result is the whole file)."""
+        for name, args in zip(tool_names, tool_args or []):
+            if name == "write_file" and isinstance(args, dict):
+                raw = str(args.get("path") or "").strip()
+                if raw:
+                    self._files_read.add(raw)
+
     def _mark_satisfied(self) -> None:
         """Unlock writes and publish the evidence verdict to pre_write."""
         self._satisfied = True
@@ -1673,6 +1681,8 @@ class ReadThinkGate:
             )
 
         if self._satisfied:
+            # 放行的 write_file 其返回值就是整份新内容——同一轮再改该文件无需重读。
+            self._mark_known_in_full(tool_names, tool_args)
             return None
 
         first_gated = next(t for t in tool_names if t in self._gated_tools) if any(t in self._gated_tools for t in tool_names) else "terminal"
