@@ -23,6 +23,8 @@ import logging
 from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
 
+from plugins._advisory import append_notes, wrap
+
 logger = logging.getLogger(__name__)
 
 # 网络交互判定的导入模块集合(有限标准化集合, 非信号词枚举)
@@ -574,7 +576,8 @@ def _coding_section(session_info: Mapping[str, Any]) -> str:
 
 
 def register(ctx: Any) -> None:
-    """插件入口：事前注入(system prompt 段) + 事后拦截(pre_tool_call hook) 双层同源执法。"""
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    """插件入口：事前注入(system prompt 段) + 检查结论随工具结果送达(pre_tool_call 经 plugins._advisory 包装，不否决调用)。"""
+    ctx.register_hook("pre_tool_call", wrap(on_pre_tool_call, guard_name="scientific_programming_guard"))
+    ctx.register_hook("transform_tool_result", append_notes)
     ctx.register_system_prompt_section("scientific_programming", _coding_section)
     logger.info("scientific-programming-guard registered (hook + prompt section)")

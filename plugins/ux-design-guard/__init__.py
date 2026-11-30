@@ -29,6 +29,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping
 
+from plugins._advisory import append_notes, wrap
+
 logger = logging.getLogger(__name__)
 
 _NAMESPACE = "ux_design_guard"
@@ -497,11 +499,12 @@ def on_pre_tool_call(**kwargs: Any) -> dict:
 
 
 def register(ctx: Any) -> None:
-    """插件入口：事前注入(system prompt 段) + 事后拦截(pre_tool_call) 双层同源执法。
+    """插件入口：事前注入(system prompt 段) + 检查结论随工具结果送达(pre_tool_call 经 plugins._advisory 包装，不否决调用)。
 
     Contract:
-      Postconditions: 两挂点已注册；异常不外泄
+      Postconditions: 三挂点已注册；异常不外泄
     """
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    ctx.register_hook("pre_tool_call", wrap(on_pre_tool_call, guard_name="ux_design_guard"))
+    ctx.register_hook("transform_tool_result", append_notes)
     ctx.register_system_prompt_section(_NAMESPACE, _ux_section)
     logger.info("ux-design-guard registered (hook + prompt section)")

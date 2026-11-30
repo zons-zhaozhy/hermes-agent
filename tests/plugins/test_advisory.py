@@ -267,6 +267,28 @@ def test_real_loader_and_dispatcher_deliver_the_verdict_not_a_block(tmp_path, mo
         loader._reset_plugin_managers_for_tests()
 
 
+def test_three_habit_plugins_declaring_advisory_no_longer_veto() -> None:
+    """pipeline-guard, scientific-programming-guard and ux-design-guard: through register()
+    their pre hook is the wrapped one and the note appender is registered."""
+    import importlib.util
+
+    _clear()
+    root = Path(__file__).resolve().parents[2] / "plugins"
+    for folder in ("pipeline-guard", "scientific-programming-guard", "ux-design-guard"):
+        path = root / folder / "__init__.py"
+        spec = importlib.util.spec_from_file_location(f"advisory_probe_{folder.replace('-', '_')}", path)
+        assert spec is not None and spec.loader is not None  # 期望: 插件文件存在且可加载
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        ctx = _SuiteCtx()
+        mod.register(ctx)
+        events = [event for event, _ in ctx.hooks]
+        pre = [cb for event, cb in ctx.hooks if event == "pre_tool_call"]
+        assert pre and all(hasattr(cb, "__wrapped__") for cb in pre)  # 期望: 声明仅提醒的插件不再否决
+        assert events.count("transform_tool_result") == 1  # 期望: 并入函数已注册
+        assert events.count("pre_verify") == (1 if folder == "pipeline-guard" else 0)  # 期望: 其余注册不变
+
+
 def _pre_callbacks(ctx: _SuiteCtx, module_prefix: str):
     return [cb for event, cb in ctx.hooks if event == "pre_tool_call" and getattr(cb, "__module__", "").startswith(module_prefix)]
 

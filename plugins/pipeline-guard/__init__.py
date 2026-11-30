@@ -34,6 +34,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
+from plugins._advisory import append_notes, wrap
 from plugins.guards.tool_classification import FILE_WRITE_TOOLS as _WRITE_TOOLS
 
 _ALWAYS_ALLOWED = frozenset({  # tools-ok: pipeline 恒放行白名单（含只读+委派，非写拦截面）
@@ -194,6 +195,8 @@ def on_pre_verify(**kwargs) -> Optional[dict[str, Any]]:
 # ── Registration ───────────────────────────────────────────────────────
 
 def register(ctx) -> None:
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    # gate_policy: advisory 的执行形态——检查照跑,结论随工具结果送达,不否决调用。
+    ctx.register_hook("pre_tool_call", wrap(on_pre_tool_call, guard_name="pipeline_guard"))
+    ctx.register_hook("transform_tool_result", append_notes)
     ctx.register_hook("pre_verify", on_pre_verify)
     logger.info("pipeline-guard registered: inactive until pipeline session started")
