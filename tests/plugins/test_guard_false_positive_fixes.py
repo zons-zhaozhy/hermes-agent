@@ -126,3 +126,20 @@ def test_tee_as_a_pipeline_stage_still_blocks_a_source_target() -> None:
     ):
         blocked, _reason = source_write._detect_source_write(command)
         assert blocked is True, command
+
+
+# ── 6. macOS 系统临时目录是安全写入位置 ─────────────────────────────────
+
+def test_macos_system_temp_dir_is_a_safe_write_target() -> None:
+    """独立期望来源：macOS 的系统临时目录真实路径是 /private/var/folders/…（不以 /var/ 开头），
+    环境本身指定它存放临时文件；写进去的验证脚本与对照用副本不是仓库源码。"""
+    for command in (
+        "T=/private/var/folders/s_/9t/T\ncat > \"$T/hermes-verify-facts.py\" <<'EOF'\nprint(1)\nEOF",
+        "git show HEAD:src/a.vue > /private/var/folders/s_/9t/T/hermes-verify-a-head.vue",
+    ):
+        assert source_write._detect_source_write(command) == (False, ""), command
+
+
+def test_repo_temp_copy_outside_system_temp_still_blocks() -> None:
+    blocked, _reason = source_write._detect_source_write("cat > /Users/me/repo/hermes-verify-facts.py <<'EOF'\nprint(1)\nEOF")
+    assert blocked is True

@@ -55,6 +55,7 @@ _SOURCE_EXTENSIONS = frozenset({
 _SAFE_PREFIXES = (
     "/tmp/",               # no-tmp: ok — 检测写目标是否在系统临时区(安全前缀表数据),非本代码写 /tmp
     "/var/",
+    "/private/var/folders/",  # macOS 每用户系统临时目录的真实路径（/var/folders 的符号链接目标）
     "/dev/null",
 )
 
