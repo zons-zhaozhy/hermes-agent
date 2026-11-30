@@ -46,7 +46,7 @@ def _record_complete_investigation(gate: ReadThinkGate, target: Path) -> None:
         "terminal(readonly): git log -S target",
     ]
     gate._files_read = {str(target)}
-    gate._four_axis_found = {"影响面", "原意图", "根因", "风险"}
+    gate._four_axis_found = {"根因", "影响与风险", "方案", "验证"}
     gate._satisfied = False
     gate._reasoning_rounds = 0
 

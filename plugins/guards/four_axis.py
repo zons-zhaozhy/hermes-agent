@@ -394,7 +394,7 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
         if repeat:
             block["message"] += (
                 "\n\n注意：同一目标 60 秒内已被拦截两次——原样重试不会改变判定，"
-                "四轴证据（影响面/原意图/根因/风险）必须写进回复正文后再重试本工具。"
+                "四轴证据（[根因]/[影响与风险]/[方案]/[验证]）必须写进回复正文后再重试本工具。"
             )
         return block
 

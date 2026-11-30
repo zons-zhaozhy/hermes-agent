@@ -43,7 +43,7 @@ def test_all_gaps_listed_at_once():
     assert "① 只读调查 0/2" in msg  # 期望: 调查量缺口带当前值/目标值
     assert "② 搜索类多样性未达标" in msg  # 期望: 无搜索类调用缺口
     assert "③ 分析字数 50/200" in msg  # 期望: 字数缺口带差值
-    assert "④ 四轴缺「影响面、原意图、根因、风险」" in msg  # 期望: 四轴四轴全缺
+    assert "④ 四轴缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴四轴全缺
 
 
 def test_diversity_gap_listed_when_reads_met():
@@ -55,7 +55,7 @@ def test_diversity_gap_listed_when_reads_met():
     assert "①" not in msg  # 期望: 调查量已达标不再列
     assert "② 搜索类多样性未达标" in msg  # 期望: read_file 不满足搜索类
     assert "③" not in msg  # 期望: 字数已达标不再列
-    assert "④ 四轴缺「影响面、原意图、根因、风险」" in msg  # 期望: 四轴仍缺
+    assert "④ 四轴缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴仍缺
 
 
 def test_no_block_when_all_gates_met(tmp_path):
@@ -63,7 +63,7 @@ def test_no_block_when_all_gates_met(tmp_path):
     gate = _strict_gate()
     gate._read_only_count = 2
     gate._investigation_evidence = ["search_files: callers"]  # 期望: 满足搜索类
-    gate._four_axis_found = {"影响面", "原意图", "根因", "风险"}
+    gate._four_axis_found = {"根因", "影响与风险", "方案", "验证"}
     target = tmp_path / "new_module.py"
     result = gate.check_batch(
         "x" * 300,
