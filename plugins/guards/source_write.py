@@ -497,6 +497,12 @@ def _is_safe_path(path: str) -> bool:
     """
     if _is_named_profile_cache_path(path):
         return True
+    # The throwaway base set has one definition (terminal_semantics.path_is_scratch);
+    # this guard's policy is wider: it also exempts generated directories.
+    from plugins.guards.terminal_semantics import path_is_scratch
+
+    if path_is_scratch(path):
+        return True
     lower = path.lower().replace("\\", "/")
     prefixes = _SAFE_PREFIXES + (_hermes_cache_prefix(),)
     for prefix in prefixes:

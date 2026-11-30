@@ -99,30 +99,16 @@ def _scrub_scratch_log_targets(command: str) -> str:
 def _target_is_scratch(path: str) -> bool:
     """Whether *path* is a throwaway location with no target code to investigate.
 
-    Throwaway = the shell scratch prefixes (``SCRATCH_PATH_PREFIXES``), the OS temp
-    directory, or this profile's ``<home>/cache/scratch``.
+    Thin alias of ``terminal_semantics.path_is_scratch`` — the single definition of a
+    throwaway location; kept as a module attribute so callers and tests can pin it.
 
     Contract:
       Preconditions: path 为字符串（可为空）。
-      Postconditions: 按解析后的绝对路径比对；空路径或无法解析返回 False。
+      Postconditions: 与 path_is_scratch 的返回值相同。
     """
-    import os
-    import tempfile
+    from plugins.guards.terminal_semantics import path_is_scratch
 
-    from plugins.guards.terminal_semantics import SCRATCH_PATH_PREFIXES
-
-    if not path or not str(path).strip():
-        return False
-    try:
-        candidate = os.path.realpath(os.path.abspath(os.path.expanduser(str(path))))
-        roots = [os.path.realpath(p.rstrip("/") + "/") for p in SCRATCH_PATH_PREFIXES]
-        roots.append(os.path.realpath(tempfile.gettempdir()).rstrip("/") + "/")
-        from hermes_constants import get_hermes_home
-
-        roots.append(os.path.realpath(str(get_hermes_home()) + "/cache/scratch").rstrip("/") + "/")
-    except (OSError, ValueError, RuntimeError):
-        return False
-    return any(candidate == root.rstrip("/") or candidate.startswith(root) for root in roots)
+    return path_is_scratch(path)
 
 
 def _write_reaches_workspace(tool_name: str, args: object) -> bool:

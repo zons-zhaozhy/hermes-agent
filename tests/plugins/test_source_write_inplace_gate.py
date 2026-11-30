@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import pytest
+
 from plugins.guards import source_write as sw
 
 _SRC = "/Users/stan/code/apps/foo/services.py"
@@ -22,6 +24,7 @@ def test_hermes_cache_tmpdir_is_safe_path():
     assert sw._is_safe_path(_SRC) is False    # 期望: False——仓库内源码路径仍拦
 
 
+@pytest.mark.usefixtures("tmp_path_is_workspace")
 def test_named_profile_hermes_cache_scratch_is_safe_path(tmp_path, monkeypatch):
     """多 profile 网关中，命名 profile 的官方 scratch 与默认 profile 同语义。"""
     root = tmp_path / ".hermes"

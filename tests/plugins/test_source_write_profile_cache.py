@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import hermes_constants
+import pytest
 from plugins.guards import source_write
 
 
@@ -29,6 +30,7 @@ def test_cache_prefix_follows_active_profile_home(monkeypatch, tmp_path) -> None
     assert source_write._is_safe_path(str(fake_home / "cache" / "scratch" / "payload.json"))
 
 
+@pytest.mark.usefixtures("tmp_path_is_workspace")
 def test_regular_source_path_still_protected(monkeypatch, tmp_path) -> None:
     # 期望: 豁免不扩大——仓库源码路径仍非安全
     fake_home = tmp_path / "lab-home"

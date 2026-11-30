@@ -21,7 +21,9 @@ Contract:
 
 from __future__ import annotations
 
+import os
 import shlex
+import tempfile
 from dataclasses import dataclass
 
 # 与 shell 语义对应的 sink 目标: 重定向到它们不构成文件写。
@@ -33,6 +35,36 @@ HARMLESS_SINKS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
 SCRATCH_PATH_PREFIXES: tuple[str, ...] = (
     "/tmp/", "/private/tmp/", "/var/tmp/", "/dev/shm/",  # no-tmp: ok — 只识别 shell scratch 前缀，不创建或访问路径。
 )
+
+
+def path_is_scratch(path: str) -> bool:
+    """Whether *path* lies in a throwaway location with nothing to investigate.
+
+    Throwaway = the shell scratch prefixes (``SCRATCH_PATH_PREFIXES``), the OS temp
+    directory, or this profile's ``<home>/cache/scratch``. This is the single definition;
+    a guard adds its own policy on top (e.g. generated directories) but never restates it.
+
+    Contract:
+      Preconditions: path 为字符串（可为空）。
+      Postconditions: 按解析后的绝对路径比对；空路径或无法解析返回 False。
+    """
+    if not path or not str(path).strip():
+        return False
+    try:
+        candidate = os.path.realpath(os.path.abspath(os.path.expanduser(str(path))))
+        from hermes_constants import get_hermes_home
+
+        # Hermes 运行目录是持久状态（配置/状态库/技能），不是用完即弃；其中只有
+        # cache/scratch 例外。先排除，再比对临时根，避免 OS 临时目录把整个 home 卷进去。
+        home = os.path.realpath(str(get_hermes_home()))
+        if candidate.startswith(home + "/") and not candidate.startswith(home + "/cache/scratch/"):
+            return False
+        roots = [os.path.realpath(prefix.rstrip("/") + "/") for prefix in SCRATCH_PATH_PREFIXES]
+        roots.append(os.path.realpath(tempfile.gettempdir()).rstrip("/") + "/")
+        roots.append(os.path.realpath(str(get_hermes_home()) + "/cache/scratch").rstrip("/") + "/")
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return any(candidate == root.rstrip("/") or candidate.startswith(root) for root in roots)
 
 
 # 段首命令名判定为只读的基础集合。具体命令仍需先经过重定向/专用语义
