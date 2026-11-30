@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 
+from plugins.guards import source_write
 from plugins.guards.terminal_semantics import sed_writes_file
 
 logger = logging.getLogger(__name__)
@@ -30,8 +31,9 @@ def _is_sed_write(tool_name: str, args: dict[str, object]) -> bool:
             return False
         if sed_writes_file(code):
             return True
-        # Python write-file channel: sed semantics does not own open rules.
-        return "open(" in code and (", 'w'" in code or ', "w"' in code)
+        # Python write channel: AST verdict — a temp-file write (captcha image, scratch
+        # dump) is not a modification of a working-tree file.
+        return source_write.execute_code_writes_file(code)
 
     return False
 

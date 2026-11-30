@@ -253,6 +253,24 @@ def _is_python_inline_write(command: str) -> bool:
     return any(_payload_write_verdict(payload, trusted) for payload, trusted in _python_payloads(command))
 
 
+def execute_code_writes_file(code: str) -> bool:
+    """execute_code 载荷是否含真实磁盘写调用。
+
+    Contract:
+      Postconditions: True iff 存在写调用且至少一个字面量目标不在安全路径
+        （目标全在系统临时区等安全路径 = 不是修改工作区文件）；动态路径保守判写；
+        载荷非合法 Python 源时回退文本判据。不看扩展名——patch-first 管的是
+        修改通道，数据文件与源码同等对待。
+    """
+    parse_ok, has_write, _source_targets = _ast_write_signals(code)
+    if not parse_ok:
+        return any(ind in code for ind in _WRITE_INDICATORS) or bool(_RE_OPEN_WRITE.search(code))
+    if not has_write:
+        return False
+    targets = [path for path, _content in _execute_code_write_targets(code, ("",))]
+    return not targets or any(not _is_safe_path(path) for path in targets)
+
+
 # ── Layer 2: Shell redirect to source file ───────────────────────────────
 
 def _extract_redirect_target(command: str) -> Optional[str]:

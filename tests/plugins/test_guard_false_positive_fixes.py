@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from plugins.guards import pre_write, source_write
+from plugins.guards import patch_first, pre_write, source_write
 from plugins.guards.terminal_semantics import sed_writes_file
 
 SID = "test-guard-false-positive"
@@ -143,3 +143,45 @@ def test_macos_system_temp_dir_is_a_safe_write_target() -> None:
 def test_repo_temp_copy_outside_system_temp_still_blocks() -> None:
     blocked, _reason = source_write._detect_source_write("cat > /Users/me/repo/hermes-verify-facts.py <<'EOF'\nprint(1)\nEOF")
     assert blocked is True
+
+
+# ── 7. sed 判定：脚本不被拆碎、重定向不算操作数、嵌入形态只认 -i+路径 ───────
+
+def test_sed_read_only_filters_are_not_writes() -> None:
+    """独立期望来源（近 7 天拦截账本里的真实被拦命令）：输出只进管道或 /dev/null 的 sed 不写文件。"""
+    for command in (
+        "git grep -l -E '^@Service' -- 'aml-*/src/main/java' | sed -E 's#.*/##; s#\\.java$##'",
+        "sed 's#.*/##' 2>/dev/null",
+        "grep -o -E '^(export )?[A-Z_]*=' runtime.env | sed -E 's/^(export )?//; s/=$//' | tr '\\n' ' '",
+        """echo "n: $(grep 'x' "$G" | awk '{print $1}' | sed 's/:.*//' | sort -u | wc -l | tr -d ' ')" """.rstrip(),
+        "python3 - <<'EOF'\nif c.count(\"sed\") : flags.append(\"sed -i\")\nEOF",
+    ):
+        assert sed_writes_file(command) is False, command
+
+
+def test_sed_real_writes_are_still_detected() -> None:
+    for command in (
+        "sed -i '' 's/a/b/' src.py",
+        "sed 's/a/b/' src.py",
+        "sed 's/a/b/' > out.txt",
+        "sed -E 's#x#y#' config/app.yml",
+        "sudo sed -i 's/a/b/' src.py",
+        "sed --in-place 's/a/b/' src.py",
+        'echo "$(sed -i s/a/b/ src.py)"',
+        'subprocess.run(["sed", "-i", "s/a/b/", "src.py"])',
+    ):
+        assert sed_writes_file(command) is True, command
+
+
+def test_execute_code_temp_file_write_is_not_a_blocked_write() -> None:
+    """独立期望来源：验证码图片落到 /tmp，不是修改仓库文件；patch-first 管的是修改通道。"""
+    code = (
+        "d = json.loads(urllib.request.urlopen(\"http://127.0.0.1:8080/captchaImage\").read())\n"
+        "open(\"/tmp/captcha.png\", \"wb\").write(base64.b64decode(d[\"img\"]))"
+    )
+    assert patch_first._is_sed_write("execute_code", {"code": code}) is False
+
+
+def test_execute_code_repo_file_write_still_blocks() -> None:
+    code = "path = \"/repo/tools/ci/exemptions.txt\"\nopen(path, \"w\").write(json.dumps(final))"
+    assert patch_first._is_sed_write("execute_code", {"code": code}) is True

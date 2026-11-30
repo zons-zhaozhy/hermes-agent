@@ -154,17 +154,95 @@ def _shell_segments(text: str) -> list[str]:
     return [part for part in parts if part.strip()]
 
 
-def _sed_reaches_file(segment: str, words: list[str], index: int) -> bool:
+def _shlex_args(text: str) -> list[str]:
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return text.split()
+
+
+def _strip_redirects(segment: str) -> str:
+    """Drop redirection clauses (``2>/dev/null``, ``> out.txt``) so their tokens are not operands.
+
+    Contract:
+      Preconditions: segment 为单条 shell 命令文本
+      Postconditions: 返回去掉全部未引用重定向子句后的文本，引号内的 ``>`` 原样保留；
+        不抛异常
+    """
+    redirect_at = set(_unquoted_gt_positions(segment))
+    kept: list[str] = []
+    index = 0
+    n = len(segment)
+    while index < n:
+        if index in redirect_at:
+            while kept and kept[-1].isdigit():
+                kept.pop()  # attached fd number ("2>") is part of the redirection
+            index += 2 if segment[index + 1: index + 2] == ">" else 1
+            while index < n and segment[index] == " ":
+                index += 1
+            while index < n and segment[index] not in " ;|&\t":
+                index += 1
+            kept.append(" ")
+            continue
+        kept.append(segment[index])
+        index += 1
+    return "".join(kept)
+
+
+_SED_WRAPPERS = frozenset({"sudo", "env", "command", "nohup", "time", "nice"})
+
+
+def _leading_sed_arguments(segment: str) -> list[str] | None:
+    """Arguments of a sed that is the (possibly wrapped) command of *segment*.
+
+    ``None`` when sed occurs only inside a quoted string or program text. Quoted
+    scripts stay whole here, so ``sed -E 's#a#b#; s#c#d#'`` keeps both commands
+    as one script instead of the second looking like a file operand.
+
+    Contract:
+      Preconditions: segment 为单条 shell 命令文本
+      Postconditions: 命令位（可隔 sudo/env/变量赋值）是 sed 时返回其真实参数表
+        （重定向已剥离），否则返回 None；残缺引号退回空白切分，不抛异常
+    """
+    args = _shlex_args(_strip_redirects(segment))
+    for position, arg in enumerate(args):
+        if arg == "sed":
+            return args[position + 1:]
+        is_assignment = "=" in arg and arg.split("=", 1)[0].isidentifier()
+        if arg not in _SED_WRAPPERS and not is_assignment:
+            return None
+    return None
+
+
+def _embedded_sed_writes(arguments: list[str]) -> bool:
+    """sed inside a quoted string or program text: a write only with ``-i`` plus a path-like operand.
+
+    Flattened text such as ``flags.append("sed -i")`` or ``| sed 's/:.*//' | sort``
+    names sed without any file being edited.
+
+    Contract:
+      Preconditions: arguments 为 sed 词之后的全部词（已拆平）
+      Postconditions: 返回 bool；True 当且仅当先遇 -i 形态选项、其后出现路径形态操作数
+    """
+    in_place = False
+    for arg in arguments:
+        if in_place and not arg.startswith("-") and looks_like_path(arg):
+            return True
+        if arg == "-i" or arg.startswith("-i"):
+            in_place = True
+    return False
+
+
+def _sed_reaches_file(arguments: list[str], segment: str) -> bool:
     """替换脚本的输出是否落到文件：有文件操作数, 或本段存在文件重定向。
 
     没有文件操作数且输出未重定向的 sed 只是管道/变量替换里的只读过滤
     （``ps … | sed 's#a#b#' | head``），不写任何文件。
 
     Contract:
-      Preconditions: words 为 segment 按空白切分的词表, words[index] 为 sed 词
+      Preconditions: arguments 为命令位 sed 的真实参数表（重定向已剥离）
       Postconditions: 返回 bool；True 表示该段替换结果会写入某个文件
     """
-    arguments = words[index + 1:]
     script_seen = False
     skip_next = False
     end_of_options = False
@@ -205,22 +283,24 @@ def sed_writes_file(command: str) -> bool:
     本函数只做文本分类，不执行 shell，残缺输入返回保守/只读结论。
     """
     for segment in _shell_segments(command):
-        words = _words(segment)
-        for index, word in enumerate(words):
-            if word != "sed":
-                continue
-            arguments = words[index + 1:index + 9]
-            if any(arg == "-i" or arg.startswith("-i") for arg in arguments):
-                return True
-            if any(arg in {"-n", "--quiet", "--silent"} for arg in arguments):
-                continue
-            scripts = (
-                arg.removeprefix("--expression=").removeprefix("-e")
-                for arg in arguments
-            )
-            if any(_is_sed_substitution(script) for script in scripts):
-                if _sed_reaches_file(segment, words, index):
+        arguments = _leading_sed_arguments(segment)
+        if arguments is None:
+            words = _words(segment)
+            for index, word in enumerate(words):
+                if word == "sed" and _embedded_sed_writes(words[index + 1:]):
                     return True
+            continue
+        if any(arg == "-i" or arg.startswith(("-i", "--in-place")) for arg in arguments):
+            return True
+        if any(arg in {"-n", "--quiet", "--silent"} for arg in arguments):
+            continue
+        scripts = (
+            arg.removeprefix("--expression=").removeprefix("-e")
+            for arg in arguments
+        )
+        if any(_is_sed_substitution(script) for script in scripts):
+            if _sed_reaches_file(arguments, segment):
+                return True
     return False
 
 
