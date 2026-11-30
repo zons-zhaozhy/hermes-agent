@@ -35,6 +35,7 @@ from plugins.discipline import error_discipline
 from plugins.guards.terminal_semantics import path_is_scratch
 
 _COMPRESSOR_TAG = "Duplicate tool output"
+_DEMOTED_NOTICE = " output demoted at compaction"
 _WRITE_TOOLS = ("write_file", "patch")
 _SAMPLE_LINES = 12
 
@@ -66,7 +67,12 @@ def parse_block_tag(content: Optional[str], tool_name: str) -> Optional[str]:
     if close < 2:
         return None
     tag = text[1:close].strip()
-    if tag == tool_name or tag.startswith(_COMPRESSOR_TAG):
+    # The runtime's own "<tool> output demoted at compaction" notice carries the tool
+    # name plus explanatory words (and for wrapped calls the recorded tool name is the
+    # wrapper), so neither equality with the tool name nor a prefix on it catches it all.
+    if tag == tool_name or _DEMOTED_NOTICE in tag:
+        return None
+    if tag.startswith(_COMPRESSOR_TAG):
         return None
     return tag
 

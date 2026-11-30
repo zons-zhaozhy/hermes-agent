@@ -47,6 +47,16 @@ def test_tool_output_prefix_and_compressor_placeholder_are_not_blocks() -> None:
     assert gr.parse_block_tag(structured, "write_file") == "PreWriteGuard"
 
 
+def test_output_demoted_notice_is_not_a_guard_block() -> None:
+    """「工具输出过大已转存」是运行时的系统提示,不是守卫拦截。"""
+    notice = "[terminal output demoted at compaction — full output saved to a file] "
+    assert gr.parse_block_tag(notice, "terminal") is None  # 期望: 系统提示不算拦截
+    assert gr.parse_block_tag("[read_file output demoted at compaction — saved]", "read_file") is None  # 期望: 同上
+    wrapped = "[process_manage output demoted at compaction — full output saved]"
+    assert gr.parse_block_tag(wrapped, "tool_call") is None  # 期望: 经包装调用的工具名对不上也不算拦截
+    assert gr.parse_block_tag("[ErrorDiscipline] 未诊断", "terminal") == "ErrorDiscipline"  # 期望: 真拦截不受影响
+
+
 def test_block_loader_pairs_each_block_with_its_original_arguments(tmp_path: Path) -> None:
     """Blocks carry the call's args; non-block results are skipped."""
     db = tmp_path / "state.db"
