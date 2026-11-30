@@ -3,7 +3,7 @@
 
 规则：plugins/ agent/ tools/ acp_adapter/ 下任何非 owner 模块出现
 「frozenset/set 字面量同时含 ≥2 个写工具名」的赋值即 FAIL——写工具集
-语义唯一 owner = plugins/guards/tool_classification.py，消费方必须
+语义唯一 owner = tools/tool_classification.py，消费方必须
 import 常量，禁止持有工具名字面量集合。
 
 豁免标记：行内 `# tools-ok: <理由>` 豁免该赋值（语义确属别类：如
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-OWNER = "plugins/guards/tool_classification.py"
+OWNER = "tools/tool_classification.py"  # SSOT 2026-11-30 上移（safe worker 禁读插件面）
 SCAN_ROOTS = ("plugins", "agent", "tools", "acp_adapter")
 WRITE_TOOL_NAMES = frozenset(
     {"write_file", "patch", "execute_code", "skill_manage"}

@@ -6,7 +6,7 @@
 常量本体只改 tools/tool_classification.py 一处。
 """
 
-from tools.tool_classification import (  # noqa: F401
+from tools.tool_classification import (
     CODE_WRITE_TOOLS,
     FILE_AND_SKILL_WRITE_TOOLS,
     FILE_WRITE_TOOLS,
