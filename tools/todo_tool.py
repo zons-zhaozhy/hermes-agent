@@ -37,7 +37,11 @@ class TodoStore:
 
     def write(self, todos: list[dict[str, Any]], merge: bool = False) -> list[dict[str, str]]:
         """Replace the list (default) or merge by id; returns the full list after writing.
-        Raises ValueError (leaving the list untouched) if any item is invalid."""
+        Raises ValueError (leaving the list untouched) if any item is invalid.
+        Missing ids are generated (``t1``, ``t2``, …); id-only items are status
+        updates that keep the existing content."""
+        todos = self._carry_over_content(todos)
+        todos = TodoStore._with_generated_ids(todos, self._existing_ids())
         before = self.read()
         try:
             if merge:
@@ -52,6 +56,39 @@ class TodoStore:
         if self._items != before:
             self._revision += 1
         return self.read()
+
+    def _existing_ids(self) -> set[str]:
+        return {item["id"] for item in self._items}
+
+    @staticmethod
+    def _with_generated_ids(todos: list[dict[str, Any]], taken: set[str]) -> list[dict[str, Any]]:
+        """给缺编号的条目按 ``t1``、``t2``… 顺序生成未占用的编号（原地返回新列表）。"""
+        out: list[dict[str, Any]] = []
+        occupied = {str(item.get("id", "")).strip() for item in todos if isinstance(item, dict)} | set(taken)
+        counter = 1
+        for item in todos:
+            if isinstance(item, dict) and not str(item.get("id", "")).strip():
+                while f"t{counter}" in occupied:
+                    counter += 1
+                item = dict(item)
+                item["id"] = f"t{counter}"
+                occupied.add(f"t{counter}")
+            out.append(item)
+        return out
+
+    def _carry_over_content(self, todos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """只给编号和状态的条目是状态更新：沿用旧条目的内容。"""
+        if not self._items:
+            return todos
+        out: list[dict[str, Any]] = []
+        for item in todos:
+            if isinstance(item, dict) and not str(item.get("content", "")).strip():
+                item_id = str(item.get("id", "")).strip()
+                cur = next((existing for existing in self._items if existing["id"] == item_id), None)
+                if cur is not None:
+                    item = {"content": cur["content"], **item}
+            out.append(item)
+        return out
 
     def _merge(self, todos: list[dict[str, Any]]) -> None:
         """Update existing items only in the fields provided; append new ones (validated)."""
@@ -266,7 +303,7 @@ TODO_SCHEMA = {
                             "description": "Optional id of another item, making this a nested subtask. Omit for top-level."
                         }
                     },
-                    "required": ["id", "content", "status"]
+                    "required": []
                 }
             },
             "merge": {

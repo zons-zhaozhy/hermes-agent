@@ -10,7 +10,7 @@
 |---|---|---|---|
 | L0 | `guards.tool_blacklist` | 必败调用机械黑名单——拦的不是「错」，而是「注定失败」 | — |
 | L2 | `guards` | 写入质量护栏：写前功课 + 写动作合规 | pre_write / four_axis / duplicate_check / source_write / coding_standards / diff_debt / casebook_gate / batch_write / scope_gate / groundbreaking_gate / slow_search / db_target_audit / plain_vocab / experience_gate（2026-10-26 实测共 17 子模块） |
-| L3 | `discipline` | 执行纪律护栏：怎么跑命令、怎么面对错误 | no_guessing / db_safety / error_discipline / curl_safety / log_first / tool_safety / no_bypass / no_pushback / blame_shield / failure_preflight / declare_act_guard / negative_conclusion_guard / jspace_guard / persistence_enforcer / test_discipline + 注入通道 rule_reinjection / section_reinjection / workflow_router（2026-11-10 实测共 18 子模块） |
+| L3 | `discipline` | 执行纪律护栏：怎么跑命令、怎么面对错误 | no_guessing / db_safety / error_discipline / curl_safety / log_first / tool_safety / no_bypass / no_pushback / blame_shield / failure_preflight / declare_act_guard / negative_conclusion_guard / jspace_guard / persistence_enforcer / test_discipline + 注入通道 rule_reinjection / section_reinjection / workflow_router / goal_recheck / result_consumption_guard / blocked_debt_rescue（2026-11-30 实测共 21 子模块） |
 | 独立 | scientific-programming-guard；terminology-guard；enterprise-quality-gate；requirement-interview | 专项规范（写码预算、用词一致、企业级对表、需求歧义） | — |
 
 裁定原则：同一层同性质才收拢进同一套件；跨层不合并。子模块 register 逐个调用，
@@ -53,6 +53,15 @@ Gate Plane 证据面覆盖 enforcement 与 observer hooks。observer 回调失�
    - `rule_reinjection`：`.hermes-rules.md` 摘要，首注 + 内容变更即注 + 每 10 轮补注。
    - `section_reinjection`：段库版本指纹变更即注 + 每 10 轮补注 + **首轮不注入**
      （起点已由 system prompt 段承载同一内容，首轮再注入=纯重复）。
+   - `goal_recheck`（2026-11-30）：同一 user 任务窗口 ≥3 个含拦截/报错痕迹的工具
+     回合、且窗口内无「判据」复盘 → 非阻断注入重述目标要求（坚持执行护栏的停阀，
+     双环方向）；每会话 cap 2。判据源=tests/plugins/test_goal_recheck.py
+   - `result_consumption_guard`（2026-11-30）：后台进程 id（proc_ 前缀）出现在工具
+     结果且此后无 assistant 引用 + 最近回复含完成措辞 → 注入先取回结果再收尾；
+     每 id 一次，cap 3。补「后台结果未消费即收尾」病例缺口。
+   - `blocked_debt_rescue`（2026-11-30）：有拦截痕迹 + assistant 口头挂账 + 窗口内
+     无 todo 快照 → 注入当轮把账落进 todo_list 或当轮处置；cap 2。补「被拦时账目
+     留内存蒸发」病例缺口（todo_debt 只覆盖已成功落盘的账）。
 
 ## 二之一、输出面纪律（2026-11-10）
 

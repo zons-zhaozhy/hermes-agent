@@ -116,28 +116,111 @@ def _is_sed_substitution(word: str) -> bool:
     return word.count(delimiter) >= 3
 
 
+def _shell_segments(text: str) -> list[str]:
+    """按未被引号包裹的管道/顺序/换行连接符切出各条简单命令。
+
+    Contract:
+      Postconditions: 引号内（含 ``$(...)`` 之外的普通引号）的连接符是数据不切;
+        返回非空片段列表; 不抛异常。
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    index = 0
+    n = len(text)
+    while index < n:
+        char = text[index]
+        if quote is not None:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            buf.append(char)
+        elif char == "&" and text[index + 1: index + 2] == "&":
+            parts.append("".join(buf))
+            buf = []
+            index += 2
+            continue
+        elif char in ("|", ";", "\n"):
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return [part for part in parts if part.strip()]
+
+
+def _sed_reaches_file(segment: str, words: list[str], index: int) -> bool:
+    """替换脚本的输出是否落到文件：有文件操作数, 或本段存在文件重定向。
+
+    没有文件操作数且输出未重定向的 sed 只是管道/变量替换里的只读过滤
+    （``ps … | sed 's#a#b#' | head``），不写任何文件。
+
+    Contract:
+      Preconditions: words 为 segment 按空白切分的词表, words[index] 为 sed 词
+      Postconditions: 返回 bool；True 表示该段替换结果会写入某个文件
+    """
+    arguments = words[index + 1:]
+    script_seen = False
+    skip_next = False
+    end_of_options = False
+    for arg in arguments:
+        if skip_next:
+            skip_next = False
+            if not script_seen:
+                script_seen = True
+            continue
+        if end_of_options:
+            if not script_seen:
+                script_seen = True
+            else:
+                return True
+            continue
+        if arg == "--":
+            end_of_options = True
+            continue
+        if arg.startswith("-"):
+            if arg in ("-e", "--expression", "-f", "--file"):
+                skip_next = True
+            elif arg.startswith(("--expression=", "--file=")) and not script_seen:
+                script_seen = True
+            continue
+        if not script_seen:
+            script_seen = True
+            continue
+        return True
+    return redirect_writes_file(segment)
+
+
 def sed_writes_file(command: str) -> bool:
     """sed 是否构成 patch-first 语义上的源文件写。
 
-    ``-i`` 是实际写文件；非 quiet 替换即使只输出到 stdout，也属于
-    patch-first 明确禁止的批量替换形态。``sed -n ...p`` 是只读查看。
+    ``-i`` 是实际写文件。非 quiet 替换带文件操作数（``sed 's/a/b/' f.py``）
+    或输出重定向到文件时按写处理；无文件操作数且输出未重定向的替换是
+    只读过滤（管道/变量替换里的 ``sed 's#a#b#'``）。``sed -n ...p`` 是只读查看。
     本函数只做文本分类，不执行 shell，残缺输入返回保守/只读结论。
     """
-    words = _words(command)
-    for index, word in enumerate(words):
-        if word != "sed":
-            continue
-        arguments = words[index + 1:index + 9]
-        if any(arg == "-i" or arg.startswith("-i") for arg in arguments):
-            return True
-        if any(arg in {"-n", "--quiet", "--silent"} for arg in arguments):
-            return False
-        scripts = (
-            arg.removeprefix("--expression=").removeprefix("-e")
-            for arg in arguments
-        )
-        if any(_is_sed_substitution(script) for script in scripts):
-            return True
+    for segment in _shell_segments(command):
+        words = _words(segment)
+        for index, word in enumerate(words):
+            if word != "sed":
+                continue
+            arguments = words[index + 1:index + 9]
+            if any(arg == "-i" or arg.startswith("-i") for arg in arguments):
+                return True
+            if any(arg in {"-n", "--quiet", "--silent"} for arg in arguments):
+                continue
+            scripts = (
+                arg.removeprefix("--expression=").removeprefix("-e")
+                for arg in arguments
+            )
+            if any(_is_sed_substitution(script) for script in scripts):
+                if _sed_reaches_file(segment, words, index):
+                    return True
     return False
 
 

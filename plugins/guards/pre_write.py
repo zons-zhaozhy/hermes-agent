@@ -243,6 +243,12 @@ def on_post_tool_call(**kwargs) -> None:
                 files = _get_read_files(sid)
                 files.add(_norm(path))
                 _write_read_marker(sid, files)
+    # 本会话自己写过的文件内容已知（每次写入的返回值就是完整内容或 diff），
+    # 再次修改前不要求重读。写入失败时磁盘未变，登记同样无害。
+    if tool_name in ("write_file", "patch") and (kwargs.get("args") or {}).get("path"):
+        files = _get_read_files(sid)
+        files.add(_norm(str(kwargs["args"]["path"])))
+        _write_read_marker(sid, files)
 
     # Also track schema confirmations
     if tool_name == "terminal":
@@ -299,6 +305,9 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     unread_existing: list[str] = []
     for target_path in targets:
         target_norm = _os.path.normpath(target_path)
+        if _os.path.isdir(target_norm):
+            # 目录字面量（listdir/遍历的根）不是文件写入目标
+            continue
         if not _os.path.exists(target_norm):
             # Try relative to cwd
             try:

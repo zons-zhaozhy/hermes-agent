@@ -66,7 +66,7 @@ def judge_stub(monkeypatch):
     return make
 
 
-def test_b1_violating_tail_forces_continue(judge_stub):
+def test_b1_blocked_violating_tail_forces_continue(judge_stub):
     """B1：零写入 + judge 判提案式（True）→ 强制续跑。"""
     judge_stub(True)
     out = bg._on_pre_verify(attempt=0, final_response=_VIOLATING_TAIL, changed_paths=[])
@@ -74,7 +74,7 @@ def test_b1_violating_tail_forces_continue(judge_stub):
     assert "提案" in out.get("message", "")  # 期望: 消息点名提案式形态
 
 
-def test_b1u_judge_routing_and_args(judge_stub):
+def test_b1u_judge_routing_blocked_vs_allowed(judge_stub):
     """B1u 单元面：四态路由 + 送判参数（task/system/末段全文/超时）。"""
     for retval, expect in ((True, True), (False, False), (None, False)):
         judge_stub(retval)

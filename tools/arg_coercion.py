@@ -55,6 +55,11 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 if coerced is not value:
                     args[key] = coerced
                     continue
+                multiline = _multiline_text_to_items(value, prop_schema, parameters)
+                if multiline is not None:
+                    args[key] = multiline
+                    logger.info("coerce_tool_args: split multiline text into items for %s.%s", tool_name, key)
+                    continue
                 if value.strip().startswith("["):
                     logger.warning("coerce_tool_args: %s.%s looks like a JSON array string "
                                    "but could not be parsed — model may have emitted a "
@@ -134,7 +139,8 @@ def _normalize_json_strings_for_schema(
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
         if not ((expects_array and trimmed.startswith("[")) or (expects_object and trimmed.startswith("{"))):
-            return value
+            converted = _object_from_text(value, schema, root_schema)
+            return converted if converted is not value else value
         try:
             parsed = json.loads(trimmed)
         except (ValueError, TypeError):
@@ -147,6 +153,16 @@ def _normalize_json_strings_for_schema(
         items_schema = schema.get("items")
         if not isinstance(items_schema, dict):
             return value
+        items_schema = resolve_local_schema_ref(items_schema, root_schema)
+        if _schema_accepts_kind(items_schema, "object", root_schema) and not _schema_accepts_kind(items_schema, "string", root_schema):
+            # 模型把条目对象写成了文本（竖线记录/裸字符串/标量）：按属性对号转成对象。
+            converted = [
+                item if isinstance(item, dict) else _normalize_json_strings_for_schema(
+                    item if isinstance(item, str) else _object_from_text(str(item), items_schema, root_schema),
+                    items_schema, root_schema=root_schema)
+                for item in value
+            ]
+            return converted if any(n is not o for n, o in zip(converted, value)) else value
         out = [
             _normalize_json_strings_for_schema(
                 item, items_schema, root_schema=root_schema
@@ -238,3 +254,89 @@ _SCALAR_COERCERS = {
     "array": lambda v: _coerce_json(v, list),
     "object": lambda v: _coerce_json(v, dict),
 }
+
+
+# ── 文本 → 条目对象（记录/裸字符串形态的机械修复） ───────────────────────
+
+_PREFERRED_TEXT_PROPS = ("content", "text", "description", "message", "query", "prompt",
+                         "path", "name", "label", "title", "value")
+
+
+def _is_string_prop(prop: Any) -> bool:
+    """属性是否声明为字符串类型（容忍缺 type/联合类型）。"""
+    if not isinstance(prop, dict):
+        return False
+    prop_type = prop.get("type")
+    types = [t for t in (prop_type if isinstance(prop_type, list) else [prop_type]) if isinstance(t, str)]
+    return "string" in types
+
+
+def _primary_text_property(properties: dict) -> str | None:
+    """条目里承载正文文本的属性名：优先常用名，否则第一个非枚举的非编号字符串属性。"""
+    for name in _PREFERRED_TEXT_PROPS:
+        prop = properties.get(name)
+        if _is_string_prop(prop) and not (isinstance(prop, dict) and isinstance(prop.get("enum"), list)):
+            return name
+    for name, prop in properties.items():
+        if name != "id" and _is_string_prop(prop) and not isinstance(prop.get("enum"), list):
+            return name
+    return None
+
+
+def _looks_like_id(token: str) -> bool:
+    return bool(token) and len(token) <= 12 and not any(ch.isspace() for ch in token)
+
+
+def _object_from_text(text: str, schema: Any, root_schema: Any = None):
+    """把一段文本转成属性结构对得上的条目对象；对不上号则原样返回。
+
+    规则（schema 驱动, 不写死工具名）：末段命中某枚举属性→该属性；
+    首段像编号且存在编号属性→编号属性；其余整段→正文属性。
+    单段文本且存在正文属性→仅正文。无法定位正文属性时不臆造。
+    """
+    if not isinstance(schema, dict) or not isinstance(text, str) or not text.strip():
+        return text
+    schema = resolve_local_schema_ref(schema, root_schema)
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        return text
+    primary = _primary_text_property(properties)
+    tokens = [token.strip() for token in text.split("|")]
+    tokens = [token for token in tokens if token]
+    if not tokens:
+        return text
+    result: dict = {}
+    if len(tokens) >= 2:
+        last = tokens[-1]
+        for name, prop in properties.items():
+            if not isinstance(prop, dict):
+                continue
+            enum_values = prop.get("enum")
+            if isinstance(enum_values, list) and last in enum_values:
+                result[name] = last
+                tokens.pop()
+                break
+    if len(tokens) >= 2 and "id" in properties and _is_string_prop(properties["id"]) \
+            and _looks_like_id(tokens[0]):
+        result["id"] = tokens.pop(0)
+    if primary:
+        result[primary] = "|".join(tokens)
+        return result
+    return text
+
+
+def _multiline_text_to_items(value: str, array_schema: Any, root_schema: Any) -> list | None:
+    """文本且元素结构是对象 → 按行拆成条目（单行也是一条）；拆不出对象时返回 None。"""
+    if not isinstance(array_schema, dict):
+        return None
+    items_schema = resolve_local_schema_ref(array_schema.get("items"), root_schema)
+    if not isinstance(items_schema, dict) or not _schema_accepts_kind(items_schema, "object", root_schema):
+        return None
+    items_schema = resolve_local_schema_ref(items_schema, root_schema)
+    properties = items_schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        return None
+    lines = [line.strip() for line in value.split("\n") if line.strip()]
+    if not lines:
+        return None
+    return [_normalize_json_strings_for_schema(line, items_schema, root_schema=root_schema) for line in lines]
