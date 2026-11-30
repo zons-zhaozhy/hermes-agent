@@ -53,8 +53,8 @@ def judge_stub(monkeypatch):
     calls: list[dict] = []
 
     def make(retval):
-        def _fake(task, system, text, timeout):
-            calls.append({"task": task, "system": system, "text": text, "timeout": timeout})
+        def _fake(task, system, text, **_kwargs):
+            calls.append({"task": task, "system": system, "text": text})
             if isinstance(retval, Exception):
                 raise retval
             return retval
@@ -87,7 +87,6 @@ def test_b1u_judge_routing_blocked_vs_allowed(judge_stub):
     assert c["task"] == "判定助手回复末段是否提案式收尾"  # 期望: 判定任务名固定
     assert c["system"] == bg._JUDGE_SYSTEM  # 期望: 语义规则全文送判
     assert "如果你想，我可以把这份复盘沉淀成一个 skill" in c["text"]  # 期望: 末段原文送判
-    assert c["timeout"] == bg._JUDGE_TIMEOUT  # 期望: 超时受控
     assert bg._is_analyst_signature("") is False  # 期望: 空串不送判
     assert bg._is_analyst_signature("好的。") is False  # 期望: 短回复不送判
     assert len(judge_stub.calls) == 5  # 期望: 空串/短回复两次未新增 judge 调用（3路由+1异常+1送参）

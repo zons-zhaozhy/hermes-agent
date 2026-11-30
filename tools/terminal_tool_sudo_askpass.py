@@ -108,6 +108,10 @@ _PROLOGUE_TEMPLATE = (
     '      if \\builtin test "$__hermes_sudo_r" -le 128 && \\builtin test "$SECONDS" -lt 1; then \\builtin break; fi\n'
     "      if \\builtin kill -0 $$ 2>/dev/null; then \\builtin continue; fi\n"
     "      if \\builtin test @BG@ -eq 0; then \\builtin break; fi\n"
+    # 喂密码的 writer 一旦退出，剩余密码行已全部被消费——再来迟到的 sudo 也
+    # 只会读到空行（fifo 里没有写者了）。此时延长窗口失去意义，立即收尾
+    # 清理目录，而不是空等满 @TIMEOUT@。
+    '      if ! \\builtin kill -0 "$__hermes_sudo_w" 2>/dev/null; then \\builtin break; fi\n'
     "      __hermes_sudo_g=$((__hermes_sudo_g + 2))\n"
     '      if \\builtin test "$__hermes_sudo_g" -ge "$__hermes_sudo_t"; then \\builtin break; fi\n'
     "    done\n"

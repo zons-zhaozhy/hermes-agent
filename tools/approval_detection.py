@@ -78,9 +78,10 @@ _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wg
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
 # GIL for minutes (#129281). Whole groups still backtrack to expose the target flag or verb.
 _GLOBAL_FLAGS = r'(?:-\S++(?:\s++(?!-\S)\S++)?\s++)*'
-# macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
-# "/etc/" check. Match both forms.
-_MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
+# macOS: /etc 是 /private/etc 的符号链接，/private/etc/sudoers 会绕过裸 "/etc/"
+# 判定。只镜像 /etc——var/tmp/home 不是系统配置路径，纳入会把 macOS 上
+# /tmp 的规范形态 /private/var/tmp 变成普遍误报源（hermes home 地板实测）。
+_MACOS_PRIVATE_SYSTEM_PATH = r'/private/etc/'
 _SYSTEM_CONFIG_PATH = rf'(?:/etc/|{_MACOS_PRIVATE_SYSTEM_PATH})'
 _SENSITIVE_WRITE_TARGET = (
     rf'(?:{_SYSTEM_CONFIG_PATH}|/dev/sd|{_SSH_SENSITIVE_PATH}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}|'

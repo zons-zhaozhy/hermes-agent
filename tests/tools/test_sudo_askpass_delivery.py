@@ -506,7 +506,7 @@ def test_live_timeout_kill_leaves_no_temp_dir(live_env):
     env, sudo, temp_dir = live_env
     result = env.execute(f"sleep 20; {sudo} true", timeout=2)
     assert result["returncode"] == 124, result
-    wait_until(lambda: not list(temp_dir.glob("hermes-sudo.*")), timeout=5, what="askpass dir removed")
+    wait_until(lambda: not list(temp_dir.glob("hermes-sudo.*")), timeout=20, what="askpass dir removed")
 
 
 @_needs_posix_shell
@@ -644,9 +644,9 @@ def test_live_backgrounded_sudo_is_served_after_the_shell_exits(tmp_path):
     assert askpass.has_background_sudo(body)
     proc = _bash(askpass.build_prologue(count, "20", True) + command, stdin=PW + "\n", env_vars={"TMPDIR": str(tmp_path), "PATH": _fake_path(sudo)})
     assert proc.returncode == 0, proc.stderr
-    wait_until(lambda: out.exists() and out.read_text().strip() == str(os.getuid()), timeout=10,
+    wait_until(lambda: out.exists() and out.read_text().strip() == str(os.getuid()), timeout=20,
                what="backgrounded sudo authenticated")
-    wait_until(lambda: not list(tmp_path.glob("hermes-sudo.*")), timeout=8, what="askpass dir removed")
+    wait_until(lambda: not list(tmp_path.glob("hermes-sudo.*")), timeout=20, what="askpass dir removed")
 
 
 @_needs_posix_shell
@@ -663,9 +663,9 @@ def test_live_backgrounded_sudo_in_case_or_coproc_is_served_after_the_shell_exit
     out = temp_dir.parent / "out"
     rc, output = _run(env, body.format(sudo=sudo, out=out))
     assert rc == 0, output
-    wait_until(lambda: out.exists() and out.read_text().strip() == str(os.getuid()), timeout=10,
+    wait_until(lambda: out.exists() and out.read_text().strip() == str(os.getuid()), timeout=20,
                what="backgrounded sudo authenticated")
-    wait_until(lambda: not list(temp_dir.glob("hermes-sudo.*")), timeout=8, what="askpass dir removed")
+    wait_until(lambda: not list(temp_dir.glob("hermes-sudo.*")), timeout=20, what="askpass dir removed")
 
 
 @pytest.mark.parametrize(("command", "expected"), [

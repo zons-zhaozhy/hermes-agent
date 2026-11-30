@@ -30,6 +30,9 @@ def _make_repo(root: Path) -> Path:
     _git(["init", "-q"], repo)
     _git(["config", "user.email", "test@test"], repo)
     _git(["config", "user.name", "Test"], repo)
+    # 测试仓不跑开发者本机的 hooks（worktree 继承 core.hooksPath，真实的
+    # 代码质量 pre-commit 会拦下测试内容，提交退出 1 与被测逻辑无关）。
+    _git(["config", "core.hooksPath", "/dev/null"], repo)
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     _git(["add", "-A"], repo)
     _git(["commit", "-q", "-m", "seed"], repo)

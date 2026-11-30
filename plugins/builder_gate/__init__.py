@@ -36,7 +36,6 @@ logger = logging.getLogger(__name__)
 _MAX_NUDGES = 1  # 单回合最多强制续跑 1 次（防续跑死循环）
 _TAIL_CHARS = 2000  # 送判末段（judge 建议输入 <=4000 字符，留裕量）
 _MIN_RESPONSE_CHARS = 20  # 过短回复（寒暄级）不执法
-_JUDGE_TIMEOUT = 20.0  # judge 超时即 fail-open，不拖慢回合收尾
 
 # 完成证据豁免（机械事实检测，非语义枚举）：本回合虽零写入但带真凭实据的
 # 报告（commit 哈希 + 完成动词），其尾部后续方向询问属正常汇报，直接放行
@@ -78,7 +77,6 @@ def _is_analyst_signature(final_response: str) -> bool:
             task="判定助手回复末段是否提案式收尾",
             system=_JUDGE_SYSTEM,
             text=tail,
-            timeout=_JUDGE_TIMEOUT,
         )
     except Exception:  # judge 任何异常 fail-open，不阻塞回合（logger 必达）
         logger.warning("builder_gate: judge 异常，fail-open 放行", exc_info=True)

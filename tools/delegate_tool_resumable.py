@@ -716,15 +716,37 @@ def _read_pins(db: Path, now: float) -> Iterable[tuple[str, dict[str, Any]]]:
     from hermes_cli.sqlite_safe_read import connect_tracked
     from hermes_state_holders import read_only_db_uri
     _ttl, cap = _settings_of(db.parent)
-    try:
-        conn = connect_tracked(read_only_db_uri(db), tracking_path=db, uri=True, timeout=2.0)
-    except sqlite3.Error:
+    # 连接锁死不能当「无 pin」处理：并行负载下 sqlite 短暂锁住时，fail-open
+    # 会让清理器把一个仍被续跑子代理钉住的树归档掉。锁错重试，仍失败才放弃。
+    import time as _time
+    conn = None
+    for attempt in range(3):
+        try:
+            conn = connect_tracked(read_only_db_uri(db), tracking_path=db, uri=True, timeout=5.0)
+            break
+        except sqlite3.OperationalError:
+            if attempt == 2:
+                return []
+            _time.sleep(0.5 * (attempt + 1))
+        except sqlite3.Error:
+            return []
+    if conn is None:
         return []
     try:
         rows = conn.execute("SELECT subagent_id, record_json, expires_at, state FROM resumable_subagents "
                             "WHERE pinned=1 AND state IN ('resumable','superseded','running','claimed') "
                             "AND (expires_at IS NULL OR expires_at > ?) ORDER BY updated_at DESC LIMIT ?",
                             (now, cap)).fetchall()
+    except sqlite3.OperationalError:
+        # 查询中途锁死与「表不存在」必须区分：锁死重试一次，仍失败按空处理。
+        try:
+            _time.sleep(0.5)
+            rows = conn.execute("SELECT subagent_id, record_json, expires_at, state FROM resumable_subagents "
+                                "WHERE pinned=1 AND state IN ('resumable','superseded','running','claimed') "
+                                "AND (expires_at IS NULL OR expires_at > ?) ORDER BY updated_at DESC LIMIT ?",
+                                (now, cap)).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
     except sqlite3.Error:
         rows = []  # no table yet: nothing pinned
     finally:

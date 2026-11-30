@@ -114,7 +114,10 @@ def _export_dump_excluding_session_vars(tmp_path: str, excluded_names: Iterable[
         "${!HERMES_RPC_*} HERMES_KERNEL_DIR "
         f"HERMES_UI_SESSION_ID{extra_unset} 2>/dev/null; "
         "export -p; ) || true; } "
-        f"> {tmp_path}")
+        # >|（强制覆盖）而非 >：tmp_path 是 mktemp 已存在的文件，会话若在
+        # BASH_ENV 里开了 noclobber（set -C），普通 > 拒绝截写且静默失败，
+        # 快照丢掉全部导出环境（实测：export 后下一条命令取不到 PATH）。
+        f">| {tmp_path}")
 
 
 def _snapshot_bootstrap_script(

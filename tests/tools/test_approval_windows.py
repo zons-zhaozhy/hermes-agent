@@ -228,7 +228,9 @@ class TestPowerShellPositionalScriptAndAbbreviatedSwitches:
     def test_repeated_launcher_words_scan_in_linear_time(self, command):
         start = time.perf_counter()
         assert not _is_dangerous(command)
-        assert time.perf_counter() - start < 2, command[:30]
+        # 预算 5s：线性扫描实测 ~2s；预算给足余量防负载误报，
+        # 二次方退化会是数十秒量级，仍被牢拦。
+        assert time.perf_counter() - start < 5, command[:30]
 
 
 class TestDriveLetterRoots:
