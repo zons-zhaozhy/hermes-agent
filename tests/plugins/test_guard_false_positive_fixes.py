@@ -32,14 +32,24 @@ def test_sed_stdout_filter_in_pipeline_is_read_only() -> None:
         assert sed_writes_file(command) is False, command
 
 
-def test_sed_substitution_still_blocks_when_it_touches_a_file() -> None:
+def test_sed_real_write_forms_are_still_detected() -> None:
     for command in (
         "sed -i '' 's/a/b/' src.py",
-        "sed 's/a/b/' src.py",
         "sed 's/a/b/' src.py > out.txt",
-        "cat list | sed 's/a/b/' notes.md | grep x",
+        "cat list | sed 's/a/b/w copy.txt' | grep x",
+        "sed -n '1,5w copy.txt' src.py",
     ):
         assert sed_writes_file(command) is True, command
+
+
+def test_sed_substitution_with_file_operand_only_prints() -> None:
+    """sed 不带 -i、不重定向、脚本无 w 标志时，无论有无文件操作数都只写标准输出。"""
+    for command in (
+        "sed 's/a/b/' src.py",
+        "cat list | sed 's/a/b/' notes.md | grep x",
+        "sed \"s#exec_2316.db#exec_v.db#\" $S/probe.py | python3 -",
+    ):
+        assert sed_writes_file(command) is False, command
 
 
 # ── 2. python 脚本体不是 shell 命令 ─────────────────────────────────────
@@ -148,8 +158,11 @@ def test_repo_temp_copy_outside_system_temp_still_blocks() -> None:
 # ── 7. sed 判定：脚本不被拆碎、重定向不算操作数、嵌入形态只认 -i+路径 ───────
 
 def test_sed_read_only_filters_are_not_writes() -> None:
-    """独立期望来源（近 7 天拦截账本里的真实被拦命令）：输出只进管道或 /dev/null 的 sed 不写文件。"""
+    """独立期望来源（近 7 天拦截账本里的真实被拦命令）：输出只进管道、屏幕或 /dev/null 的 sed 不写文件。"""
     for command in (
+        "sed 's/a/b/' src.py",
+        "sed -E 's#x#y#' config/app.yml",
+        "sed \"s#exec_2316.db#exec_v.db#\" $S/probe_exec_2316.py | python3 -",
         "git grep -l -E '^@Service' -- 'aml-*/src/main/java' | sed -E 's#.*/##; s#\\.java$##'",
         "sed 's#.*/##' 2>/dev/null",
         "grep -o -E '^(export )?[A-Z_]*=' runtime.env | sed -E 's/^(export )?//; s/=$//' | tr '\\n' ' '",
@@ -162,9 +175,9 @@ def test_sed_read_only_filters_are_not_writes() -> None:
 def test_sed_real_writes_are_still_detected() -> None:
     for command in (
         "sed -i '' 's/a/b/' src.py",
-        "sed 's/a/b/' src.py",
         "sed 's/a/b/' > out.txt",
-        "sed -E 's#x#y#' config/app.yml",
+        "sed 's/a/b/w copy.txt' src.py",
+        "sed -n '1,5w copy.txt' src.py",
         "sudo sed -i 's/a/b/' src.py",
         "sed --in-place 's/a/b/' src.py",
         'echo "$(sed -i s/a/b/ src.py)"',

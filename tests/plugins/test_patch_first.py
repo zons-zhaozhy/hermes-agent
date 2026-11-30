@@ -21,10 +21,13 @@ def test_terminal_read_sed_passes_and_write_sed_blocks() -> None:
 
     for command in (
         "sed -i 's/a/b/' src.py",
-        "sed 's/a/b/' src.py",
         "sed -n '1p' src.py; sed -i 's/a/b/' src.py; printf ' -p'",
+        "sed 's/a/b/w copy.txt' src.py",
+        "sed 's/a/b/' src.py > out.txt",
     ):
         assert patch_first._is_sed_write("terminal", {"command": command}) is True
+    # 带文件操作数但只打印到屏幕的替换不写任何文件
+    assert patch_first._is_sed_write("terminal", {"command": "sed 's/a/b/' src.py"}) is False
 
 
 def test_execute_code_embedded_sed_write_is_blocked() -> None:

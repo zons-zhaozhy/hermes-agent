@@ -28,6 +28,7 @@ import ast
 import logging
 import os
 import re  # re-ok: shell命令扫描器,正则即本体实现 # noqa: scanner plugin
+import shlex
 from pathlib import Path
 from typing import Any, Optional
 
@@ -273,7 +274,55 @@ def execute_code_writes_file(code: str) -> bool:
 
 # ── Layer 2: Shell redirect to source file ───────────────────────────────
 
-def _extract_redirect_target(command: str) -> Optional[str]:
+def _command_variables(command: str) -> dict[str, str]:
+    """NAME=value assignments whose value is a literal path, visible anywhere in *command*.
+
+    Only assignments the shell itself would apply are honoured: the value must not contain
+    a command substitution or a variable reference, so the resolved target is exact.
+
+    Contract:
+      Preconditions: command 为完整命令文本
+      Postconditions: 返回 {变量名: 值}；残缺引号的片段跳过，不抛异常
+    """
+    variables: dict[str, str] = {}
+    from plugins.guards.terminal_semantics import _shell_segments
+
+    for segment in _shell_segments(command):
+        try:
+            words = shlex.split(segment, posix=True)
+        except ValueError:
+            continue
+        for word in words:
+            name, separator, value = word.partition("=")
+            if not separator or not name.isidentifier() or "$" in value or "`" in value:
+                continue
+            variables.setdefault(name, value)
+    return variables
+
+
+def _resolve_variables(path: str, variables: dict[str, str]) -> str:
+    """Expand leading ``$NAME``/``${NAME}`` of *path* from *variables*; stop at the first unknown name.
+
+    Contract:
+      Preconditions: path 为重定向/tee 目标的原始文本；variables 为命令内字面量赋值表
+      Postconditions: 开头的已知变量被替换为赋值值（最多 4 层）；遇到未知变量原样返回剩余部分，不抛异常
+    """
+    for _ in range(4):
+        if path.startswith("${") and "}" in path:
+            name, rest = path[2:].split("}", 1)
+        elif path.startswith("$") and len(path) > 1:
+            name, separator, rest = path[1:].partition("/")
+            if not separator:
+                rest = ""
+        else:
+            break
+        if name not in variables:
+            break
+        path = variables[name] + rest
+    return path
+
+
+def _extract_redirect_target(command: str, variables: dict[str, str] | None = None) -> Optional[str]:
     """Extract the target file path from a shell redirect (> or tee).
 
     2026-11-03 C3 收敛: 重定向目标提取委托唯一事实源
@@ -283,6 +332,8 @@ def _extract_redirect_target(command: str) -> Optional[str]:
       - 多重重定向取第一个文件写目标——旧实现停在首个 token,
         `> /dev/null 2>&1; echo x > real.py` 会漏检 real.py。
     tee 不属于重定向原子,保留独立通道。
+    *variables* 为命令内 NAME=value 赋值表；目标开头的 $NAME 按它展开，
+    使 `T=/系统临时目录; … > $T/x.vue` 能按真实路径归类。
 
     Contract:
       Preconditions: command is non-empty string
@@ -290,13 +341,14 @@ def _extract_redirect_target(command: str) -> Optional[str]:
     """
     from plugins.guards.terminal_semantics import redirect_file_targets
 
+    known = _command_variables(command) if variables is None else variables
     for path in redirect_file_targets(command):
         if path and not path.startswith("-"):
-            return path
+            return _resolve_variables(path, known)
 
     # tee 通道（tee 的目标不由重定向语法承载）
     for path in _tee_command_targets(command):
-        return path
+        return _resolve_variables(path, known)
     return None
 
 
@@ -482,8 +534,11 @@ def _extract_all_write_targets(command: str) -> list:
       Postconditions: returns list of target path strings (may be empty)
     """
     targets = []
+    # 变量赋值常在复合命令的前一段（`T=/tmp/x; … > $T/a.py`），拆段后即丢失，
+    # 所以先从整条命令取赋值表再逐段提取。
+    variables = _command_variables(command)
     for part in _split_compound(command):
-        t = _extract_redirect_target(part)
+        t = _extract_redirect_target(part, variables)
         if t:
             targets.append(t)
     return targets

@@ -71,9 +71,9 @@ def test_looks_like_path() -> None:
 
 
 def test_sed_write_semantics() -> None:
-    """sed 写语义唯一事实源：只读打印豁免，替换/原地编辑构成写。"""
+    """sed 写语义唯一事实源：就地编辑、重定向、写文件标志构成写；只打印到屏幕/管道不算写。"""
     assert ts.sed_writes_file("sed -i 's/a/b/' src.py") is True
-    assert ts.sed_writes_file("sed 's/a/b/' src.py") is True
+    assert ts.sed_writes_file("sed 's/a/b/' src.py") is False
     assert ts.sed_writes_file("sed -n '10,20p' src.py") is False
     assert ts.sed_writes_file("sed -n '/pattern/p' src.py") is False
 

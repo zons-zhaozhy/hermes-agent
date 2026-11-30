@@ -233,53 +233,32 @@ def _embedded_sed_writes(arguments: list[str]) -> bool:
     return False
 
 
-def _sed_reaches_file(arguments: list[str], segment: str) -> bool:
-    """替换脚本的输出是否落到文件：有文件操作数, 或本段存在文件重定向。
+def _sed_script_writes_file(argument: str) -> bool:
+    """Whether a sed script/operand argument carries sed's own file-write ``w`` command or flag.
 
-    没有文件操作数且输出未重定向的 sed 只是管道/变量替换里的只读过滤
-    （``ps … | sed 's#a#b#' | head``），不写任何文件。
+    ``w copy.txt`` (command) and ``s/a/b/w copy.txt`` (substitution flag) write a file even
+    without ``-i`` or a redirect.
 
     Contract:
-      Preconditions: arguments 为命令位 sed 的真实参数表（重定向已剥离）
-      Postconditions: 返回 bool；True 表示该段替换结果会写入某个文件
+      Preconditions: argument 为 sed 的一个参数
+      Postconditions: 脚本含 ``w <文件>``（前一个字符不是字母）时返回 True；选项本身返回 False
     """
-    script_seen = False
-    skip_next = False
-    end_of_options = False
-    for arg in arguments:
-        if skip_next:
-            skip_next = False
-            if not script_seen:
-                script_seen = True
-            continue
-        if end_of_options:
-            if not script_seen:
-                script_seen = True
-            else:
-                return True
-            continue
-        if arg == "--":
-            end_of_options = True
-            continue
-        if arg.startswith("-"):
-            if arg in ("-e", "--expression", "-f", "--file"):
-                skip_next = True
-            elif arg.startswith(("--expression=", "--file=")) and not script_seen:
-                script_seen = True
-            continue
-        if not script_seen:
-            script_seen = True
-            continue
-        return True
-    return redirect_writes_file(segment)
+    if argument.startswith("-") and not argument.startswith(("--expression=", "-e", "--file=")):
+        return False
+    body = argument.split("=", 1)[1] if argument.startswith(("--expression=", "--file=")) else argument.removeprefix("-e")
+    for index in range(len(body) - 1):
+        is_write_command = body[index] == "w" and body[index + 1] in " \t"
+        if is_write_command and (index == 0 or not body[index - 1].isalpha()):
+            return True
+    return False
 
 
 def sed_writes_file(command: str) -> bool:
-    """sed 是否构成 patch-first 语义上的源文件写。
+    """sed 是否构成 patch-first 语义上的文件写。
 
-    ``-i`` 是实际写文件。非 quiet 替换带文件操作数（``sed 's/a/b/' f.py``）
-    或输出重定向到文件时按写处理；无文件操作数且输出未重定向的替换是
-    只读过滤（管道/变量替换里的 ``sed 's#a#b#'``）。``sed -n ...p`` 是只读查看。
+    写文件只有三种形态：就地编辑（``-i``/``--in-place``）、输出重定向到文件、
+    脚本自带 ``w <文件>``。带文件操作数的替换（``sed 's/a/b/' f.py``）只打印到
+    屏幕/管道，不写任何文件。``sed -n ...p`` 是只读查看。
     本函数只做文本分类，不执行 shell，残缺输入返回保守/只读结论。
     """
     for segment in _shell_segments(command):
@@ -292,15 +271,10 @@ def sed_writes_file(command: str) -> bool:
             continue
         if any(arg == "-i" or arg.startswith(("-i", "--in-place")) for arg in arguments):
             return True
-        if any(arg in {"-n", "--quiet", "--silent"} for arg in arguments):
-            continue
-        scripts = (
-            arg.removeprefix("--expression=").removeprefix("-e")
-            for arg in arguments
-        )
-        if any(_is_sed_substitution(script) for script in scripts):
-            if _sed_reaches_file(arguments, segment):
-                return True
+        if redirect_writes_file(segment):
+            return True
+        if any(_sed_script_writes_file(arg) for arg in arguments):
+            return True
     return False
 
 
