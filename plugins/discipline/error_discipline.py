@@ -207,6 +207,31 @@ def _is_similar_command(a: str, b: str, threshold: float = 0.7) -> bool:
     return ratio >= threshold
 
 
+# A near-repeat of a failed command: measured on real ledger pairs, resending the same
+# query with a small variation (table name, casing, added LIMIT) scores 0.90-1.0, while
+# diagnosis commands (schema lookup, logs, history, health probe) score 0.15-0.78.
+_RETRY_SIMILARITY = 0.9
+
+
+def _repeats_a_failed_command(cmd: str, recent: list[dict], threshold: float = _RETRY_SIMILARITY) -> bool:
+    """Whether *cmd* is a near-repeat of a terminal command that recently errored.
+
+    Trial-and-error is resending (a small variation of) the command that just failed.
+    A command unlike any failure is a new step — usually the diagnosis the guard asks
+    for — and must not be blocked, whatever its head command is.
+
+    Contract:
+      Preconditions: cmd 为即将执行的终端命令文本；recent 为本会话近期调用记录。
+      Postconditions: 无出错记录时返回 False；纯判定，无副作用。
+    """
+    return any(
+        r.get("tool") == "terminal"
+        and r.get("is_error")
+        and _is_similar_command(cmd, str(r.get("args", {}).get("command", "")), threshold)
+        for r in recent
+    )
+
+
 def _commands_are_url_enumeration(recent: list[dict]) -> bool:
     """Detect pattern: multiple curl calls to different URLs.
 
@@ -306,11 +331,12 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
             ),
         }
 
-    # Check 2: Consecutive errors without diagnosis
+    # Check 2: Resending a failed command without diagnosis
     if (
         _get_error_count(sid) >= _MAX_CONSECUTIVE_ERRORS
         and not _get_last_error_read(sid)
         and not _is_readonly_terminal(cmd)
+        and _repeats_a_failed_command(cmd, recent)
     ):
         last_error = ""
         for r in reversed(recent):
@@ -321,7 +347,9 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
         return {
             "action": "block",
             "message": (
-                f"[ErrorDiscipline] 连续 {_get_error_count(sid)} 次错误未诊断。"
+                f"[ErrorDiscipline] 连续 {_get_error_count(sid)} 次错误未诊断，"
+                f"且这条命令与刚失败的那条基本相同。\n"
+                f"  换一条不同的命令去读错误信息（查日志、查表结构、看代码）不会拦。\n"
                 f"异常诊断铁律：①读错误信息提取文件名:行号 ②打开代码读逻辑"
                 f" ③沿调用链追踪根因 ④一句话说清根因。\n"
                 f"  最近错误: {last_error}\n"
