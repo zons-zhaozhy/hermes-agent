@@ -5,6 +5,8 @@ ToolSafety 的子串判定曾把每次成功读取误判为空/错误，计数�
 """
 import json
 
+import pytest
+
 from plugins.discipline import tool_safety
 
 
@@ -27,6 +29,36 @@ def _ok_read_result(content: str = "line_01 aaaa\nline_02 bbbb\nline_03 cccc") -
 def test_successful_read_payload_is_not_classified_empty():
     got = tool_safety._is_empty_or_error_result(_ok_read_result(), "ok")
     assert got is False  # 期望: False——成功读取不得计入失败（is_binary 键值恒 False，键名非失败信号）
+
+
+def _pre(command: str):
+    return tool_safety.on_pre_tool_call(
+        session_id="test-catastrophic-delete", tool_name="terminal", args={"command": command}
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git log --format='%ad' --date=short -- . | sort | uniq -c | tail -15",
+        "git -C /Users/me/repo log -3 --format=%h/%ci/%s",
+        "curl -sSf https://example.com -o out.html --profile dev",
+        "uv run --profile dev pytest -q",
+    ],
+)
+def test_option_words_with_r_and_f_letters_are_not_a_delete(command):
+    """独立期望来源：只有命令位的 ``rm`` 才是删除；``--format``/``-sSf`` 只是含 r、f 字母的选项词。"""
+    assert _pre(command) is None  # 期望: 纯查看/下载命令不得报「灾难性删除」
+
+
+def test_delete_of_root_or_home_is_still_blocked():
+    for command in ("rm -rf ~", "sudo rm -rf /", 'rm -rf "$HOME"', "rm -rf ~/"):
+        out = _pre(command)
+        assert out is not None and "灾难性删除" in out["message"]  # 期望: 真删根/家目录必拦
+
+
+def test_delete_of_a_home_subpath_is_allowed():
+    assert _pre("rm -rf ~/.hermes/cache/scratch/wt_head") is None  # 期望: 明确的子路径放行
 
 
 def test_fourth_read_after_successes_not_blocked():

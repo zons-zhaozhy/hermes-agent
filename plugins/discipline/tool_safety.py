@@ -221,27 +221,27 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
 
     # ── Check 4: catastrophic delete commands ─────────────────────
     # 2026-08-28 审计修复：rm -rf 指向根/家目录此前无任何插件拦截
+    # 只有命令位的 ``rm`` 才是删除：按「以 - 开头且含 r、f」找选项会把 --format/-sSf
+    # 这类普通选项当成删除，再把它后面的词当目标（git log --format='%ad' -- . 被判删根目录）。
     if tool_name == "terminal":
-        cmd = str(args.get("command", "")).strip()
-        for rm_token in cmd.split():
-            if not rm_token.startswith(("rm", "-")):
+        toks = str(args.get("command", "")).split()
+        home = os.path.expanduser("~").rstrip("/")
+        for idx, tok in enumerate(toks):
+            if tok != "rm":
                 continue
-            if rm_token in ("rm", "rm -r", "rm -rf", "rm -fr", "rm -f") or (
-                rm_token.startswith("-") and "r" in rm_token and "f" in rm_token
-            ):
-                # 找到 rm/-rf 后的第一个非选项参数即目标
-                idx = cmd.split().index(rm_token) if rm_token in cmd.split() else -1
-                toks = cmd.split()
-                target = next((t for t in toks[idx + 1:] if not t.startswith("-")), "")
-                norm = os.path.expanduser(target).rstrip("/")
-                if norm in ("/", "", ".") or norm == os.path.expanduser("~").rstrip("/"):
-                    return {
-                        "action": "block",
-                        "message": (
-                            "[ToolSafety] 灾难性删除命令被拦截：rm -rf 指向根目录或家目录。\n"
-                            "  修复: 明确列出要删除的具体子路径；确需清空请逐项确认后操作。"
-                        ),
-                    }
+            target = next((t for t in toks[idx + 1:] if not t.startswith("-")), "")
+            if target.strip("\"'") in ("$HOME", "${HOME}"):
+                target = home
+            # 无目标 = 不删任何东西；只拦根目录、家目录与当前目录（根目录去尾斜杠后为空，先还原）
+            norm = os.path.expanduser(target).rstrip("/") or ("/" if target == "/" else "")
+            if norm and (norm in ("/", ".") or norm == home):
+                return {
+                    "action": "block",
+                    "message": (
+                        "[ToolSafety] 灾难性删除命令被拦截：rm 指向根目录或家目录。\n"
+                        "  修复: 明确列出要删除的具体子路径；确需清空请逐项确认后操作。"
+                    ),
+                }
 
     return None
 

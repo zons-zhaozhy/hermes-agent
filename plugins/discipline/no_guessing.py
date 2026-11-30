@@ -698,6 +698,10 @@ def _on_post_tool_call(**kwargs):
     if not isinstance(result, dict):
         result = {}
     if not _is_terminal_with_command(tool_name, args):
+        # 失败之后任何一次成功的非终端调用（读报错、改文件……）都说明已针对失败做过处理：
+        # 清除「上次失败」标记，让有依据的重跑放行；同命令失败 2 次的上限（规则 2）不受影响。
+        if kwargs.get("status") == "ok":
+            _state(kwargs.get("session_id", "")).pop("last_failed_command", None)
         return {}
     command = _normalize(args["command"])
     exit_code = result.get("exit_code", 0)
@@ -725,10 +729,10 @@ def _on_post_tool_call(**kwargs):
         state["last_failed_command"] = command
         state["need_fail_reminder"] = True
     else:
-        # 成功即清除该命令的失败计数与上次失败标记
+        # 成功即清除该命令的失败计数与上次失败标记——任何命令成功都说明已做过处理，
+        # 之后重跑先前失败的命令属于有依据的重试，不再按「原样重发」拦截。
         state.setdefault("fail_counts", {}).pop(command, None)
-        if state.get("last_failed_command") == command:
-            state.pop("last_failed_command", None)
+        state.pop("last_failed_command", None)
     return {}
 
 
