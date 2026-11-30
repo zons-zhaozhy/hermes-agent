@@ -34,6 +34,8 @@ v2 改用真实有效通道，三层：
 import json
 import logging
 import re  # re-ok: 中文句式模糊匹配（问句/宣言/豁免词）无 str 等价
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
 from plugins._message_intent import turn_is_machine
@@ -245,6 +247,12 @@ _VERBATIM_SYSTEM = (
 )
 
 
+# 派发器给单个 pre_verify 回调的预算是 5s，超时=无判定放行且白等；本检查自己留 1s 余量，
+# 到点未返回的判定按「判不出」处理，不去撞派发器的期限。
+_JUDGE_DEADLINE_SECS = 4.0
+_JUDGE_THREAD_PREFIX = "finish-guard-judge"
+
+
 def _judge_decision_once(text: str):
     """一次独立判定调用。Contract: Postconditions: 返回 TypedDecision；绝不 raise。"""
     from plugins._llm_judge import llm_decision_typed
@@ -257,53 +265,94 @@ def _judge_decision_once(text: str):
     )
 
 
-def _decision_lacks_advice(text: str) -> Optional[bool]:
-    """LLM 语义判定「回复在请用户拍板却没给助手自己的建议与理由」。
+def _judge_verbatim_once(words: str):
+    """一次独立的「用户原话是否要求原样输出」判定。Contract: 同 _judge_decision_once。"""
+    from plugins._llm_judge import llm_decision_typed
 
-    单问题判定（llm_decision_typed）：判定为真且置信度达到「拦」的档位后，再独立判
-    一次，两次都达到才返回 True——判定模型的偶发错误几乎都是把普通汇报判成请拍板，
-    复判专为压这种误伤。失败返回 None。
+    return llm_decision_typed(
+        task="reply_side_guards", system=_VERBATIM_SYSTEM, text=words[:2000],
+        true_key="verbatim",
+    )
+
+
+def _wait_hit(future, deadline: float) -> Optional[bool]:
+    """等到期限取判定：True=判拦，False=不拦，None=判不出（超时/异常/无判定）。
 
     Contract:
-      Preconditions: text 为非空 str
-      Postconditions: 返回 True/False/None；绝不 raise
+      Preconditions: future 为已提交的判定调用, deadline 为 time.monotonic() 时间点
+      Postconditions: 绝不 raise；到期未返回不再等待
     """
+    from concurrent.futures import TimeoutError as FutureTimeout
+
     from plugins._llm_judge import judge_action
 
-    first = _judge_decision_once(text)
-    if first.verdict is None:
+    try:
+        decision = future.result(timeout=max(deadline - time.monotonic(), 0.0))
+    except FutureTimeout:
+        logger.warning("finish_guard: 拍板语义判定超时未返回，按判不出处理")
         return None
-    if judge_action(first) != "block":
-        return False
-    return judge_action(_judge_decision_once(text)) == "block"
+    except Exception:
+        logger.exception("finish_guard: 拍板语义判定异常，按判不出处理")
+        return None
+    if decision.verdict is None:
+        return None
+    return judge_action(decision) == "block"
 
 
-def _user_asked_verbatim(words: str) -> bool:
+def _decision_lacks_advice(text: str, deadline: Optional[float] = None) -> Optional[bool]:
+    """LLM 语义判定「回复在请用户拍板却没给助手自己的建议与理由」。
+
+    单次独立判定（llm_decision_typed），只有判为真且置信度达到「拦」的档位才算命中。
+    不做二次复判：判定模块对同键调用单飞并缓存，重复调用拿到的是同一份结果；
+    实测换更强模型也不提升（见提交说明），残余的漏判与偶发误判是该判定件的固有噪声。
+    判不出返回 None。
+
+    Contract:
+      Preconditions: text 为非空 str；deadline 为 time.monotonic() 时间点，调用方让同一
+                     回调内的几次判定共用一个期限，缺省则从现在起算 _JUDGE_DEADLINE_SECS
+      Postconditions: 返回 True/False/None；到 deadline 即返回；绝不 raise
+    """
+    if not text:
+        return None
+    deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
+    try:
+        return _wait_hit(pool.submit(_judge_decision_once, text), deadline)
+    finally:
+        pool.shutdown(wait=False)
+
+
+def _user_asked_verbatim(words: str, deadline: Optional[float] = None) -> bool:
     """用户本轮原话是否明确要求原样输出指定文字（此时回复里的拍板文字是复述）。
 
     Contract:
-      Preconditions: words 为 str（可空）
-      Postconditions: 返回 bool；判定失败或无原话返回 False；绝不 raise
+      Preconditions: words 为 str（可空）；deadline 同 _decision_lacks_advice
+      Postconditions: 返回 bool；无原话、判不出或判否返回 False；到 deadline 即返回；
+                      绝不 raise
     """
     if not words:
         return False
-    from plugins._llm_judge import judge_action, llm_decision_typed
-
-    return judge_action(llm_decision_typed(
-        task="reply_side_guards", system=_VERBATIM_SYSTEM, text=words[:2000],
-        true_key="verbatim",
-    )) == "block"
+    deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
+    try:
+        return _wait_hit(pool.submit(_judge_verbatim_once, words), deadline) is True
+    finally:
+        pool.shutdown(wait=False)
 
 
 def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict:
     """Contract: Preconditions: text 为本回合最终回复, attempt 为续跑次数,
-    session_id 用于取用户本轮原话；Postconditions: 语义判定为「请拍板且无建议」
-    时返回强制重写指令，否则（含用户本轮要求原样输出的情况）返回 {}。"""
-    if not text or _decision_lacks_advice(text) is not True:
+    session_id 用于取用户本轮原话；Postconditions: 判定为「请拍板且无建议」且用户
+    本轮没要求原样输出时返回强制重写指令，其余情况（含判定判不出）返回 {}。
+    顺序执行：主判定一次；命中后才追加一次照录确认，两次共用同一期限，整个回调的
+    判定耗时不超过 _JUDGE_DEADLINE_SECS。不并发——同一判定服务上并发调用会排队变慢
+    并超时，失败计入共用该判定任务的熔断计数。"""
+    deadline = time.monotonic() + _JUDGE_DEADLINE_SECS
+    if not text or _decision_lacks_advice(text, deadline) is not True:
         return {}
     from plugins._message_intent import standing_user_words
 
-    if _user_asked_verbatim(standing_user_words(str(session_id or ""))):
+    if _user_asked_verbatim(standing_user_words(str(session_id or "")), deadline):
         return {}
     logger.warning(
         "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt

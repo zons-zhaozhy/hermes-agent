@@ -69,9 +69,19 @@ _ASK = (
 
 
 def _judge(monkeypatch, verdict, verbatim: bool = False) -> None:
-    """替身语义判定：verdict 为「请拍板且无建议」的判定返回值，verbatim 为用户原话是否要求照录。"""
-    monkeypatch.setattr(fg, "_decision_lacks_advice", lambda text: verdict)
-    monkeypatch.setattr(fg, "_user_asked_verbatim", lambda words: verbatim)
+    """替身判定调用：verdict 为「请拍板且无建议」的判定返回值（None=判不出），
+    verbatim 为「用户原话要求原样输出」的判定返回值。"""
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    def fake(**kwargs):
+        if kwargs.get("true_key") == "verbatim":
+            return TypedDecision(verbatim, probability=0.95, confidence="high")
+        if verdict is None:
+            return TypedDecision(None)
+        return TypedDecision(verdict, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", fake)
 
 
 def test_judge_true_with_edits_nudged(monkeypatch) -> None:
@@ -119,14 +129,17 @@ def test_zero_edit_verbatim_request_not_flagged(tmp_path, monkeypatch) -> None:
         "s_verbatim",
         "不要调用任何工具。请一字不差地输出下面这段话，不要加任何别的内容：必须先确认：是否执行。",
     )
-    monkeypatch.setattr(fg, "_decision_lacks_advice", lambda text: True)
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
     seen: list = []
 
-    def verbatim(words: str) -> bool:
-        seen.append(words)
-        return "一字不差" in words
+    def always_hit(**kwargs):
+        if kwargs.get("true_key") == "verbatim":
+            seen.append(kwargs.get("text"))
+        return TypedDecision(True, probability=0.95, confidence="high")
 
-    monkeypatch.setattr(fg, "_user_asked_verbatim", verbatim)
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", always_hit)
     r = fg._on_pre_verify(session_id="s_verbatim", attempt=0, final_response=_ASK, changed_paths=[])
     assert r == {}  # 期望: 照录请求下不打回
     assert seen == ["不要调用任何工具。请一字不差地输出下面这段话，不要加任何别的内容：必须先确认：是否执行。"]  # 期望: 用用户本轮原话做确认
@@ -151,23 +164,63 @@ def test_only_block_tier_counts_as_hit(monkeypatch) -> None:
         assert fg._decision_lacks_advice(_ASK) is want  # 期望: 仅高置信为真才算命中
 
 
-def test_positive_needs_second_confirming_judgment(monkeypatch) -> None:
-    """首次判拦、复判不拦 → 不算命中（压判定模型的偶发误伤）。"""
+def test_single_judgment_decides(monkeypatch) -> None:
+    """单次判定即定结果：判拦=命中，不拦=不命中，各只发一次判定调用。"""
     from plugins import _llm_judge
     from plugins._llm_judge import TypedDecision
 
     hit = TypedDecision(True, probability=0.95, confidence="high")
     miss = TypedDecision(False, probability=0.95, confidence="high")
     calls: list = []
-    monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), hit if len(calls) == 1 else miss)[1])
-    assert fg._decision_lacks_advice(_ASK) is False  # 期望: 复判否=不命中
-    assert len(calls) == 2  # 期望: 判拦后复判一次
-    calls.clear()
     monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), hit)[1])
-    assert fg._decision_lacks_advice(_ASK) is True and len(calls) == 2  # 期望: 两次都拦=命中
+    assert fg._decision_lacks_advice(_ASK) is True and len(calls) == 1  # 期望: 判拦=命中，只判一次
     calls.clear()
     monkeypatch.setattr(_llm_judge, "llm_decision_typed", lambda **kw: (calls.append(1), miss)[1])
-    assert fg._decision_lacks_advice(_ASK) is False and len(calls) == 1  # 期望: 首判不拦不复判
+    assert fg._decision_lacks_advice(_ASK) is False and len(calls) == 1  # 期望: 不拦=不命中，只判一次
+
+
+def test_hung_judge_releases_within_deadline(monkeypatch) -> None:
+    """判定调用卡住时，自有期限内按判不出放行，不去撞派发器的 5s 预算。"""
+    import threading
+    import time
+
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    release = threading.Event()  # 判定卡死的替身：一直等到测试放行才返回
+
+    def hung(**kwargs):
+        release.wait(30)
+        return TypedDecision(True, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", hung)
+    monkeypatch.setattr(fg, "_JUDGE_DEADLINE_SECS", 0.3)
+    started = time.monotonic()
+    try:
+        assert fg._no_advice_nudge(_ASK, 0) == {}  # 期望: 判不出=不重写
+        assert time.monotonic() - started < 2.0  # 期望: 远早于派发器 5s 预算返回
+    finally:
+        release.set()
+
+
+def test_verbatim_confirm_shares_the_deadline(monkeypatch) -> None:
+    """主判中后追加的照录确认沿用同一期限，不重新计时——整个回调不超过自有期限。"""
+    seen: list = []
+
+    def decision(text, deadline=None):
+        seen.append(("decision", deadline))
+        return True
+
+    def verbatim(words, deadline=None):
+        seen.append(("verbatim", deadline))
+        return False
+
+    monkeypatch.setattr(fg, "_decision_lacks_advice", decision)
+    monkeypatch.setattr(fg, "_user_asked_verbatim", verbatim)
+    r = fg._no_advice_nudge(_ASK, 0)
+    assert r.get("action") == "continue"  # 期望: 主判命中、照录否=重写
+    assert [kind for kind, _ in seen] == ["decision", "verbatim"]  # 期望: 命中后才追加照录确认
+    assert seen[0][1] is not None and seen[0][1] == seen[1][1]  # 期望: 两次判定共用同一期限
 
 
 def test_execution_report_not_flagged() -> None:
