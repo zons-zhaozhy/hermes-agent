@@ -28,8 +28,10 @@ _BASELINE_GUARDS = {
     "finish_guard",
     "guard-sentinel",
     "guards",
-    "read-think-gate",
 }
+# Habit-class owners: their checks still run, but a verdict rides the tool result (see
+# plugins/_advisory.py) instead of vetoing the call, so they are advisory by design.
+_ADVISORY_GUARDS = {"read-think-gate"}
 
 
 def _bundled_guard_manifests():
@@ -84,3 +86,4 @@ def test_baseline_guard_owners_are_required() -> None:
     missing = _BASELINE_GUARDS - set(policies)
     assert not missing
     assert all(policies[name] == "required" for name in _BASELINE_GUARDS)
+    assert all(policies[name] == "advisory" for name in _ADVISORY_GUARDS)

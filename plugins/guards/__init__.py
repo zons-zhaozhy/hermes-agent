@@ -35,6 +35,7 @@ import importlib
 import logging
 from typing import Any, Mapping
 
+from plugins._advisory import advisory_ctx
 from plugins.guards import session_policy
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,14 @@ for _name in _SUB_GUARD_NAMES:
         logger.warning("guards: 子模块 %s import 失败,独立降级跳过", _name, exc_info=True)
 
 _SUB_GUARDS = tuple(_LOADED)
+
+# 按效果/授权/可撤回定性:下列子检查防的是工作习惯或文本长相,写错可改回——检查照跑、
+# 结论并入工具结果,不再否决调用(见 plugins._advisory)。写库、对外请求、授权闸门类不在其中。
+_ADVISORY_SUB_GUARDS = frozenset({
+    "tool_blacklist", "four_axis", "pre_write", "duplicate_check", "source_write", "patch_first",
+    "coding_standards", "diff_debt", "casebook_gate", "batch_write", "groundbreaking_gate",
+    "slow_search", "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
+})
 
 # 事前注入段:六个子护栏与必败黑名单此前只有拦截、无前置提示——实测同一轮里
 # 反复被拦(每拦一次=一轮 API 白跑)。段文本已外置为段库 prompt_sections/sections.json
@@ -130,7 +139,9 @@ def register(ctx: Any) -> None:
     session_policy.register(ctx)
     for name, mod in _SUB_GUARDS:
         try:
-            mod.register(ctx)
+            # 习惯类子检查走提醒代理:pre_tool_call 仍执行,拦截结论并入工具结果。
+            target = advisory_ctx(ctx, guard_name=name) if name in _ADVISORY_SUB_GUARDS else ctx
+            mod.register(target)
         except Exception:
             logger.warning("guards: sub-guard %s failed to register", name, exc_info=True)
     try:

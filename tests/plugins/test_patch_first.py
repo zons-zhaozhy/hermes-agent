@@ -76,21 +76,27 @@ class _OwnerCtx:
         return None
 
 
-def test_guards_owner_registers_patch_first_block() -> None:
+def test_guards_owner_registers_patch_first_advisory() -> None:
+    """Through the suite's real registration path, patch-first no longer vetoes the call: its
+    verdict is parked and reaches the caller inside that call's tool result."""
+    from plugins import _advisory
+
+    _advisory._PENDING.clear()
     ctx = _OwnerCtx()
     guards.register(ctx)
 
+    command = "sed -i 's/a/b/' README.md"
     results = [
-        callback(
-            tool_name="terminal",
-            args={"command": "sed -i 's/a/b/' README.md"},
-        )
+        callback(tool_name="terminal", args={"command": command})
         for callback in ctx.hooks["pre_tool_call"]
     ]
 
-    assert any(
-        result is not None
-        and result.get("action") == "block"
-        and "[patch-first]" in result.get("message", "")
+    assert not any(
+        isinstance(result, dict) and result.get("action") == "block" and "[patch-first]" in str(result.get("message"))
         for result in results
+    )  # 期望: 经注册后不再否决
+    delivered = _advisory.append_notes(
+        tool_name="terminal", args={"command": command}, result='{"output": "done", "exit_code": 0}'
     )
+    assert delivered is not None and "[patch-first]" in delivered  # 期望: 结论随结果送达
+    assert "未拦截" in delivered  # 期望: 标明这不是拦截

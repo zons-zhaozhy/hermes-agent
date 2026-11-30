@@ -34,6 +34,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from .gate import _STATE_NAMESPACE, ReadThinkGate, ReadThinkGateConfig
+from plugins._advisory import append_notes, wrap_batch
 from plugins._shared_state import get_session_state
 
 logger = logging.getLogger("plugins.read-think-gate")
@@ -332,11 +333,12 @@ def register(ctx) -> None:
 
     Hook names mirror the ``hooks:`` list in plugin.yaml exactly.
     """
-    ctx.register_hook("pre_tool_batch", pre_tool_batch)
+    ctx.register_hook("pre_tool_batch", wrap_batch(pre_tool_batch, guard_name="read_think_gate"))
+    ctx.register_hook("transform_tool_result", append_notes)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("on_session_reset", on_session_reset)
     ctx.register_hook("on_session_end", on_session_end)
     ctx.register_hook("on_user_steer", on_user_steer)
-    logger.info("read-think-gate registered (7 hooks)")
+    logger.info("read-think-gate registered (8 hooks)")

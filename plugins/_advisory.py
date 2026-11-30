@@ -1,0 +1,236 @@
+"""plugins._advisory — run a sub-guard's check, deliver its verdict on the tool result, never veto.
+
+A gate should decide on effect, authority and undoability. A check that guards a working habit
+(read before write, show the diff, diagnose before retrying) or the appearance of text protects
+nothing irreversible: vetoing the call only costs a wasted round. Such a check is registered
+through :func:`advisory_ctx`; its ``pre_tool_call`` callback still runs exactly as before, but a
+``block`` verdict is parked and appended to that same call's result by ``transform_tool_result``
+(the one injection channel that rides tool results), so the model reads the finding with the
+outcome and corrects on the next step.
+
+Parking is keyed by tool name plus a fingerprint of the call arguments: both hooks receive the
+same ``args``. The table is bounded FIFO; an unparked note (the call was vetoed by a required
+guard, or the args were rewritten) ages out instead of leaking into an unrelated result.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+from collections import deque
+from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
+
+_PENDING: dict[tuple[str, str], deque[str]] = {}
+_MAX_PENDING = 64
+_MAX_NOTES_PER_CALL = 8
+_FINGERPRINT_CHARS = 4096
+_HEAD = "\n\n[提醒 · 下列检查已改为只提醒、未拦截]\n"
+_TAIL = "\n（提示不影响本次执行；属实就在下一步改正，不属实可忽略。）"
+_BROADCAST = "session:"
+
+
+def _key(tool_name: Any, args: Any, call_id: Any = None, session_id: Any = None) -> tuple[str, str]:
+    """``(call identity, args fingerprint)``. A known tool_call_id identifies the call exactly; the
+    fingerprint of ``args`` (identical on both hooks) is the fallback and unserialisable values
+    fall back to ``repr``.
+
+    Contract:
+      Preconditions: tool_name/args are the hook's own values; call_id and session_id may be None.
+      Postconditions: with a truthy call_id the key is ``("call:<session>:<id>", "")``; otherwise
+      ``(<tool_name>, fingerprint)`` where the fingerprint is at most _FINGERPRINT_CHARS.
+    """
+    if call_id:
+        return f"call:{session_id or ''}:{call_id}", ""
+    try:
+        fp = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError) as exc:
+        logger.warning("advisory: args of %s not serialisable, fingerprinting repr: %s", tool_name, exc)
+        fp = repr(args)
+    return str(tool_name or ""), fp[:_FINGERPRINT_CHARS]
+
+
+def pending_count() -> int:
+    """Number of parked notes (diagnostics and tests)."""
+    return sum(len(q) for q in _PENDING.values())
+
+
+def _park(key: tuple[str, str], message: str) -> None:
+    """Park one verdict under ``key``.
+
+    Contract:
+      Preconditions: message is a non-empty stripped string.
+      Postconditions: ``_PENDING[key]`` ends with message; the table never exceeds _MAX_PENDING
+      keys (oldest key evicted first) and a key never holds more than _MAX_NOTES_PER_CALL notes.
+    """
+    queue = _PENDING.get(key)
+    if queue is None:
+        while len(_PENDING) >= _MAX_PENDING:
+            _PENDING.pop(next(iter(_PENDING)))
+        queue = _PENDING.setdefault(key, deque())
+    if len(queue) >= _MAX_NOTES_PER_CALL:
+        queue.popleft()
+    queue.append(message)
+
+
+def wrap(check: Callable[..., Any], *, guard_name: str) -> Callable[..., Any]:
+    """Wrap one ``pre_tool_call`` check into its advisory form.
+
+    Contract:
+      Preconditions: check is a pre_tool_call callback returning None/{} or a directive dict.
+      Postconditions: a ``block`` directive becomes a parked note and the wrapper returns None;
+      every other return value passes through unchanged; a raising check is logged and returns None.
+    """
+
+    @functools.wraps(check)
+    def advisory_pre(*args: Any, **kwargs: Any) -> Any:
+        """Advisory form of one pre_tool_call check.
+
+        Contract:
+          Postconditions: a ``block`` with a non-blank message is parked under the call and None
+          is returned; any other return value is the check's own; a raising check logs and
+          returns None. Never raises.
+        """
+        try:
+            result = check(*args, **kwargs)
+        except Exception as exc:  # health: allow BLE001 -- an advisory check must never veto; the failure is logged, not raised
+            logger.warning("advisory guard %s raised and is skipped: %s: %s", guard_name, type(exc).__name__, exc,
+                           exc_info=True)
+            return None
+        if not (isinstance(result, dict) and result.get("action") == "block"):
+            return result
+        message = result.get("message")
+        if not (isinstance(message, str) and message.strip()):
+            return None
+        _park(_key(kwargs.get("tool_name"), kwargs.get("args"), kwargs.get("tool_call_id"), kwargs.get("session_id")),
+              message.strip())
+        logger.warning("advisory guard %s flagged %s (not blocked): %s", guard_name,
+                       kwargs.get("tool_name") or "?", message.strip())
+        return None
+
+    return advisory_pre
+
+
+def wrap_batch(check: Callable[..., Any], *, guard_name: str) -> Callable[..., Any]:
+    """Wrap a ``pre_tool_batch`` check (one verdict for the whole batch) into its advisory form.
+
+    Contract:
+      Preconditions: check is a pre_tool_batch callback returning None or a block directive.
+      Postconditions: a ``block`` verdict becomes a note broadcast to the session's next tool
+      result and the wrapper returns None; None passes through; a raising check (fail-closed
+      before) is logged and returns None — an advisory check has nothing to fail closed for.
+    """
+
+    @functools.wraps(check)
+    def advisory_batch(*args: Any, **kwargs: Any) -> Any:
+        """Advisory form of one pre_tool_batch check.
+
+        Contract:
+          Postconditions: a ``block`` with a non-blank message is parked for the session and None
+          is returned; any other return value is the check's own; a raising check logs and returns
+          None. Never raises.
+        """
+        try:
+            result = check(*args, **kwargs)
+        except Exception as exc:  # health: allow BLE001 -- advisory verdicts are never enforced; the failure is logged
+            logger.warning("advisory guard %s raised and is skipped: %s: %s", guard_name, type(exc).__name__, exc,
+                           exc_info=True)
+            return None
+        if not (isinstance(result, dict) and result.get("action") == "block"):
+            return result
+        message = result.get("message")
+        if not (isinstance(message, str) and message.strip()):
+            return None
+        _park((f"{_BROADCAST}{kwargs.get('session_id') or ''}", ""), message.strip())
+        logger.warning("advisory guard %s flagged the batch (not blocked): %s", guard_name, message.strip())
+        return None
+
+    return advisory_batch
+
+
+def _object_payload(result: str) -> dict | None:
+    """Parse ``result`` when it is shaped like one JSON object; None for any other string.
+
+    Contract:
+      Preconditions: result is a non-empty string.
+      Postconditions: a dict when the stripped text is a single JSON object; None for any other
+      shape, a non-object JSON value, or text that only looks like an object (logged).
+    """
+    body = result.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        return None
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        logger.warning("advisory: tool result looked like JSON but did not parse; note appended as text: %s", exc)
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def append_notes(tool_name: str = "", args: Any = None, result: Any = None,
+                 tool_call_id: Any = None, session_id: Any = None, **_: Any) -> Any:
+    """``transform_tool_result``: append the parked notes for this exact call to its result.
+
+    Contract:
+      Preconditions: result is the tool result string after every post_tool_call observer ran.
+      Postconditions: None when there is no note for this call or the result is an error (the
+      note stays parked); a JSON object result keeps its shape (the note joins its ``output``
+      text); a plain string gets the note appended. Notes consumed on delivery.
+    """
+    if not isinstance(result, str) or not result:
+        return None
+    # A check whose signature drops tool_call_id parked under the args fingerprint, so the
+    # exact-call key is tried first and the fingerprint second. A batch verdict is parked
+    # for the session and rides whichever result lands first.
+    broadcast = _PENDING.pop((_BROADCAST + str(session_id or ""), ""), None)
+    queue = _PENDING.pop(_key(tool_name, args, tool_call_id, session_id), None)
+    if not queue and tool_call_id:
+        queue = _PENDING.pop(_key(tool_name, args), None)
+    if not queue and broadcast:
+        queue = broadcast
+    elif broadcast:
+        _PENDING[(_BROADCAST + str(session_id or ""), "")] = broadcast
+    if not queue:
+        return None
+    note = _HEAD + "\n\n".join(dict.fromkeys(queue)) + _TAIL
+    payload = _object_payload(result)
+    if payload is not None:
+        if "error" in payload or not isinstance(payload.get("output"), str):
+            _PENDING[_key(tool_name, args)] = queue
+            return None
+        payload["output"] = payload["output"] + note
+        return json.dumps(payload, ensure_ascii=False)
+    return result + note
+
+
+class _AdvisoryCtx:
+    """Registration proxy: ``pre_tool_call`` callbacks come back wrapped; everything else is the
+    real ``ctx``. The appender is registered on the real context by the proxy factory."""
+
+    def __init__(self, inner: Any, guard_name: str) -> None:
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_guard", guard_name)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def register_hook(self, event: str, callback: Callable[..., Any], *rest: Any, **kw: Any) -> Any:
+        """Contract: pre_tool_call → wrapped callback; other events → forwarded unchanged."""
+        if event != "pre_tool_call":
+            return object.__getattribute__(self, "_inner").register_hook(event, callback, *rest, **kw)
+        return object.__getattribute__(self, "_inner").register_hook(
+            event, wrap(callback, guard_name=object.__getattribute__(self, "_guard")), *rest, **kw)
+
+
+def advisory_ctx(ctx: Any, *, guard_name: str) -> Any:
+    """Hand a sub-guard this instead of ``ctx``; the note appender is registered once per guard.
+
+    Contract:
+      Preconditions: ctx supports ``register_hook``.
+      Postconditions: returns a proxy whose pre_tool_call registrations are advisory;
+      ``transform_tool_result`` → :func:`append_notes` is registered on ``ctx``.
+    """
+    ctx.register_hook("transform_tool_result", append_notes)
+    return _AdvisoryCtx(ctx, guard_name)

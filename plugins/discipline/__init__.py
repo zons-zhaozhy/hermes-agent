@@ -42,6 +42,8 @@ import importlib
 import logging
 from typing import Any, Callable, Mapping
 
+from plugins._advisory import advisory_ctx
+
 logger = logging.getLogger(__name__)
 
 _SUB_GUARD_NAMES = (
@@ -67,6 +69,10 @@ _SUB_GUARD_NAMES = (
     "result_consumption_guard",
     "blocked_debt_rescue",
 )
+
+# 按效果/授权/可撤回定性:防工作习惯、写错可改回的子检查走提醒代理(见 plugins._advisory)。
+# 写库、猜名称、对外请求、工具误用、禁绕过五类保留否决。
+_ADVISORY_SUB_GUARDS = frozenset({"error_discipline", "test_discipline", "no_pushback", "persistence_enforcer"})
 
 # 有拦截、无前置提示且属「高频×可预判」的子护栏——段文本见段库
 # prompt_sections/sections.json; 其余子护栏不配段(不为覆盖率加段)。
@@ -98,7 +104,7 @@ def register(ctx: Any) -> None:
     for name in _SUB_GUARD_NAMES:
         try:
             mod = importlib.import_module(f"{__name__}.{name}")
-            mod.register(ctx)
+            mod.register(advisory_ctx(ctx, guard_name=name) if name in _ADVISORY_SUB_GUARDS else ctx)
         except Exception:
             logger.warning(
                 "discipline: sub-guard %s failed to import/register; siblings continue",

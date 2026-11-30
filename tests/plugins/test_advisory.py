@@ -1,0 +1,311 @@
+"""Behavior contracts for plugins._advisory: an advisory sub-guard's check still runs, but its
+verdict rides the tool result instead of vetoing the call."""
+
+import json
+import sys
+from collections import deque
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from plugins import _advisory
+
+_BLOCK = {"action": "block", "message": "patch-first: 请用 patch 工具"}
+
+
+def _clear() -> None:
+    _advisory._PENDING.clear()
+
+
+def test_block_becomes_a_pending_note_not_a_veto() -> None:
+    """A wrapped check that returns block yields no directive; the message is parked for the result."""
+    _clear()
+    calls = []
+
+    def check(tool_name="", args=None, **_):
+        calls.append(tool_name)
+        return _BLOCK
+
+    wrapped = _advisory.wrap(check, guard_name="patch_first")
+    out = wrapped(tool_name="terminal", args={"command": "sed -i s/a/b/ x.py"}, session_id="s1")
+    assert out is None  # 期望: 不拦截
+    assert calls == ["terminal"]  # 期望: 检查照常执行
+    assert _advisory.pending_count() == 1  # 期望: 提示已暂存
+
+
+def test_non_block_results_pass_through_unchanged() -> None:
+    """modify/None/{} from the check reach the dispatcher exactly as before."""
+    _clear()
+    for value in (None, {}, {"action": "modify", "args": {"x": 1}}):
+        wrapped = _advisory.wrap(lambda **_: value, guard_name="g")
+        assert wrapped(tool_name="terminal", args={"command": "ls"}) == value  # 期望: 原样透传
+    assert _advisory.pending_count() == 0  # 期望: 无暂存
+
+
+def test_raising_check_does_not_veto() -> None:
+    """An advisory check that raises is reported and drops out; it never becomes a block."""
+    _clear()
+
+    def boom(**_):
+        raise RuntimeError("hook bug")
+
+    wrapped = _advisory.wrap(boom, guard_name="g")
+    assert wrapped(tool_name="terminal", args={}) is None  # 期望: 异常不升级为拦截
+    assert _advisory.pending_count() == 0  # 期望: 无暂存
+
+
+def test_note_is_appended_to_plain_text_result_and_consumed_once() -> None:
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="patch_first")
+    wrapped(tool_name="write_file", args={"path": "/tmp/a.py"}, session_id="s1")
+    out = _advisory.append_notes(tool_name="write_file", args={"path": "/tmp/a.py"}, result="ok")
+    assert out is not None and out.startswith("ok")  # 期望: 原结果保留在前
+    assert "patch-first: 请用 patch 工具" in out  # 期望: 提示并入结果
+    assert "未拦截" in out  # 期望: 标明这不是拦截
+    assert _advisory.pending_count() == 0  # 期望: 取用即清
+    again = _advisory.append_notes(tool_name="write_file", args={"path": "/tmp/a.py"}, result="ok")
+    assert again is None  # 期望: 同一提示不重复出现
+
+
+def test_note_goes_inside_json_output_field_so_the_result_stays_parseable() -> None:
+    """Terminal results are JSON; a trailing sentence would break every downstream parser."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="patch_first")
+    wrapped(tool_name="terminal", args={"command": "x"}, session_id="s1")
+    raw = json.dumps({"output": "hello", "exit_code": 0})
+    out = _advisory.append_notes(tool_name="terminal", args={"command": "x"}, result=raw)
+    parsed = json.loads(out)  # 期望: 仍是合法 JSON
+    assert parsed["exit_code"] == 0  # 期望: 其它字段不变
+    assert parsed["output"].startswith("hello")  # 期望: 原输出保留在前
+    assert "请用 patch 工具" in parsed["output"]  # 期望: 提示并入输出字段
+
+
+def test_error_results_are_not_decorated() -> None:
+    """An error result already tells the model what went wrong; the note waits instead."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    wrapped(tool_name="terminal", args={"command": "x"}, session_id="s1")
+    out = _advisory.append_notes(tool_name="terminal", args={"command": "x"},
+                                 result=json.dumps({"error": "boom"}))
+    assert out is None  # 期望: 错误结果不附加
+    assert _advisory.pending_count() == 1  # 期望: 提示仍在等待
+
+
+def test_notes_are_keyed_by_tool_and_args() -> None:
+    """A note parked for one call never lands on a different call of the same tool."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    wrapped(tool_name="terminal", args={"command": "a"}, session_id="s1")
+    other = _advisory.append_notes(tool_name="terminal", args={"command": "b"}, result="ok")
+    assert other is None  # 期望: 参数不同不取用
+    same = _advisory.append_notes(tool_name="terminal", args={"command": "a"}, result="ok")
+    assert same is not None  # 期望: 参数相同才取用
+
+
+def test_notes_follow_the_call_id_when_both_hooks_have_it() -> None:
+    """Same command twice in one turn: each result carries its own call's note, never the other's."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    wrapped(tool_name="terminal", args={"command": "a"}, tool_call_id="c1", session_id="s")
+    first = _advisory.append_notes(tool_name="terminal", args={"command": "a"}, result="ok",
+                                   tool_call_id="c2", session_id="s")
+    assert first is None  # 期望: 别的调用编号取不到
+    assert _advisory.pending_count() == 1  # 期望: 提示仍在等待它的调用
+    own = _advisory.append_notes(tool_name="terminal", args={"command": "a"}, result="ok",
+                                 tool_call_id="c1", session_id="s")
+    assert own is not None and "请用 patch 工具" in own  # 期望: 同一调用编号才送达
+    assert _advisory.pending_count() == 0  # 期望: 送达即清
+
+
+def test_note_parked_without_call_id_is_still_delivered_when_the_result_has_one() -> None:
+    """A check whose signature drops tool_call_id parks under the args fingerprint; the result
+    hook holds a call id and must still find the note."""
+    _clear()
+
+    def strict_check(tool_name="", args=None):
+        return _BLOCK
+
+    wrapped = _advisory.wrap(strict_check, guard_name="g")
+    assert wrapped(tool_name="terminal", args={"command": "a"}) is None  # 期望: 不拦截
+    out = _advisory.append_notes(tool_name="terminal", args={"command": "a"}, result="ok",
+                                 tool_call_id="c9", session_id="s")
+    assert out is not None and "请用 patch 工具" in out  # 期望: 按参数指纹兜底送达
+    assert _advisory.pending_count() == 0  # 期望: 送达即清
+
+
+def test_proxy_ctx_wraps_only_pre_tool_call_and_registers_the_appender_once() -> None:
+    """The aggregator hands sub-guards a proxy: pre_tool_call is wrapped, other events are not."""
+    _clear()
+    registered = []
+
+    class _Ctx:
+        def register_hook(self, event, callback):
+            registered.append((event, callback))
+
+        def register_system_prompt_section(self, *a, **k):
+            registered.append(("section", None))
+
+    ctx = _advisory.advisory_ctx(_Ctx(), guard_name="patch_first")
+
+    def on_pre(tool_name="", args=None, **_):
+        return _BLOCK
+
+    def on_post(**_):
+        return {}
+
+    ctx.register_hook("pre_tool_call", on_pre)
+    ctx.register_hook("post_tool_call", on_post)
+    ctx.register_system_prompt_section("x")
+    pre = [c for e, c in registered if e == "pre_tool_call"]
+    post = [c for e, c in registered if e == "post_tool_call"]
+    assert pre and pre[0] is not on_pre  # 期望: 调用前钩子被包装
+    assert post == [on_post]  # 期望: 调用后钩子原样
+    assert registered.count(("pre_tool_call", pre[0])) == 1  # 期望: 只注册一次
+    appenders = [c for e, c in registered if e == "transform_tool_result"]
+    assert len(appenders) == 1  # 期望: 并入函数只注册一次
+    assert pre[0](tool_name="terminal", args={"command": "sed -i s/a/b/ x.py"}, session_id="s") is None  # 期望: 经代理注册后不再拦截
+
+
+def test_pending_table_is_bounded() -> None:
+    """A long session cannot grow the parked-note table without limit."""
+    _advisory._PENDING.clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    for i in range(_advisory._MAX_PENDING + 25):
+        wrapped(tool_name="terminal", args={"command": f"c{i}"}, session_id="s")
+    assert len(_advisory._PENDING) == _advisory._MAX_PENDING  # 期望: 到上限后淘汰最旧
+    assert isinstance(next(iter(_advisory._PENDING.values())), deque)  # 期望: 结构不变
+
+
+class _SuiteCtx:
+    """Records hook registrations the way the two guard suites use ``ctx``."""
+
+    def __init__(self) -> None:
+        self.hooks: list[tuple[str, object]] = []
+        self.sections: list[str] = []
+
+    def register_hook(self, event, callback, *a, **k):
+        self.hooks.append((event, callback))
+
+    def register_system_prompt_section(self, name, renderer, *a, **k):
+        self.sections.append(name)
+
+    def get_config(self, key, default=None, *a, **k):
+        return default
+
+
+def test_batch_verdict_is_broadcast_to_the_sessions_next_result() -> None:
+    """A pre_tool_batch check wrapped advisory returns None; the note rides the session's next
+    tool result and never crosses into another session."""
+    _clear()
+    wrapped = _advisory.wrap_batch(lambda **_: _BLOCK, guard_name="read_think_gate")
+    assert wrapped(tool_calls=[{"name": "terminal", "args": {}}], session_id="sA") is None  # 期望: 整批不再被否决
+    other = _advisory.append_notes(tool_name="terminal", args={"command": "x"}, result="ok",
+                                   tool_call_id="c1", session_id="sB")
+    assert other is None  # 期望: 不串到别的会话
+    own = _advisory.append_notes(tool_name="terminal", args={"command": "x"}, result="ok",
+                                 tool_call_id="c1", session_id="sA")
+    assert own is not None and "请用 patch 工具" in own  # 期望: 随本会话下一个结果送达
+    assert _advisory.pending_count() == 0  # 期望: 送达即清
+
+
+def test_batch_check_raising_no_longer_fails_closed() -> None:
+    _clear()
+
+    def boom(**_):
+        raise RuntimeError("gate bug")
+
+    assert _advisory.wrap_batch(boom, guard_name="g")(tool_calls=[], session_id="s") is None  # 期望: 异常不升级为拦截
+
+
+def test_read_think_gate_registers_its_batch_hook_advisory() -> None:
+    """Through register(): the batch hook is the wrapped one, so a verdict cannot veto the batch."""
+    _clear()
+    ctx = _SuiteCtx()
+    from plugins import read_think_gate as rtg
+
+    rtg.register(ctx)
+    batch = [cb for event, cb in ctx.hooks if event == "pre_tool_batch"]
+    assert len(batch) == 1 and getattr(batch[0], "__wrapped__", None) is rtg.pre_tool_batch  # 期望: 注册的是包装后的批钩子
+    assert [event for event, _ in ctx.hooks].count("transform_tool_result") == 1  # 期望: 并入函数已注册
+    out = batch[0](assistant_content="x", tool_calls=[], session_id="no-such-session")
+    assert out is None  # 期望: 无门控实例时无结论
+
+
+def test_real_loader_and_dispatcher_deliver_the_verdict_not_a_block(tmp_path, monkeypatch):
+    """Real plugin loader, real dispatcher entry, real result-transform entry: the bundled
+    suites load through ``register()``, the habit verdict does not block, and it reaches the
+    caller inside the tool result."""
+    import json
+
+    from hermes_cli import plugins as loader
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [guards, discipline, read-think-gate]\n  disabled: []\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _clear()
+    loader._reset_plugin_managers_for_tests()
+    try:
+        loader.discover_plugins(force=True)
+        loaded = [cb for cb in loader.iter_hook_callbacks("pre_tool_call")
+                  if getattr(cb, "__module__", "") == "plugins.guards.patch_first"]
+        assert loaded and all(hasattr(cb, "__wrapped__") for cb in loaded)  # 期望: 真实加载后补丁优先是包装形态
+        command = "sed -i 's/a/b/' README.md"
+        verdict = loader.resolve_pre_tool_block("terminal", {"command": command}, session_id="e2e", tool_call_id="c1")
+        assert verdict is None  # 期望: 真实调度入口不再给出拦截
+        from model_tools import _CallIds, _apply_transform_tool_result_hook
+
+        out = _apply_transform_tool_result_hook(
+            "terminal", {"command": command}, '{"output": "done", "exit_code": 0}', 0,
+            _CallIds(session_id="e2e", tool_call_id="c1"),
+        )
+        payload = json.loads(out)  # 期望: 结果仍是合法 JSON
+        assert payload["exit_code"] == 0  # 期望: 原结果字段不变
+        assert "[patch-first]" in payload["output"] and "未拦截" in payload["output"]  # 期望: 结论随结果送达
+    finally:
+        loader._reset_plugin_managers_for_tests()
+
+
+def _pre_callbacks(ctx: _SuiteCtx, module_prefix: str):
+    return [cb for event, cb in ctx.hooks if event == "pre_tool_call" and getattr(cb, "__module__", "").startswith(module_prefix)]
+
+
+def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_vetoing() -> None:
+    """Through the real registration path: habit checks never veto; scope/DB gates stay unwrapped."""
+    import importlib
+
+    _clear()
+    ctx = _SuiteCtx()
+    from plugins import guards as guards_pkg
+
+    guards_pkg.register(ctx)
+    unwrapped = [cb for cb in _pre_callbacks(ctx, "plugins.guards.") if not hasattr(cb, "__wrapped__")]
+    unwrapped_modules = sorted({cb.__module__.rsplit(".", 1)[-1] for cb in unwrapped})
+    assert set(unwrapped_modules) == {"scope_gate", "db_target_audit"}  # 期望: 只有授权闸门与数据库目标审计保留否决
+    for cb in _pre_callbacks(ctx, "plugins.guards.patch_first") + _pre_callbacks(ctx, "plugins.guards.source_write"):
+        out = cb(tool_name="terminal", args={"command": "sed -i 's/a/b/' plugins/guards/gate.py"}, session_id="s1")
+        assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 经注册后不再否决
+    note = _advisory.append_notes(tool_name="terminal", args={"command": "sed -i 's/a/b/' plugins/guards/gate.py"},
+                                  result='{"output": "done", "exit_code": 0}')
+    assert note is not None and "未拦截" in note  # 期望: 结论随结果送达
+    importlib.reload(guards_pkg)
+
+
+def test_discipline_suite_marks_only_the_four_habit_checks_advisory() -> None:
+    _clear()
+    ctx = _SuiteCtx()
+    import importlib
+
+    from plugins import discipline as discipline_pkg
+
+    discipline_pkg.register(ctx)
+    wrapped = sorted({cb.__module__.rsplit(".", 1)[-1] for cb in _pre_callbacks(ctx, "plugins.discipline.") if hasattr(cb, "__wrapped__")})
+    assert wrapped == ["error_discipline", "no_pushback", "persistence_enforcer", "test_discipline"]  # 期望: 仅四个习惯类被包装
+    kept = sorted({cb.__module__.rsplit(".", 1)[-1] for cb in _pre_callbacks(ctx, "plugins.discipline.") if not hasattr(cb, "__wrapped__")})
+    assert {"db_safety", "no_guessing", "curl_safety", "tool_safety", "no_bypass"} <= set(kept)  # 期望: 数据库与对外类保留否决
+    bare = [cb for cb in _pre_callbacks(ctx, "plugins.discipline.test_discipline")]
+    for cb in bare:
+        out = cb(tool_name="terminal", args={"command": "pytest tests/x.py"}, session_id="s1")
+        assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 裸跑测试只提醒
+    importlib.reload(discipline_pkg)
