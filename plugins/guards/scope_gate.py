@@ -54,6 +54,7 @@ import sys
 from importlib import import_module as _import_module
 from typing import Any, Optional
 
+from plugins._message_intent import is_machine_origin, standing_user_words
 from plugins._shared_state import get_session_state
 from plugins.guards.duplicate_check import _execute_code_py_targets
 
@@ -280,8 +281,8 @@ def _latest_user_text(history: Any) -> str:
             )
         else:
             continue
-        # 网关把异步子代理批次/内部通知以 user 角色注入历史，非用户话语，跳过
-        if text.startswith(("[ASYNC DELEGATION", "[INTERNAL NOTIFICATION")):
+        # 网关把后台通知/异步子代理批次/目标循环唤醒以 user 角色注入历史，非用户话语，跳过
+        if is_machine_origin(text):
             continue
         return text
     return ""
@@ -342,7 +343,8 @@ def _on_pre_llm_call(**kwargs: Any) -> None:
     try:
         sid = str(kwargs.get("session_id") or "")
         state = get_session_state(sid, _NAMESPACE)
-        text = _latest_user_text(kwargs.get("conversation_history"))
+        # 本轮没有人的话(后台通知触发的轮次)时,判定依据是本会话里用户最近的真实原话
+        text = _latest_user_text(kwargs.get("conversation_history")) or standing_user_words(sid)
         if not text or state.get("user_text") == text:
             return
         state["user_text"] = text

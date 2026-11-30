@@ -36,6 +36,8 @@ import logging
 import re  # re-ok: 中文句式模糊匹配（问句/宣言/豁免词）无 str 等价
 from typing import Any
 
+from plugins._message_intent import turn_is_machine
+
 logger = logging.getLogger(__name__)
 
 # 请示式句式（出现即命中）
@@ -421,7 +423,14 @@ def _on_pre_verify(**kwargs) -> dict:
         return rm
     code_changed = any(
         not p.endswith((".md", ".txt", ".rst")) for p in changed_paths)
-    if (_is_pushback(tail) or _is_false_continue(tail) or _is_defer_pushout(tail)):
+    # 机器触发的轮次（后台进程/子代理完成通知）没有人在场：向用户要决定的收尾是正确
+    # 动作，不算请示式违规。「宣布继续却停手」与「推迟式外推」照拦——那两类不需要人在场。
+    asking_a_missing_human = _is_pushback(tail) and turn_is_machine(
+        str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+    )
+    if not asking_a_missing_human and (
+        _is_pushback(tail) or _is_false_continue(tail) or _is_defer_pushout(tail)
+    ):
         logger.warning(
             "finish_guard: pre_verify 拦截请示式/宣言式/推迟式收尾（attempt=%d），强制续跑", attempt
         )
@@ -515,10 +524,26 @@ def _transform_llm_output(response_text: str = "", **kwargs) -> "str | None":
 _on_pre_verify.pre_verify_zero_edit = True  # type: ignore[attr-defined] # pyright: ignore[reportFunctionMemberAccess]
 
 
+def _note_turn(**kwargs: Any) -> None:
+    """Record where this turn's words come from, so the pre_verify gate knows whether a human is present.
+
+    Contract:
+      Preconditions: kwargs carries session_id/task_id and the turn's user_message.
+      Postconditions: calls the shared record (idempotent per turn); never raises.
+    """
+    from plugins._message_intent import record_turn_intent
+
+    record_turn_intent(
+        str(kwargs.get("session_id") or kwargs.get("task_id") or ""),
+        str(kwargs.get("user_message") or ""),
+    )
+
+
 def register(ctx: Any) -> None:
     """插件入口：三层钩子注册 + 跨会话任务债务闭环。"""
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("pre_verify", _on_pre_verify)
+    ctx.register_hook("pre_llm_call", _note_turn)
     ctx.register_hook("transform_llm_output", _transform_llm_output)
     from . import todo_debt
     ctx.register_hook("post_tool_call", todo_debt.on_todo_write)
