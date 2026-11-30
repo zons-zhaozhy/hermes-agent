@@ -35,6 +35,12 @@ def test_rule_keeps_decision_package_requirements() -> None:
     assert "只有单一路径" in _INTERVIEW_RULE
 
 
+def test_rule_demands_detail_and_own_advice_for_decisions() -> None:
+    """拍板呈报必须讲详细并带助手自己的建议与理由。"""
+    for term in ("详细", "为什么", "理由", "我的建议"):
+        assert term in _INTERVIEW_RULE  # 期望: 详细情况+建议理由四要素齐全
+
+
 def test_rule_respects_user_request_to_keep_executing() -> None:
     """Urgency or blanket authorization must not cause repeated pauses."""
     assert "催促连续执行" in _INTERVIEW_RULE

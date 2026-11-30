@@ -227,6 +227,23 @@ def _is_bare_decision_ask(text: str) -> bool:
                 and not _has_option_definitions(text))
 
 
+# 同类第二形态：选项内容已自包含，但助手只摆事实不给自己的倾向——用户令要求拍板
+# 呈报必须带「我的建议和理由」。建议信号为固定用词，可枚举；无选项标签的
+# 问事实型开放问题（「绑哪个项目空间？」）不属执法面。
+_ADVICE_WORDS = ("建议", "推荐", "倾向")
+
+
+def _is_decision_ask_without_advice(text: str) -> bool:
+    """Contract: Preconditions: text 为 str（可空）；Postconditions: 拍板请求
+    信号、已定义的选项标签共存且全文无建议信号时返回 True，否则 False。"""
+    if not text:
+        return False
+    return bool(_DECISION_ASK_RE.search(text)
+                and _OPTION_LABEL_RE.search(text)
+                and _has_option_definitions(text)
+                and not any(word in text for word in _ADVICE_WORDS))
+
+
 def _is_pushback(text: str) -> bool:
     """Contract: Preconditions: text 为 str（可空）；Postconditions: 命中请示句式
     且不命中合法豁免时返回 True，否则 False。"""
@@ -336,7 +353,7 @@ def _on_pre_tool_call(**kwargs) -> dict:
             "脚本）：可逆决定标注「假设：xxx」后直接连做，不要问。范围外动作"
             "（新能力面：新应用/新依赖/新开目录树、方向级动作），以及不可逆操作"
             "（删除/覆盖/发布/生产库）、凭据、付费："
-            "不得自行开工——以「必须先确认：」列出该项+你的建议+不回复时的默认动作。"
+            "不得自行开工——以「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作。"
             "重新组织你的下一步行动，不要再问。" + stall_hint
         ),
     }
@@ -447,7 +464,7 @@ def _on_pre_verify(**kwargs) -> dict:
                 "禁止以「单独立项/不列入本轮」外推（修复所需伴生文件——既有目录树内新增"
                 "测试/配置/脚本——属当轮任务一部分）。分支二（超出范围：新能力面=新应用/"
                 "新依赖/新开目录树，或方向级动作）：撤回该宣布，"
-                "改为「必须先确认：」列出该项+你的建议+不回复时的默认动作，不要执行它。"
+                "改为「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作，不要执行它。"
                 "不可逆操作、凭据、付费同样停下请示。"
             ),
         }
@@ -475,8 +492,21 @@ def _on_pre_verify(**kwargs) -> dict:
                 "[finish_guard] 拍板请求不自包含：回复引用了选项标签（方案A/B、两方案、"
                 "A还是B），但本条消息内没有这些选项的内容定义。选项内容若只在早前轮次"
                 "（或已被上下文压缩卷走），用户单看这一条无从拍板。重写收尾：在**同一条"
-                "消息内**复述每个选项的具体内容（怎么做/成本/风险）+ 你的建议 + 不回复时"
-                "的默认动作，再请拍板；用户只看这一条消息就必须能拍板。"
+                "消息内**讲详细——现状是什么、为什么要用户决定、每个选项怎么做/成本/"
+                "风险——再写明你的建议和理由、不回复时的默认动作，再请拍板；用户只看"
+                "这一条消息就必须能拍板。"
+            ),
+        }
+    if _is_decision_ask_without_advice(final_response):
+        logger.warning(
+            "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt
+        )
+        return {
+            "action": "continue",
+            "message": (
+                "[finish_guard] 拍板请求没带你自己的建议：列了方案却没说选哪个、为什么。"
+                "重写收尾：讲清现状和为什么要用户决定、每个方案怎么做/代价/风险，"
+                "再写明你建议选哪个、理由是什么、你有多大把握，以及不回复时的默认动作。"
             ),
         }
     # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾
@@ -510,8 +540,8 @@ def _transform_llm_output(response_text: str = "", **kwargs) -> "str | None":
     tail = _tail_text(output)
     if _is_rootcause_hidden(output):
         logger.warning("finish_guard: 根因宣称无根因陈述漏网（L1/L2 未覆盖），仅记录诊断")
-    elif _is_bare_decision_ask(output):
-        logger.warning("finish_guard: 拍板请求不自包含漏网（L1/L2 未覆盖），仅记录诊断")
+    elif _is_bare_decision_ask(output) or _is_decision_ask_without_advice(output):
+        logger.warning("finish_guard: 拍板请求不自包含/无建议漏网（L1/L2 未覆盖），仅记录诊断")
     elif _is_pushback(tail) or _is_false_continue(tail) or _is_defer_pushout(tail):
         logger.warning("finish_guard: 请示式/宣言式/推迟式收尾漏网（L1/L2 未覆盖），仅记录诊断")
     else:

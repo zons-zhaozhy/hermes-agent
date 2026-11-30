@@ -62,6 +62,38 @@ def test_selfcontained_ask_not_flagged() -> None:
     assert out is None  # 期望: None（不改写必须返回 None，后续 transform 仍会执行）
 
 
+def test_defined_options_without_advice_nudged() -> None:
+    """方案内容齐全却没给助手自己的建议 → 强制重写（拍板须配建议和理由）。"""
+    response = (
+        "必须先确认：方案 A：单机器人多群共享 profile，零配置改动，但跨群记忆互通；"
+        "方案 B：每项目一个 profile，彻底隔离，须逐群配置。默认动作=不回复则维持现状。"
+    )
+    assert fg._is_decision_ask_without_advice(response) is True  # 期望: 有方案无建议=命中
+    r = fg._on_pre_verify(
+        final_response=response,
+        changed_paths=["some/file.py"],
+        attempt=0,
+    )
+    assert r.get("action") == "continue"  # 期望: 强制续跑重写收尾
+    assert "建议" in r.get("message", "")  # 期望: 续跑消息要求补建议与理由
+
+
+def test_defined_options_with_advice_pass() -> None:
+    """方案内容齐全且写明建议 → 本检查放行。"""
+    response = (
+        "必须先确认：方案 A：单机器人多群共享 profile，零配置改动，但跨群记忆互通；"
+        "方案 B：每项目一个 profile，彻底隔离，须逐群配置。"
+        "我建议选 B，理由是隔离干净；默认动作=不回复则维持现状。"
+    )
+    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 有建议=不命中
+
+
+def test_open_question_without_options_never_advice_flagged() -> None:
+    """问事实的开放问题（无选项标签）不属本检查执法面。"""
+    response = "必须先确认：当前群绑哪个项目空间？请给项目名与仓库路径。"
+    assert fg._is_decision_ask_without_advice(response) is False  # 期望: 无选项=不命中
+
+
 def test_execution_report_not_flagged() -> None:
     """执行汇报含「方案 A」字样但无拍板请求信号 → 不触发（返回 None）。"""
     out = fg._transform_llm_output(
