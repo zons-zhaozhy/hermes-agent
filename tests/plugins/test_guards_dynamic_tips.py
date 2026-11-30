@@ -192,3 +192,26 @@ def test_reinjection_fingerprint_includes_dynamic_tips(
     monkeypatch.setattr(dt, "peek", lambda: "DYN_V2")
     out = sr._on_pre_llm_call(session_id=sid)
     assert "DYN_V2" in out["context"]  # 期望: 动态段变化即对在跑会话补注
+
+
+def test_each_store_uses_its_own_temp_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """期望值来源: 2026-11-16 实测坏缓存留存两周——多进程共用一个 tmp 名互相截断,
+    读端 forever Extra data。每次写入的临时文件名必须唯一。
+    (并发压测在旧实现上也绿, 单进程线程撞不上那个时序, 故直接锁契约。)
+
+    期望: 两次 _store_cache 交给 os.replace 的来源路径互不相同, 且终态为合法 JSON。"""
+    cache = tmp_path / "guard_dynamic_tips.json"
+    monkeypatch.setattr(dt, "_cache_path", lambda: cache)
+    sources: list[Path] = []
+    real_replace = dt.os.replace
+
+    def spy_replace(src, dst):
+        sources.append(Path(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(dt.os, "replace", spy_replace)
+    dt._store_cache("first", time.time())
+    dt._store_cache("second", time.time())
+    assert len(sources) == 2 and sources[0] != sources[1]
+    assert all(s.parent == cache.parent and s.name.endswith(".tmp") for s in sources)
+    assert json.loads(cache.read_text(encoding="utf-8-sig"))["text"] == "second"

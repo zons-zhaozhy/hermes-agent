@@ -24,6 +24,7 @@ import logging
 import os
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -137,9 +138,13 @@ def _load_cached(now: float, max_age: float) -> str:
 
 
 def _store_cache(text: str, now: float) -> None:
-    """原子写缓存（tmp+rename,防并发读到半写文件）。"""
+    """原子写缓存（tmp+rename,防并发读到半写文件）。
+
+    临时文件名必须每次唯一: 多个进程(网关/CLI/cron)同时刷新时共用一个 tmp 名会互相截断,
+    结果是"一份 JSON + 另一份的尾巴", 读端 forever Extra data(2026-11-16 实测坏文件留存两周)。
+    """
     cache = _cache_path()
-    tmp = cache.with_suffix(".json.tmp")
+    tmp = cache.with_suffix(f".json.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(
         json.dumps(
             {"generated": now, "text": text, "version": _CACHE_VERSION},
