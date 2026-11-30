@@ -12,7 +12,9 @@ consumes ``_terminal_is_investigation`` rather than re-deriving it.
 
 Contract:
     Preconditions: every function takes a ``str`` (may be empty).
-    Postconditions: pure string analysis; no I/O, no exceptions, no state.
+    Postconditions: pure string analysis apart from path classification
+        (``_target_is_scratch`` resolves the OS temp dir and this profile's
+        ``<home>/cache/scratch``); no exceptions, no state.
 """
 
 from __future__ import annotations
@@ -94,6 +96,100 @@ def _scrub_scratch_log_targets(command: str) -> str:
     return scrubbed
 
 
+def _target_is_scratch(path: str) -> bool:
+    """Whether *path* is a throwaway location with no target code to investigate.
+
+    Throwaway = the shell scratch prefixes (``SCRATCH_PATH_PREFIXES``), the OS temp
+    directory, or this profile's ``<home>/cache/scratch``.
+
+    Contract:
+      Preconditions: path 为字符串（可为空）。
+      Postconditions: 按解析后的绝对路径比对；空路径或无法解析返回 False。
+    """
+    import os
+    import tempfile
+
+    from plugins.guards.terminal_semantics import SCRATCH_PATH_PREFIXES
+
+    if not path or not str(path).strip():
+        return False
+    try:
+        candidate = os.path.realpath(os.path.abspath(os.path.expanduser(str(path))))
+        roots = [os.path.realpath(p.rstrip("/") + "/") for p in SCRATCH_PATH_PREFIXES]
+        roots.append(os.path.realpath(tempfile.gettempdir()).rstrip("/") + "/")
+        from hermes_constants import get_hermes_home
+
+        roots.append(os.path.realpath(str(get_hermes_home()) + "/cache/scratch").rstrip("/") + "/")
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return any(candidate == root.rstrip("/") or candidate.startswith(root) for root in roots)
+
+
+def _write_reaches_workspace(tool_name: str, args: object) -> bool:
+    """Whether one gated tool call changes a path outside the throwaway locations.
+
+    Contract:
+      Preconditions: tool_name 为工具名；args 为该调用的参数（通常为 dict）。
+      Postconditions: 参数不可读时保守返回 True；terminal 按命令写语义判定，
+        write_file/patch 按目标路径是否为临时位置判定。
+    """
+    if not isinstance(args, dict):
+        return True
+    if tool_name == "terminal":
+        return _terminal_writes_file(str(args.get("command", "")))
+    return not _target_is_scratch(str(args.get("path", "")))
+
+
+def _writes_only_scratch_targets(command: str) -> bool:
+    """Every redirect/tee target of *command* is throwaway, and there is at least one.
+
+    Contract:
+      Preconditions: command 为字符串（可为空）。
+      Postconditions: 目标提取失败或含非临时目标返回 False。
+    """
+    from plugins.guards import source_write
+
+    targets = source_write._extract_all_write_targets(command)
+    return bool(targets) and all(_target_is_scratch(t) for t in targets)
+
+
+def _partition_batch(
+    tool_names: list[str], tool_args: list | None, gated_tools: set,
+) -> tuple[list[str], list[str]]:
+    """Split one tool batch into the gated calls and those that change non-throwaway paths.
+
+    ``terminal`` is gated only when its own command writes a file; a writing command also
+    adds ``terminal`` to *gated_tools* so the executor's dispatch path can match it.
+    Writes whose targets are all throwaway are gated but not mutating: there is no target
+    code to investigate. The read-only-intent refusal applies to every gated call.
+
+    Contract:
+      Preconditions: tool_args 与 tool_names 等长或为 None；gated_tools 为可变集合。
+      Postconditions: 返回 (gated, mutating)；不抛异常。
+    """
+    import logging
+
+    if not tool_args:
+        gated = [t for t in tool_names if t in gated_tools]
+        return gated, list(gated)
+    gated: list[str] = []
+    mutating: list[str] = []
+    for tool_name, args in zip(tool_names, tool_args):
+        if tool_name == "terminal":
+            if not isinstance(args, dict) or not _terminal_writes_file(str(args.get("command", ""))):
+                continue
+            gated_tools.add("terminal")
+            logging.getLogger(__name__).info(
+                "read-think gate: terminal command writes file → treated as gated: %s", args.get("command", ""),
+            )
+        elif tool_name not in gated_tools:
+            continue
+        gated.append(tool_name)
+        if _write_reaches_workspace(tool_name, args):
+            mutating.append(tool_name)
+    return gated, mutating
+
+
 def _terminal_writes_file(command: str) -> bool:
     """检测 terminal 命令是否包含文件写入操作。
 
@@ -105,6 +201,9 @@ def _terminal_writes_file(command: str) -> bool:
     3. shell 重定向（> >>）后跟文件路径特征——排除 /dev/null/2>&1
     4. cp/mv 目标是文件路径——要求前导空格 + 路径特征（排除 grep/docker/git 中的字符串）
 
+    重定向与 tee 的目标全在临时位置时不算写通道（临时位置定义见 _target_is_scratch）；
+    sed -i/dd/rsync/cp/mv 不享受该豁免。
+
     Contract:
       Preconditions: command 为 str（可为空）
       Postconditions: 纯形态判定；解释器执行形态保守返回 True（fail-closed）
@@ -113,6 +212,7 @@ def _terminal_writes_file(command: str) -> bool:
         return False
 
     command = _scrub_scratch_log_targets(command)
+    scratch_only = _writes_only_scratch_targets(command)
 
     # 0. 解释器 heredoc（python3 <<'PY'）吃 stdin——形态级不判写。解释器
     #    载荷的写检测由四处内容级判定负责（tools/approval 结构性 -c 扫描/
@@ -133,7 +233,7 @@ def _terminal_writes_file(command: str) -> bool:
 
     # 1. 高置信度模式
     for pat in _TERMINAL_WRITE_PATTERNS_HIGH:
-        if pat in command:
+        if pat in command and not (pat.startswith("tee") and scratch_only):
             return True
 
     # 2. shell 重定向——唯一事实源 guards.terminal_semantics（宽口径: 非
@@ -142,7 +242,7 @@ def _terminal_writes_file(command: str) -> bool:
     #    目标含路径形态）,`echo hi > out` 漏判为只读。
     from plugins.guards.terminal_semantics import redirect_writes_file
 
-    if redirect_writes_file(command):
+    if redirect_writes_file(command) and not scratch_only:
         return True
 
     # 3. cp/mv 只有处在命令边界才视为写通道；引号内或普通参数中的 cp/mv

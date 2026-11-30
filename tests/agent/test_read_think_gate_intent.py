@@ -19,6 +19,18 @@ import pytest
 from plugins.read_think_gate_host import ReadThinkGate, ReadThinkGateConfig
 
 
+@pytest.fixture(autouse=True)
+def _tmp_path_stands_for_a_workspace_file(monkeypatch):
+    """These contracts are about intent and investigation. Their ``tmp_path`` targets stand
+    for workspace files; the gate exempts throwaway locations (system temp included) from
+    the investigation requirement, so pin the classification for this module."""
+    import plugins.read_think_gate.gate as gate_module
+    import plugins.read_think_gate_terminal as terminal_module
+
+    monkeypatch.setattr(terminal_module, "_target_is_scratch", lambda _path: False)
+    monkeypatch.setattr(gate_module, "_target_is_scratch", lambda _path: False)
+
+
 def _strict_gate(tmp_path: Path) -> ReadThinkGate:
     gate = ReadThinkGate(
         ReadThinkGateConfig.from_mapping(

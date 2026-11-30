@@ -312,10 +312,11 @@ class TestSequentialGateWiring:
         from agent.tool_executor import execute_tool_calls_sequential
 
         agent = _make_agent("write_file")
-        # Real gate, enabled, zero investigation → must block write_file.
+        # Real gate, enabled, zero investigation → must block write_file to a
+        # workspace file (a throwaway path under /tmp is exempt from the investigation gate).
         # Mounted through the plugin registry + live hook chain (externalized wiring).
         _spy_on_agent(agent)
-        tc = _mock_tool_call("write_file", {"path": "/tmp/a.py", "content": "x"})
+        tc = _mock_tool_call("write_file", {"path": "/repo/work/a.py", "content": "x"})
         assistant_message = SimpleNamespace(content="", tool_calls=[tc])
         messages = []
 

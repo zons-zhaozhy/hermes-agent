@@ -183,6 +183,8 @@ READ_ONLY_INVESTIGATION_TOOLS: frozenset[str] = frozenset(
 from plugins.read_think_gate_terminal import (
     _terminal_is_investigation,
     _terminal_writes_file,
+    _target_is_scratch,
+    _partition_batch,
 )
 
 
@@ -1141,6 +1143,7 @@ class ReadThinkGate:
         self._active_complexity: str = "normal"
         self._files_read: set[str] = set()  # 本 turn 读取的文件路径
         self._investigation_evidence: list[str] = []  # 所有调查工具的证据摘要
+        self._analysis_text = ""  # 本轮写过的最长一段分析
         self._user_message: str = user_message or ""  # judge 用：当前任务描述
         self._clarify_context: str = ""  # clarify 批次的 assistant 文本（回答确认指代用）
         self._last_judge_feedback: str = ""  # judge 最近一次反馈
@@ -1334,7 +1337,7 @@ class ReadThinkGate:
             if name not in ("write_file", "patch") or not isinstance(args, dict):
                 continue
             raw = str(args.get("path") or "").strip()
-            if raw and os.path.exists(self._normalized_path(raw)):
+            if raw and os.path.exists(self._normalized_path(raw)) and not _target_is_scratch(raw):
                 targets.append(self._normalized_path(raw))
         return targets
 
@@ -1609,21 +1612,11 @@ class ReadThinkGate:
         # 文件写入操作（> >> tee sed -i cp mv dd 等），则视为代码编辑，需要门控。
         # 检测到写入操作时把 terminal 动态加入 _gated_tools，
         # 这样 tool_executor 的 `function_name in _gated_set` 检查才能匹配到。
-        terminal_writing_files = False
-        if tool_args:
-            for tn, ta in zip(tool_names, tool_args):
-                if tn == "terminal" and isinstance(ta, dict):
-                    cmd = ta.get("command", "")
-                    if cmd and _terminal_writes_file(cmd):
-                        terminal_writing_files = True
-                        # 动态加入 _gated_tools，让 tool_executor 分发路径也能拦截
-                        self._gated_tools.add("terminal")
-                        logger.info(
-                            "read-think gate: terminal command writes file → treated as gated: %s", cmd,
-                        )
-                        break
-
-        has_mutating = any(t in self._gated_tools for t in tool_names) or terminal_writing_files
+        # 受控分两层：gated = 进入门禁判定的调用；mutating = 其中改动非临时位置的调用。
+        # 目标全在临时位置的写入（一次性探针/日志）没有「目标代码现状」可调查，免调查
+        # 门槛；「用户只要求只读」的拒绝对全部受控调用照常生效。
+        gated, mutating = _partition_batch(tool_names, tool_args, self._gated_tools)
+        has_mutating = bool(gated)
         # ── 漏洞 5 修复：只对白名单中的调查工具计数 ──
         # 2026-11-03 扩展：只读 terminal 命令同样计入（枚举白名单缺口根修）。
         has_read_only_investigation = any(
@@ -1636,6 +1629,11 @@ class ReadThinkGate:
         )
         content_text = assistant_content or ""
         content_len = len(content_text)
+        # 分析取本轮写过的最长一段：只读次数/搜索/四轴都是本轮累积证据，分析若按
+        # 单条消息算，被拦后补一次读取再来的那一轮就要重写整段。
+        if len(content_text) >= len(self._analysis_text):
+            self._analysis_text = content_text
+        analysis_len = len(self._analysis_text)
 
         if has_read_only_investigation:
             self._read_only_count += 1
@@ -1646,7 +1644,7 @@ class ReadThinkGate:
         if (
             not self._satisfied
             and self._intent != INTENT_READ_ONLY
-            and self._try_unlock(content_len, content_text, tool_names)
+            and self._try_unlock(analysis_len, self._analysis_text, tool_names)
         ):
             self._mark_satisfied()
 
@@ -1661,13 +1659,13 @@ class ReadThinkGate:
         if self._intent == INTENT_READ_ONLY:
             return self._refuse_read_only_intent(tool_names, content_text, content_len)
 
+        if not mutating:
+            self._mark_known_in_full(tool_names, tool_args)
+            return None
         unread_targets = self._unread_write_targets(tool_names, tool_args)
         if unread_targets:
             self._reasoning_rounds += 1
-            first_gated = next(
-                (t for t in tool_names if t in self._gated_tools),
-                "terminal",
-            )
+            first_gated = mutating[0] if mutating else "terminal"
             target_list = "\n".join(f"  - {path}" for path in unread_targets)
             return _make_synthetic_result(
                 first_gated,
@@ -1687,7 +1685,7 @@ class ReadThinkGate:
             self._mark_known_in_full(tool_names, tool_args)
             return None
 
-        first_gated = next(t for t in tool_names if t in self._gated_tools) if any(t in self._gated_tools for t in tool_names) else "terminal"
+        first_gated = mutating[0] if mutating else "terminal"
         if self._reasoning_rounds >= self._active_profile.max_reasoning_rounds:
             self._awaiting_user_authorization = True
             self._pending_auth_request = content_text[-2000:]
@@ -1701,7 +1699,7 @@ class ReadThinkGate:
         # ── 推理轮数递增 ──
         self._reasoning_rounds += 1
 
-        block_msg = self._build_block_message(first_gated, content_len, tool_names)
+        block_msg = self._build_block_message(first_gated, analysis_len, tool_names)
         logger.info(
             "read-think gate: blocking %s (round %d/%d, content=%d, investigated=%d, complexity=%s)",
             first_gated,
