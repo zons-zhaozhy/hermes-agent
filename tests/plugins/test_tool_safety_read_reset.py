@@ -57,8 +57,12 @@ def test_delete_of_root_or_home_is_still_blocked():
         assert out is not None and "灾难性删除" in out["message"]  # 期望: 真删根/家目录必拦
 
 
-def test_delete_of_a_home_subpath_is_allowed():
-    assert _pre("rm -rf ~/.hermes/cache/scratch/wt_head") is None  # 期望: 明确的子路径放行
+def test_delete_of_a_missing_home_subpath_is_allowed(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    assert _pre("rm -rf ~/.hermes/cache/scratch/wt_head") is None  # 期望: 不存在的明确子路径放行,且不碰真实家目录
 
 
 def test_fourth_read_after_successes_not_blocked():

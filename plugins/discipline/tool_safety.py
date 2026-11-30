@@ -15,9 +15,12 @@ import json
 import logging
 import os
 import re  # noqa: R1 — dangerous command detection requires regex
+import tempfile
 from typing import Any, Optional
 
 from plugins._shared_state import get_session_state
+from plugins.guards.source_write import _split_compound, comment_waiver
+from plugins.guards.terminal_semantics import SCRATCH_PATH_PREFIXES, path_is_scratch
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,107 @@ def _get_recent_tool_calls(sid: str) -> list[dict[str, Any]]:
 
 _MAX_READ_RETRIES = 3
 _MAX_PATCH_ATTEMPTS = 3
+
+# Directories a package manager, build tool or interpreter recreates on demand:
+# deleting one loses nothing, wherever it sits.
+_REPRODUCIBLE_DIRS = frozenset({
+    "node_modules", "target", "build", "dist", ".venv", "venv", "__pycache__",
+    ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", "Caches",
+})
+# Words after which the next word is again a command (wrappers and connectors).
+_COMMAND_OPENERS = frozenset({";", "&&", "||", "|", "&", "then", "do", "(", "{", "!"})
+_RM_WRAPPERS = frozenset({"sudo", "command", "env", "nohup", "time", "xargs"})
+_RM_WAIVER = "rmscope-ok"
+
+
+def _rm_invocations(command: str) -> list[list[str]]:
+    """Token lists that follow each ``rm`` standing in command position.
+
+    Contract:
+      Preconditions: command is raw terminal command text.
+      Postconditions: ``git rm``/``echo rm`` are not invocations; never raises.
+    """
+    toks = command.split()
+    found = []
+    for idx, tok in enumerate(toks):
+        if tok != "rm":
+            continue
+        if idx == 0:
+            found.append(toks[idx + 1:])
+            continue
+        prev = toks[idx - 1].lstrip("({")
+        if prev in _COMMAND_OPENERS or prev in _RM_WRAPPERS or prev.endswith("="):
+            found.append(toks[idx + 1:])
+    return found
+
+
+def _rm_shape(rest: list[str]) -> tuple[bool, list[str]]:
+    """(recursive, operands) of one rm invocation, honouring ``--``.
+
+    Contract:
+      Preconditions: rest are the tokens after ``rm`` up to the end of the segment.
+      Postconditions: operands exclude flags and the ``--`` separator; never raises.
+    """
+    recursive = False
+    operands: list[str] = []
+    only_operands = False
+    for tok in rest:
+        if only_operands or tok == "--":
+            only_operands = True
+            if tok != "--":
+                operands.append(tok)
+            continue
+        if tok.startswith("--"):
+            recursive = recursive or tok == "--recursive"
+        elif tok.startswith("-") and len(tok) > 1:
+            flags = tok[1:]
+            recursive = recursive or "r" in flags or "R" in flags
+        else:
+            operands.append(tok)
+    return recursive, operands
+
+
+def _recoverable_rm_target(path: str, scope_roots: list[str]) -> bool:
+    """True when deleting *path* recursively loses nothing.
+
+    Contract:
+      Preconditions: path is one rm operand as written; scope_roots are real paths.
+      Postconditions: True for a non-directory / missing path, anything inside a
+        scope root or the scratch dir, or a reproducible directory; never raises.
+    """
+    raw = os.path.expanduser(path)
+    if any(raw.startswith(prefix) for prefix in SCRATCH_PATH_PREFIXES):
+        return True
+    real = os.path.realpath(raw)
+    if not os.path.isdir(real):
+        return True
+    if any(real == root or real.startswith(root + os.sep) for root in scope_roots):
+        return True
+    return path_is_scratch(path) or path_is_scratch(real) or os.path.basename(real) in _REPRODUCIBLE_DIRS
+
+
+def _irreversible_rm_targets(command: str, workdir: Any = None) -> list[str]:
+    """Operands whose recursive deletion cannot be undone, in an unwaived segment.
+
+    Contract:
+      Preconditions: command is raw terminal command text; workdir is the
+        terminal call's working directory (None = current).
+      Postconditions: returns operand strings (possibly empty); never raises.
+    """
+    roots = [
+        os.path.realpath(os.getcwd() if not workdir else str(workdir)),
+        os.path.realpath(tempfile.gettempdir()),
+    ]
+    lost: list[str] = []
+    for seg in _split_compound(command):
+        if comment_waiver(seg, _RM_WAIVER):
+            continue
+        for rest in _rm_invocations(seg):
+            recursive, operands = _rm_shape(rest)
+            if not recursive:
+                continue
+            lost += [op for op in operands if "$" not in op and not _recoverable_rm_target(op, roots)]
+    return lost
 
 
 def _plugin_disabled() -> bool:
@@ -242,6 +346,21 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
                         "  修复: 明确列出要删除的具体子路径；确需清空请逐项确认后操作。"
                     ),
                 }
+
+        # ── Check 4b: recursive delete of a real directory nothing can restore ──
+        # 根/家/当前目录之外的子路径此前不拦。按「删了能否找回」判：工作目录、临时目录、
+        # 暂存目录之内的，不存在的，以及包管理器/构建/解释器会重新生成的目录，删了不丢东西；
+        # 其余真实存在的目录递归删除即不可逆——除非该段自带写明理由的授权注释。
+        lost = _irreversible_rm_targets(str(args.get("command", "")), args.get("workdir"))
+        if lost:
+            return {
+                "action": "block",
+                "message": (
+                    f"[ToolSafety] 递归删除工作目录与临时目录之外的真实目录被拦截：{lost[0]}\n"
+                    "  删了无法找回。修复: 确认它属于本次任务的清理对象后，在该命令段末尾加注释 "
+                    "# rmscope-ok: <理由>；否则改为只删工作目录内的内容。"
+                ),
+            }
 
     return None
 

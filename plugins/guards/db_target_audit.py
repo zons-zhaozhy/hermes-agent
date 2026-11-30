@@ -8,13 +8,15 @@ validated the DSN string, never the *consumer process's* live connection.
 db_safety enforces "confirm schema first"; this guard enforces "confirm the
 target instance against live consumer connections".
 
-Blocked shape (ALL must hold for a shell segment):
-  1. segment head is ``psql`` (with ``-c`` whose SQL contains a write verb:
-     INSERT/UPDATE/DELETE/DROP/TRUNCATE/ALTER) or ``pg_restore`` (with
-     ``--clean``)
+Blocked shape (ALL must hold for one compound-command segment):
+  1. segment head is ``psql``/``mysql`` (the SQL passed via ``-c``/``-e`` or their
+     long forms contains a write verb as a whole word: INSERT/UPDATE/DELETE/DROP/
+     TRUNCATE/ALTER) or ``pg_restore`` (with ``--clean``)
   2. segment carries an explicit connection flag ``-h`` or ``-p``
      (default single-instance invocations are unambiguous — not blocked)
-  3. no inline waiver comment ``# dbtarget-ok: <reason>``
+  3. the segment itself carries no waiver comment ``# dbtarget-ok: <reason>``
+     (unquoted, at the end of that segment; a waiver on another segment, inside
+     the SQL text, or without a reason does not count)
   4. live lsof evidence shows >= 2 distinct active PostgreSQL server
      endpoints (host:port) — single-instance environments are never blocked
 
@@ -30,14 +32,17 @@ Contract:
 from __future__ import annotations
 
 import logging
+import shlex
 import subprocess
 from typing import Any, Optional
 
-from plugins.guards.source_write import _split_compound
+from plugins.guards.source_write import _split_compound, comment_waiver
 
 logger = logging.getLogger(__name__)
 
 _WAIVER_MARK = "# dbtarget-ok"
+# the word that follows the ``#`` once the comment is tokenised
+_WAIVER_WORD = "dbtarget-ok"
 
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER")
 
@@ -49,8 +54,6 @@ def _segment_tokens(seg: str) -> list[str]:
       Postconditions: 恒返回列表（可能为空表），不抛异常。
     """
     try:
-        import shlex
-
         return shlex.split(seg.splitlines()[0], posix=True)
     except (ValueError, IndexError):
         return seg.split()
@@ -64,19 +67,51 @@ def _has_endpoint_flag(tokens: list[str]) -> bool:
     )
 
 
-def _psql_write(tokens: list[str]) -> bool:
-    """psql 段且 -c SQL 含写动词。
+_WRITE_VERB_WORDS = frozenset(v.upper() for v in _WRITE_VERBS)
+# client head -> the flags through which it receives SQL text
+_SQL_FLAGS = {"psql": ("-c", "--command"), "mysql": ("-e", "--execute")}
+
+
+def _sql_text(tokens: list[str], flags: tuple[str, ...]) -> str:
+    """Collect the SQL a client is told to run (short flag value, glued short flag, long flag).
 
     Contract:
-      Preconditions: tokens[0] 为 psql。
-      Postconditions: 返回 bool；纯判定。
+      Preconditions: tokens[0] is the client name; flags are its (short, long) SQL flags.
+      Postconditions: returns the joined SQL text, "" when the client was given none; never raises.
     """
-    joined = " ".join(tokens).upper()
-    return any(v in joined for v in _WRITE_VERBS)
+    out: list[str] = []
+    short, long = flags
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == short and i + 1 < len(tokens):
+            out.append(tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith(short) and len(tok) > len(short):
+            out.append(tok[len(short):])
+        elif tok == long and i + 1 < len(tokens):
+            out.append(tokens[i + 1])
+            i += 2
+            continue
+        elif tok.startswith(long + "="):
+            out.append(tok[len(long) + 1:])
+        i += 1
+    return " ".join(out)
+
+
+def _sql_has_write_verb(sql: str) -> bool:
+    """True when a write verb appears in the SQL as a whole word (``updates`` is a name, not a verb).
+
+    Contract:
+      Postconditions: pure text judgement, case-insensitive; never raises.
+    """
+    words = "".join(ch if (ch.isalnum() or ch == "_") else " " for ch in sql).upper().split()
+    return any(w in _WRITE_VERB_WORDS for w in words)
 
 
 def _is_db_write_segment(tokens: list[str]) -> bool:
-    """段是否为带显式连接参数的 DB 写操作（psql 写动词 / pg_restore --clean）。
+    """段是否为带显式连接参数的 DB 写操作（psql/mysql 的 SQL 含写动词 / pg_restore --clean）。
 
     Contract:
       Preconditions: tokens 为段首行 token 化结果（可为空表）。
@@ -85,8 +120,8 @@ def _is_db_write_segment(tokens: list[str]) -> bool:
     if not tokens or not _has_endpoint_flag(tokens):
         return False
     head = tokens[0].rsplit("/", 1)[-1]
-    if head == "psql":
-        return _psql_write(tokens)
+    if head in _SQL_FLAGS:
+        return _sql_has_write_verb(_sql_text(tokens, _SQL_FLAGS[head]))
     if head == "pg_restore":
         return "--clean" in tokens
     return False
@@ -146,12 +181,12 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
 
     args = kwargs.get("args") or {}
     command = str(args.get("command", ""))
-    if not command or _WAIVER_MARK in command:
+    if not command:
         return None
 
     hit_seg = None
     for seg in _split_compound(command):
-        if _is_db_write_segment(_segment_tokens(seg)):
+        if _is_db_write_segment(_segment_tokens(seg)) and not comment_waiver(seg, _WAIVER_WORD):
             hit_seg = seg
             break
     if hit_seg is None:

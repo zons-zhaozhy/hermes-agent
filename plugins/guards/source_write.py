@@ -586,6 +586,28 @@ def _split_compound(command: str) -> list:
     return [p for p in (s.strip() for s in parts) if p]
 
 
+def comment_waiver(seg: str, word: str) -> bool:
+    """True when *seg* ends with its own unquoted ``# <word>: <reason>`` comment.
+
+    Contract:
+      Preconditions: seg is one compound-command segment; word names the waiver
+        (e.g. ``dbtarget-ok``).
+      Postconditions: a waiver inside quotes, on another segment, or without a
+        stated reason is False; never raises.
+    """
+    try:
+        tokens = shlex.split(seg)
+    except ValueError:
+        return False
+    for i, tok in enumerate(tokens):
+        if tok != "#" or i + 1 >= len(tokens) or not tokens[i + 1].startswith(word):
+            continue
+        inline = tokens[i + 1][len(word):].lstrip(":").strip()
+        if inline or " ".join(tokens[i + 2:]).strip():
+            return True
+    return False
+
+
 def _is_guard_owned_path(path: str) -> bool:
     """Check if a write target belongs to the guard itself (escape scope).
 

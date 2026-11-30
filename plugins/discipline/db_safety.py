@@ -12,9 +12,10 @@ from __future__ import annotations
 import logging
 import os
 import re  # noqa: R1 — SQL pattern matching requires regex (security scanner)
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional
 
 from plugins._shared_state import get_session_state
+from plugins.guards.source_write import _split_compound
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,39 @@ _SCHEMA_CONFIRM_COMMANDS = re.compile(
     r"SHOW\s+COLUMNS|pg_catalog|\\d\+|PRAGMA\s+table_info)",
     re.IGNORECASE,
 )
+
+# A command that both confirms the schema and writes cannot vouch for itself.
+_SQL_WRITE_VERB = re.compile(r"\b(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE)\b", re.IGNORECASE)
+
+
+def _sql_segments(cmd: str) -> list[str]:
+    """Compound-command segments that are a DB client command carrying SQL.
+
+    Contract:
+      Preconditions: cmd is the raw terminal command text.
+      Postconditions: returns stripped segments (possibly empty); never raises.
+    """
+    segs = [seg.strip() for seg in _split_compound(cmd)]
+    return [seg for seg in segs if seg and _looks_like_db_shell(seg) and _SQL_KEYWORDS.search(seg)]
+
+
+def _command_writes(cmd: str) -> bool:
+    """True when any DB client segment of *cmd* carries a SQL write verb.
+
+    Contract:
+      Preconditions: cmd is the raw terminal command text.
+      Postconditions: pure text judgement; never raises.
+    """
+    return any(
+        _looks_like_db_shell(seg.strip()) and _SQL_WRITE_VERB.search(seg)
+        for seg in _split_compound(cmd)
+        if seg.strip()
+    )
+
+
+def _is_schema_confirmation(seg: str) -> bool:
+    """A write-free command that inspects the schema (\\dt, .schema, information_schema, ...)."""
+    return bool(_SCHEMA_CONFIRM_COMMANDS.search(seg)) and not _SQL_WRITE_VERB.search(seg)
 
 
 def _looks_like_db_shell(cmd: str) -> bool:
@@ -147,23 +181,30 @@ def on_post_tool_call(**kwargs) -> None:
     if tool_name == "terminal":
         args = kwargs.get("args") or {}
         cmd = str(args.get("command", ""))
+        # A failed command confirmed nothing, and a command that also writes
+        # cannot confirm: the write runs before the schema is ever seen.
+        ran_ok = kwargs.get("status") not in ("error", "failed")
 
-        # Detect schema confirmation commands (any command may embed one,
-        # e.g. `sqlite3 db ".schema"` or `psql -c '\dt'`)
-        if _SCHEMA_CONFIRM_COMMANDS.search(cmd):
-            get_session_state(sid, _NAMESPACE)["schema_confirmed"] = True
-
-            # Extract table names from \d commands
-            d_matches = re.findall(r"\\d\s+(\w+)", cmd)
-            for table in d_matches:
-                _get_confirmed_tables(sid).add(table.lower())
+        # Only a DB client command that inspects the schema and writes nothing
+        # confirms it (e.g. `sqlite3 db ".schema"` or `psql -c '\dt'`). Prose or
+        # code that merely mentions such a command, a command that also writes,
+        # and a command that failed do not.
+        if ran_ok and not _command_writes(cmd):
+            for seg in _split_compound(cmd):
+                seg = seg.strip()
+                if not seg or not _looks_like_db_shell(seg):
+                    continue
+                if _is_schema_confirmation(seg):
+                    get_session_state(sid, _NAMESPACE)["schema_confirmed"] = True
+                for table in re.findall(r"\\[dD]\s+(\w+)", seg):
+                    _get_confirmed_tables(sid).add(table.lower())
 
         # Track SQL queries (DB client shells only — avoids logging Python
         # code that merely contains SQL-shaped words)
-        if _looks_like_db_shell(cmd) and _SQL_KEYWORDS.search(cmd):
-            tables = _extract_tables_from_sql(cmd)
+        for seg in _sql_segments(cmd):
+            tables = _extract_tables_from_sql(seg)
             recent = _get_recent_sql(sid)
-            recent.append({"cmd": cmd[:200], "tables": tables})
+            recent.append({"cmd": seg[:200], "tables": tables})
             # Keep only last 10
             if len(recent) > 10:
                 recent[:] = recent[-10:]
@@ -184,25 +225,24 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     args = kwargs.get("args") or {}
     cmd = str(args.get("command", "")).strip()
 
-    # Not a DB client command — SQL keywords in code/prose are not SQL.
-    if not _looks_like_db_shell(cmd):
-        return None
-
-    # Not a SQL command
-    if not _SQL_KEYWORDS.search(cmd):
-        return None
+    # DB client segments carrying SQL — SQL keywords in code/prose are not SQL,
+    # and a non-client prefix (cd /srv && psql ...) does not take psql out of scope.
+    segments = _sql_segments(cmd)
 
     # Schema already confirmed in this session
     if _get_schema_confirmed(sid):
         return None
 
-    # Check if it's a schema confirmation command itself (don't block it)
-    if _SCHEMA_CONFIRM_COMMANDS.search(cmd):
-        return None
+    # A write-free schema confirmation command may always run; it confirms
+    # the schema when its result comes back. A command that also writes
+    # cannot vouch for itself.
+    tables: set[str] = set()
+    for seg in segments:
+        if not _is_schema_confirmation(seg):
+            tables |= _extract_tables_from_sql(seg)
 
-    # Extract table names — queries without a concrete table target
-    # (e.g. SELECT 1, SELECT version(), health checks) don't need schema
-    tables = _extract_tables_from_sql(cmd)
+    # queries without a concrete table target (e.g. SELECT 1, SELECT
+    # version(), health checks) don't need schema
     if not tables:
         return None
 
