@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from plugins.guards import pre_write
 
+pytestmark = pytest.mark.usefixtures("tmp_path_is_workspace")
+
 SID = "test-sid-pw-probe"
 
 

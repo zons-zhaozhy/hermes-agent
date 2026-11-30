@@ -14,6 +14,8 @@ import pytest
 from plugins._shared_state import clear_session, get_session_state
 from plugins.guards import pre_write
 
+pytestmark = pytest.mark.usefixtures("tmp_path_is_workspace")
+
 SID = "test-pre-write-authorization"
 
 

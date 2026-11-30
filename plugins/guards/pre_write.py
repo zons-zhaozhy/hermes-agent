@@ -10,6 +10,9 @@ requires a completed investigation. This is a second line of defense against
 direct dispatcher paths that skip ``pre_tool_batch``. An absent published
 verdict preserves the standalone read-before-write guard; an active verdict
 without investigation evidence fails closed on the investigation contract.
+A write whose targets all sit in throwaway locations (scratch, the OS temp
+dir) is exempt from the investigation contract and from read-before-write,
+by the same rule the gate applies; a ``read_only`` verdict still refuses it.
 
 ACTIVATION: ON by default. Set PRE_WRITE_GUARD_DISABLE=1 to turn off.
 
@@ -29,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
 from plugins._shared_state import get_session_state
+from plugins.read_think_gate_terminal import _target_is_scratch
 
 logger = logging.getLogger(__name__)
 
@@ -150,8 +154,48 @@ def _contains_write(code: str) -> bool:
     return any(ind in lower for ind in write_indicators)
 
 
-def _read_think_block(sid: str) -> Optional[dict[str, Any]]:
-    """Return a block verdict from the current read-think turn, if active."""
+def _write_targets_of(tool_name: str, args: dict) -> list[str]:
+    """Paths a write tool call may change; empty when the call is read-only or unknown.
+
+    Contract:
+      Preconditions: tool_name 已属于写工具集合；args 为该调用的参数。
+      Postconditions: execute_code 不含写操作时返回空表；返回值不含空串。
+    """
+    if tool_name == "write_file" or tool_name == "patch":
+        single = args.get("path", "")
+        return [single] if single else []
+    if tool_name != "execute_code":
+        return []
+    code = args.get("code", "")
+    if not _contains_write(code):
+        return []  # read-only code, don't block
+    # check ALL extracted paths — checking only paths[0] left writes to
+    # paths[1:] unguarded (2026-10-21 audit)
+    return _extract_paths_from_code(code)
+
+
+def _writes_only_throwaway(targets: list[str]) -> bool:
+    """Whether every target is a throwaway location (same rule as the investigation gate).
+
+    Contract:
+      Preconditions: targets 为 _write_targets_of 的返回值。
+      Postconditions: 空表返回 False（无法判定时不享受豁免）。
+    """
+    return bool(targets) and all(_target_is_scratch(target) for target in targets)
+
+
+def _read_think_block(sid: str, throwaway: bool = False) -> Optional[dict[str, Any]]:
+    """Return a block verdict from the current read-think turn, if active.
+
+    ``throwaway`` marks a write whose targets all sit in throwaway locations. The gate
+    exempts such writes from the investigation requirement; this second line of defence
+    must apply the same rule or the exemption never reaches a real session. A read-only
+    request is refused either way.
+
+    Contract:
+      Preconditions: sid 为当前会话标识；read_think_gate 命名空间已发布本轮判定或为空。
+      Postconditions: 无活动判定或已豁免时返回 None；否则返回 action=block 的字典。
+    """
     state = get_session_state(sid, "read_think_gate")
     if not state.get("active"):
         return None
@@ -170,6 +214,8 @@ def _read_think_block(sid: str) -> Optional[dict[str, Any]]:
     # corpus: "both let the write proceed through the investigation contract").
     # Refusing here turned an unavailable classifier into a user-authorization
     # wait, which deadlocked goal/loop turns until the human retyped.
+    if throwaway:
+        return None
     if not state.get("investigation_complete"):
         return {
             "action": "block",
@@ -274,25 +320,10 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     if tool_name not in _WRITE_TOOLS:
         return None
 
-    gate_block = _read_think_block(sid)
+    targets: list[str] = _write_targets_of(tool_name, args)
+    gate_block = _read_think_block(sid, throwaway=_writes_only_throwaway(targets))
     if gate_block is not None:
         return gate_block
-
-    # Determine the target path(s)
-    targets: list[str] = []
-
-    if tool_name == "write_file" or tool_name == "patch":
-        _single = args.get("path", "")
-        if _single:
-            targets.append(_single)
-    elif tool_name == "execute_code":
-        code = args.get("code", "")
-        if not _contains_write(code):
-            return None  # read-only code, don't block
-        # check ALL extracted paths — checking only paths[0] left writes to
-        # paths[1:] unguarded (2026-10-21 audit)
-        targets = _extract_paths_from_code(code)
-
     if not targets:
         return None  # can't determine target, allow
 
@@ -304,6 +335,9 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
 
     unread_existing: list[str] = []
     for target_path in targets:
+        if _target_is_scratch(target_path):
+            # A throwaway file has no code to investigate; see _read_think_block.
+            continue
         target_norm = _os.path.normpath(target_path)
         if _os.path.isdir(target_norm):
             # 目录字面量（listdir/遍历的根）不是文件写入目标

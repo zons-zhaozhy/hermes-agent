@@ -12,6 +12,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from plugins.guards import patch_first, pre_write, source_write
@@ -73,6 +75,7 @@ def test_real_inplace_edit_still_blocks() -> None:
 
 # ── 3. 本会话写过的文件视为已知内容 ────────────────────────────────────
 
+@pytest.mark.usefixtures("tmp_path_is_workspace")
 def test_session_authored_file_can_be_patched_without_read(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PW_READ_PROBE_CACHE", str(tmp_path / "markers"))
     target = tmp_path / "draft.py"
