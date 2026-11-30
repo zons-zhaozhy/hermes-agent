@@ -118,9 +118,17 @@ def _normalize_new_py(path: str, cwd: str) -> str:
     except OSError as e:
         logger.warning("realpath 解析失败(%s): %s", path, e)
         return ""
-    # No throwaway-location exemption here: "outside the project" is already refused below, and a
-    # checkout under a temp dir is still a project to dedupe against (its tracked files are what
-    # the scan reads). A scratch cwd with no repository matches nothing and passes on its own.
+    # Only this profile's own scratch space (``<home>/cache/scratch``, 24h-auto-pruned probes) is
+    # out of scope. The wider "safe path" sets include the OS temp dir, and a checkout living
+    # there is still a project to dedupe against; "outside the project" is refused below anyway.
+    try:
+        from hermes_constants import get_hermes_home
+
+        scratch_root = os.path.realpath(str(get_hermes_home())) + "/cache/scratch/"
+        if real_full.startswith(scratch_root):
+            return ""
+    except Exception:
+        logger.debug("临时区判定失败，继续按项目目标查重: %s", real_full, exc_info=True)
     if os.path.exists(real_full) or not real_full.startswith(real_cwd + os.sep):
         return ""
     rel = os.path.relpath(real_full, real_cwd)
