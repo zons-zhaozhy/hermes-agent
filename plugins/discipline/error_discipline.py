@@ -61,11 +61,6 @@ _DIAGNOSIS_TOOLS = frozenset({
 
 _CURL_PATTERN = "curl "
 
-_READONLY_PREFIXES = (
-    "cat ", "grep ", "rg ", "head ", "tail ", "less ", "more ",
-    "docker logs", "journalctl", "find ", "ls ", "file ",
-)
-
 # Exit codes that are NOT code bugs — network/environment/grep-no-match
 _NON_ERROR_EXIT_CODES = frozenset({124, 127})
 
@@ -172,23 +167,28 @@ def _is_error_result(result: Any, status: str = "", error_type: str = "", tool_n
 def _is_readonly_terminal(cmd: str) -> bool:
     """Check if a terminal command is read-only (logs, grep, etc.).
 
-    Also recognizes SSH-wrapped read-only commands — extracts the last
-    quoted string as the remote command and checks its prefix.
-    Uses rfind instead of regex to avoid escaping hell.
+    只读语义委托公共层 terminal_semantics.command_is_read_only（逐管道段判定，
+    重定向/sed 写不算只读）；本守卫只叠加自己的策略：SSH 包裹的远端只读命令
+    同样算只读。Uses rfind instead of regex to avoid escaping hell.
+
+    Contract:
+      Preconditions: cmd 为终端命令文本（可为空）。
+      Postconditions: 无副作用；返回只读判定布尔值。
     """
-    lower = cmd.strip().lower()
-    # Direct readonly commands
-    if any(lower.startswith(p) for p in _READONLY_PREFIXES):
+    from plugins.guards.terminal_semantics import command_is_read_only
+
+    if command_is_read_only(cmd):
         return True
     # SSH-wrapped: find last quoted string as remote command
     # Try single quotes first, then double quotes
+    lower = cmd.strip().lower()
     for quote in ("'", '"'):
         end = lower.rfind(quote)
         if end > 0:
             start = lower.rfind(quote, 0, end)
             if start >= 0:
-                remote_cmd = lower[start + 1 : end].lstrip()
-                if any(remote_cmd.startswith(p) for p in _READONLY_PREFIXES):
+                remote_cmd = lower[start + 1 : end]
+                if command_is_read_only(remote_cmd):
                     return True
                 break
     return False

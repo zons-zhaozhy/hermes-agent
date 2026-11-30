@@ -105,3 +105,10 @@ def test_block_message_says_to_switch_to_a_different_command() -> None:
     )
 
     assert verdict is not None and "换一条不同的命令" in verdict["message"]
+
+
+def test_readonly_delegates_to_shared_semantics() -> None:
+    """只读判定委托公共语义层：SSH 包裹的远端只读命令仍算只读，带重定向的 cat 不算。"""
+    assert error_discipline._is_readonly_terminal("ssh deploy@10.0.0.4 'tail -n 80 /var/log/app/error.log'") is True
+    assert error_discipline._is_readonly_terminal("docker logs app 2>&1 | tail -50") is True
+    assert error_discipline._is_readonly_terminal("cat app.log > out.txt") is False

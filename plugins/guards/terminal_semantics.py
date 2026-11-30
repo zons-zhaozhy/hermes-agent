@@ -397,3 +397,41 @@ def redirect_writes_file(seg: str) -> bool:
 def redirect_file_targets(seg: str) -> list[str]:
     """提取段内构成文件写的重定向目标列表（消费方做归属判定用）。"""
     return [r.target for r in parse_redirects(seg) if r.writes_file]
+
+
+# 两词段头的只读子命令：段头第一个词不是只读命令,但「词1 词2」组合只读。
+READ_ONLY_TWO_WORD_HEADS: frozenset[str] = frozenset({
+    "docker logs", "docker ps", "docker top",
+    "kubectl logs", "kubectl get", "kubectl describe", "kubectl top",
+    "git log", "git show", "git diff", "git status", "git blame",
+})
+
+
+def command_is_read_only(command: str) -> bool:
+    """Whether every segment of *command* only reads — no file writes, no mutations.
+
+    判定 = 逐管道段：段头命令（单词 ∈ READ_COMMANDS，或两词 ∈ READ_ONLY_TWO_WORD_HEADS）
+    且段内无重定向写（redirect_writes_file）与无 sed 写形态（sed_writes_file）。
+    判定不了的一律非只读（fail closed）。消费方（错误纪律守卫）在此之上叠加自己的
+    策略（如 SSH 包裹的远端只读命令）。
+
+    Contract:
+      Preconditions: command 为终端命令文本（可为空）。
+      Postconditions: 空命令或任一段不满足只读 → False；无副作用。
+    """
+    segments = _shell_segments(command)
+    if not segments:
+        return False
+    for seg in segments:
+        if redirect_writes_file(seg) or sed_writes_file(seg):
+            return False
+        words = _words(_strip_redirects(seg))
+        if not words:
+            continue
+        head = words[0]
+        if is_read_command(head):
+            continue
+        if len(words) > 1 and f"{head} {words[1]}" in READ_ONLY_TWO_WORD_HEADS:
+            continue
+        return False
+    return True

@@ -39,6 +39,22 @@ def test_sql_numeric_literal_not_target() -> None:
     assert ts.redirect_writes_file("psql -c 'SELECT count(*) FROM t WHERE amt > 100.5'") is False  # 期望: 小数同排除
 
 
+def test_command_is_read_only_composes_segments() -> None:
+    """整条命令的只读判定 = 逐管道段判定（段头只读 ∧ 段内无文件写）。
+
+    期望值独立推导：`cat a | grep b` 全段只读 → True；`cat a > f` 有重定向写 → False
+    （守卫旧前缀表按开头匹配会把带重定向的 cat 误判成只读）；两词段头（docker logs）
+    属只读；tee/psql 不在只读集合。
+    """
+    assert ts.command_is_read_only("cat a.log | grep -n error") is True  # 期望: 全段只读
+    assert ts.command_is_read_only("docker logs app 2>&1 | tail -50") is True  # 期望: 两词只读段头
+    assert ts.command_is_read_only("git log -5 --oneline") is True  # 期望: 两词只读段头
+    assert ts.command_is_read_only("cat app.log > out.txt") is False  # 期望: 重定向写=非只读
+    assert ts.command_is_read_only("echo hi | tee out.txt") is False  # 期望: tee 写文件
+    assert ts.command_is_read_only("psql -c 'SELECT 1'") is False  # 期望: 查询不在只读集合,走非相似放行
+    assert ts.command_is_read_only("") is False  # 期望: 空命令非只读
+
+
 
 def test_quoted_comparison_and_literal_gt_not_redirects() -> None:
     """引号内 shell 元字符是程序文本/字面量，不是重定向。"""
