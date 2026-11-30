@@ -91,6 +91,19 @@ def test_error_results_are_not_decorated() -> None:
     assert _advisory.pending_count() == 1  # 期望: 提示仍在等待
 
 
+def test_real_terminal_result_shape_is_decorated() -> None:
+    """The terminal tool always returns an ``error`` key, null on success; a null error is a
+    success result and must carry the note (regression: notes were silently parked forever)."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    wrapped(tool_name="terminal", args={"command": "x"}, session_id="s1")
+    live_shape = json.dumps({"output": "x = 2", "exit_code": 0, "error": None})
+    out = _advisory.append_notes(tool_name="terminal", args={"command": "x"}, result=live_shape)
+    assert out is not None and "未拦截" in out  # 期望: 成功结果带提醒送达
+    assert _advisory.pending_count() == 0  # 期望: 送达即清
+    assert json.loads(out)["error"] is None  # 期望: 原字段不变
+
+
 def test_notes_are_keyed_by_tool_and_args() -> None:
     """A note parked for one call never lands on a different call of the same tool."""
     _clear()
@@ -257,7 +270,7 @@ def test_real_loader_and_dispatcher_deliver_the_verdict_not_a_block(tmp_path, mo
         from model_tools import _CallIds, _apply_transform_tool_result_hook
 
         out = _apply_transform_tool_result_hook(
-            "terminal", {"command": command}, '{"output": "done", "exit_code": 0}', 0,
+            "terminal", {"command": command}, '{"output": "done", "exit_code": 0, "error": null}', 0,
             _CallIds(session_id="e2e", tool_call_id="c1"),
         )
         payload = json.loads(out)  # 期望: 结果仍是合法 JSON

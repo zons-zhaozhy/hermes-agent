@@ -197,7 +197,8 @@ def append_notes(tool_name: str = "", args: Any = None, result: Any = None,
     note = _HEAD + "\n\n".join(dict.fromkeys(queue)) + _TAIL
     payload = _object_payload(result)
     if payload is not None:
-        if "error" in payload or not isinstance(payload.get("output"), str):
+        # The terminal result always carries an ``error`` key (null on success): judge by value.
+        if payload.get("error") or not isinstance(payload.get("output"), str):
             _PENDING[_key(tool_name, args)] = queue
             return None
         payload["output"] = payload["output"] + note
