@@ -70,7 +70,7 @@ def test_invalid_thresholds_fall_back_with_warning(
     assert "block_threshold=0" in caplog.text
 
 
-def test_warn_and_block_thresholds_are_configurable() -> None:
+def test_warn_and_block_thresholds_are_configurable(tmp_path: Path) -> None:
     persistence.register(_Context({"warn_threshold": 2, "block_threshold": 3}))
     session_id = _session_id()
     history = [{"role": "user", "content": "全面审计这个模块"}]
@@ -83,11 +83,39 @@ def test_warn_and_block_thresholds_are_configurable() -> None:
     assert "todo_list" in warning["context"]
 
     _record_calls(session_id, 1)
+    existing = tmp_path / "out.txt"
+    existing.write_text("old\n", encoding="utf-8")
     blocked = persistence._on_pre_tool_call(
-        session_id=session_id, tool_name="write_file", args={"path": "out.txt"}
+        session_id=session_id, tool_name="write_file", args={"path": str(existing)}
     )
     assert blocked["action"] == "block"
     assert "write_file 已被拦截" in blocked["message"]
+
+
+def test_new_report_file_is_persistence_and_passes(tmp_path: Path) -> None:
+    """独立期望来源（近 7 天账本：长调查后首次 write_file 落盘报告被拦）：新建非代码文件
+    就是拦截文案要求的「持久化」，拦它自相矛盾；改已有文件与新建代码文件照拦。"""
+    session_id = _session_id()
+    _record_calls(session_id, 36)
+    report = tmp_path / "2026-11-25-对比.md"
+
+    assert persistence._on_pre_tool_call(
+        session_id=session_id, tool_name="write_file", args={"path": str(report)}
+    ) == {}
+
+    # 每个拦截断言用独立会话：同会话连续两次拦截后会触发死锁解除放行
+    existing = tmp_path / "notes.md"
+    existing.write_text("old\n", encoding="utf-8")
+    for tool_name, target in (
+        ("write_file", existing),
+        ("write_file", tmp_path / "new_module.py"),
+        ("patch", tmp_path / "a.py"),
+    ):
+        edit_session = _session_id()
+        _record_calls(edit_session, 36)
+        assert persistence._on_pre_tool_call(
+            session_id=edit_session, tool_name=tool_name, args={"path": str(target)}
+        )["action"] == "block", (tool_name, target)
 
 
 def test_todo_call_unlocks_write_tools() -> None:
@@ -137,7 +165,8 @@ def test_deadlock_breaker_passes_third_write_and_warns_next_llm_call(
 ) -> None:
     session_id = _session_id()
     _record_calls(session_id, 10)
-    args = {"path": "result.md"}
+    # 新建代码文件属于「编辑代码」，不在新建文档放行面内，仍走拦截与死锁解除
+    args = {"path": "result.py"}
 
     assert persistence._on_pre_tool_call(
         session_id=session_id, tool_name="write_file", args=args

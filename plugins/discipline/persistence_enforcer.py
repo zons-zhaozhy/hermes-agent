@@ -22,6 +22,7 @@ Layer 4 (transform_llm_output): LLM 输出含结构化分析 + 未持久化 → 
 """
 
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,13 @@ TODO_TOOLS = frozenset({"todo", "todo_list"})
 # 工具集中不可得（cron/one-shot 会话无 todo_list/skill_manage/memory），
 # 放行并注入警告。拦截意图是督促建 TODO，不是让交付无解。
 DEBLOCK_AFTER = 2
+# 新建这些后缀之外的文件 = 落盘（报告/笔记），不算「编辑代码」
+_CODE_SUFFIXES = (
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".java", ".kt",
+    ".go", ".rs", ".rb", ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift",
+    ".sh", ".bash", ".zsh", ".sql", ".yaml", ".yml", ".json", ".toml", ".xml",
+    ".css", ".scss", ".html",
+)
 
 # 拦截目标：只挡代码编辑工具（write_file, patch）
 # terminal/delegate/browser/read 等全部放行——agent 需要它们做调查
@@ -221,6 +229,24 @@ def _on_pre_llm_call(**kwargs) -> dict:
     return {"context": _TODO_REMINDER.format(count=st.tool_call_count)}
 
 
+def _creates_new_document(args: object) -> bool:
+    """write_file 新建一份非代码文件（调查报告、笔记）。
+
+    这本身就是拦截文案要求的「持久化」，拦它自相矛盾；新建代码文件与改已有文件
+    属于「编辑代码」，照拦。
+
+    Contract:
+      Preconditions: args 为 write_file 的参数对象（任意类型）
+      Postconditions: 路径非空、磁盘上不存在、且不是代码后缀时返回 True；否则 False，不抛异常
+    """
+    if not isinstance(args, dict):
+        return False
+    path = str(args.get("path") or "").strip()
+    if not path or os.path.exists(path):
+        return False
+    return not path.lower().endswith(_CODE_SUFFIXES)
+
+
 # ── Layer 3: pre_tool_call (硬拦截) ────────────────────────────
 
 def _on_pre_tool_call(**kwargs) -> dict:
@@ -240,6 +266,8 @@ def _on_pre_tool_call(**kwargs) -> dict:
 
     # 只拦截代码编辑工具，其他全部放行
     if tool_name not in BLOCKED_TOOLS:
+        return {}
+    if tool_name == "write_file" and _creates_new_document(kwargs.get("args")):
         return {}
 
     # 死锁降级：连续 DEBLOCK_AFTER 次拦截后仍无任何解锁凭据，判定为
