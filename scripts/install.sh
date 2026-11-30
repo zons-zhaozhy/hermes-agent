@@ -1024,11 +1024,14 @@ bootstrap_python() {
     # PM's bootstrap parent. Prefer the existing managed Python, then a host
     # Python of the same supported minor before attempting a download (#10778).
     # This interpreter only boots PM; PM still owns the exact runtime pin.
-    if ! boot_py="$(UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "$UV_CMD" python find --managed-python "$_py" 2>/dev/null)" \
+    # --managed-python cannot coexist with a UV_PYTHON_PREFERENCE inherited from the
+    # user's shell (uv reads it as --python-preference and rejects the pair), so it is
+    # dropped for these lookups only.
+    if ! boot_py="$(unset UV_PYTHON_PREFERENCE; UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "$UV_CMD" python find --managed-python "$_py" 2>/dev/null)" \
         && ! boot_py="$("$UV_CMD" python find --system --no-project "$_py" 2>/dev/null)"; then
         run_logged "Downloading Python $_py" "$UV_CMD" python install --no-bin --no-registry "$_py" \
             || fail "bootstrap Python installation failed" python_install_failed
-        boot_py="$(UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "$UV_CMD" python find --managed-python "$_py")" || fail "bootstrap Python lookup failed" python_install_failed
+        boot_py="$(unset UV_PYTHON_PREFERENCE; UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "$UV_CMD" python find --managed-python "$_py")" || fail "bootstrap Python lookup failed" python_install_failed
     fi
     boot_py="${boot_py%$'\r'}"
     [ -x "$boot_py" ] && "$boot_py" --version >/dev/null 2>&1 || fail "bootstrap Python is not executable: $boot_py" python_install_failed

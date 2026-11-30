@@ -172,7 +172,10 @@ if [ "$os" = win32 ]; then
                   *) py_request="cpython-$py_version-windows-x86_64-none" ;; esac
 fi
 "$uv" python install --no-bin --no-registry "$py_request"
-boot_py="$("$uv" python find --managed-python "$py_request")"
+# The lookup states its own Python policy. A UV_PYTHON_PREFERENCE inherited from the
+# user's shell (e.g. `only-managed` in a shell rc) is uv's --python-preference, which
+# uv 0.13+ rejects next to --managed-python, so it is dropped for this one command.
+boot_py="$(unset UV_PYTHON_PREFERENCE; "$uv" python find --managed-python "$py_request")"
 boot_py="${boot_py%$'\r'}"
 # Activation trusts the recorded tool digest; a direct setup re-checks it
 # (setup-hermes.ps1 draws the same line).
