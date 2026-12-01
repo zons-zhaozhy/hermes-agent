@@ -70,7 +70,7 @@ class _Agent:
         return lambda *args, **kwargs: None
 
 
-def _settle(agent, err, retry=None):
+def _settle(agent, err, retry=None, is_rate_limited=False):
     retry = retry or TurnRetryState(primary_recovery_attempted=True)
     classified = classify_api_error(err, provider=agent.provider)
     with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), \
@@ -80,12 +80,23 @@ def _settle(agent, err, retry=None):
             patch("agent.turn_api_error.nonretryable_client_error_result", lambda *a, **k: {"failed": True, "nonretryable": True}):
         return settle_unrecovered_error(
             agent, api_error=err, classified=classified, _retry=retry, status_code=err.status_code,
-            error_msg=str(err).lower(), is_context_length_error=False, is_rate_limited=False,
+            error_msg=str(err).lower(), is_context_length_error=False, is_rate_limited=is_rate_limited,
             _is_zai_coding_overload=False, _provider=agent.provider, _base="http://x", _model="m",
             messages=[], api_messages=[], api_kwargs=None, active_system_prompt=None,
             conversation_history=None, approx_tokens=0, retry_count=3, max_retries=3,
             compression_attempts=0, api_call_count=1,
         ), retry
+
+
+def test_rate_limit_exhaustion_without_fallback_enters_ladder_instead_of_ending_the_turn():
+    """A 429 after the retries and the same-account fallbacks are spent must park with a visible
+    countdown (the window reopens) instead of ending the turn with "rate-limited every one of N
+    attempts" — an account-level limit is as transient as a 5xx for an unattended goal session."""
+    agent = _Agent()
+    verdict, retry = _settle(agent, _Err(429, "HTTP 429: 您的账户已达到速率限制，请您控制请求频率"), is_rate_limited=True)
+    assert (verdict.action, verdict.retry_count, retry.auto_recovery_cycles_used) == ("continue", 0, 1)
+    assert len(agent.statuses) == 1
+    assert "Rate limited" in agent.statuses[0] and "(cycle 1/5)" in agent.statuses[0]
 
 
 @pytest.mark.parametrize("status,message", [(503, "Service temporarily unavailable"), (529, "Overloaded")])

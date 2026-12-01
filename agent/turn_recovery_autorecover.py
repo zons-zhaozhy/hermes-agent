@@ -5,10 +5,12 @@ nothing left to move to (fallback stays first). While the provider is only *temp
 (5xx, overloaded/529, connect/read timeouts) and no answer text has reached the user yet, the
 turn parks with a visible countdown instead of ending in "API failed after N retries", then
 re-enters the ordinary retry loop. Cycles: ``agent.auto_recovery_cycles`` (default 5) with a
-jittered 15/30/60/60/60 s schedule; a provider ``Retry-After`` wins up to 120 s. Non-retryable
-classes (auth, format, content policy, billing, entitlement) never enter, and an interrupt
-cancels the wait cleanly. Overload-class errors use this same schedule — there is no separate
-overload backoff path.
+jittered 15/30/60/60/60 s schedule; a provider ``Retry-After`` wins up to 120 s. Rate limits
+(429 / aggregator upstream 429) sit through the same ladder: the window reopens on its own, and an
+unattended goal session must not end the turn on "rate-limited every one of N attempts" while the
+same-account fallbacks are throttled too. Non-retryable classes (auth, format, content policy,
+billing, entitlement) never enter, and an interrupt cancels the wait cleanly. Overload-class
+errors use this same schedule — there is no separate overload backoff path.
 """
 
 from __future__ import annotations
@@ -16,10 +18,11 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from agent.error_classifier import TRANSIENT_REASONS
+from agent.error_classifier import TRANSIENT_REASONS, FailoverReason
 
 logger = logging.getLogger("agent.conversation_loop")
 
+_LADDER_REASONS = TRANSIENT_REASONS | frozenset({FailoverReason.rate_limit, FailoverReason.upstream_rate_limit})
 _LADDER_BASE_DELAY_S = 15.0
 _LADDER_CAP_S = 60.0
 # A provider that names its own cooldown knows better than the schedule, within reason.
@@ -52,18 +55,23 @@ def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
 
 
 def ladder_eligible(agent: Any, classified: Any) -> bool:
-    """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
-    policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
-    the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS:
+    """True when the ladder may engage: cycles configured, a transient verdict (transport 5xx /
+    overload / timeout, or a 429 whose window reopens — auth, format, policy, billing, overflow
+    ... are deterministic for this request), and no answer text streamed to the user yet
+    (delivered text is never replayed by this path)."""
+    if auto_recovery_cycles(agent) <= 0 or classified.reason not in _LADDER_REASONS:
         return False
     streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
     return not agent._has_content_after_think_block(streamed)
 
 
-def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int) -> str:
+def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int, reason: Any = None) -> str:
     hint = _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
-    text = f"⏳ Provider temporarily unavailable — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
+    _rate_limited = getattr(reason, "value", reason) in (
+        FailoverReason.rate_limit.value, FailoverReason.upstream_rate_limit.value,
+    )
+    _lead = "Rate limited" if _rate_limited else "Provider temporarily unavailable"
+    text = f"⏳ {_lead} — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
     return f"{text}; {hint}" if hint else text
 
 
@@ -89,7 +97,7 @@ def auto_recover_after_exhaustion(
     cycle = used + 1
     _retry.auto_recovery_cycles_used = cycle
     wait_s = ladder_wait_seconds(cycle, api_error)
-    notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
+    notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total, reason=classified.reason)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
     agent._emit_diagnostic_status(notice)
