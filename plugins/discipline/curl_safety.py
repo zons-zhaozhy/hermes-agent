@@ -23,18 +23,18 @@ from ._pending_state import owner_id, state_path, take_pending, write_pending
 _STATE_PREFIX = ".hermes_curl_safety_pending"
 
 _REMINDER = """\
-[HTTP 请求安全提醒]
-即将发送 HTTP 请求。API 签名是固化的设计——禁止凭记忆猜测。
+[HTTP 请求安全提醒] 准备发 HTTP 请求了。接口的路径、方法、参数名、请求体结构都是对方定死的，
+不能凭记忆猜——猜错一次就是一个 404 或 422，白跑一轮。
 
-发送请求前确认：
-1. 路径正确吗？→ 先读源码路由定义 或 OpenAPI 文档 (/docs, /openapi.json)
-2. HTTP 方法对吗？→ GET/POST/PUT/DELETE 必须与路由定义一致
-3. 参数名对吗？→ 从 Pydantic Request Model 读取实际字段名，不猜
-4. 请求体结构对吗？→ 确认 Content-Type 和 JSON 结构
-5. 认证带了吗？→ Token/Authorization 是否正确
+发之前逐项确认：
+1. 路径对吗？去读对方的路由定义或接口文档（/docs、/openapi.json）。
+2. 请求方法对吗？GET、POST、PUT、DELETE 要和路由定义一致。
+3. 参数名对吗？从对方的数据模型（如 Pydantic Request Model）里读真实字段名。
+4. 请求体对吗？确认 Content-Type 和 JSON 的结构。
+5. 认证带了吗？Token 或 Authorization 头的值是否正确。
 
-422 响应？→ 读 detail.loc 字段，FastAPI 会告诉你缺哪个字段/字段名错误
-404 响应？→ 先确认路由是否注册，再确认路径拼写
+返回 422：读返回里的 detail.loc，对方会告诉你缺哪个字段、哪个字段名错了。
+返回 404：先确认这个路由有没有注册，再检查路径有没有拼错。
 """
 
 # HTTP 客户端工具/库（有限集合）

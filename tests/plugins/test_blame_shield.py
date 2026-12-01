@@ -60,7 +60,9 @@ def test_hook_delivers_idealization_check():
     out = mod._on_pre_llm_call(user_message="给这个表加个字段")
     ctx = out.get("context") or ""
     assert "理想化" in ctx  # 期望: 注入文本含第 4 检
-    assert "分支" in ctx  # 期望: 第 4 检的五类分支面在场
+    # 期望: 第 4 检的五类会出岔子的情况都在场(盯内容, 不盯某个字眼)
+    for case in ("输入非法或缺失", "环境出故障", "并发重复执行", "对方服务失败", "资源不够"):
+        assert case in ctx
 
 
 def test_self_check_rule_stays_bounded():

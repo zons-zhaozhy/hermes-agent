@@ -33,7 +33,7 @@ def test_negative_gate_blocks_same_text_replay():
 
 def test_negative_injection_carries_pairing_rule():
     out = guard._build_injection()
-    assert "禁止裸宣告" in out.get("context", "")  # 期望: 注入文本含配对纪律（拦截语义）
+    assert "不要只说要做什么就停下" in out.get("context", "")  # 期望: 注入文本含配对纪律(说了就要做)
     assert "必须先确认" in out.get("context", "")  # 期望: 注入文本给出须拍板出路
 
 
