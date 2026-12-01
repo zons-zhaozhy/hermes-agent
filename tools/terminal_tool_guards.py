@@ -66,26 +66,54 @@ def _blocked_json(error: str, status: str) -> str:
     return json.dumps({"output": "", "exit_code": 1, "error": error, "status": status}, ensure_ascii=False)
 
 
+# Commands whose arguments are data, not a command to run: a quoted push command
+# echoed for display (`echo 'git push origin --delete x'`) deletes nothing.
+_DATA_WORD_COMMANDS = frozenset({"echo", "printf"})
+
+
 def _tokens_command_deletes_remote_branch(tokens: list[str]) -> bool:
     """Whether tokenized words include a git push that deletes remote refs.
 
-    Tokenization keeps quoted prose inert. A conservative token match is
+    Tokenization keeps quoted prose inert, and the scan never crosses a shell
+    operator: `-d` / a leading-colon refspec after `;`, `|`, `&&` belongs to a
+    different command (`tr -d ' '` in a later pipeline stage is not `git push
+    -d`). A conservative token match within the push's own simple command stays
     intentional: missing a deletion can close an open PR, while a false
     positive only asks for the guarded helper.
     """
-    lowercase = [token.lower() for token in tokens]
-    if "git" in lowercase and "push" in lowercase:
+    for segment in _iter_command_segments(tokens):
+        if not segment or segment[0].lower() in _DATA_WORD_COMMANDS:
+            continue
+        lowercase = [token.lower() for token in segment]
+        if "git" not in lowercase or "push" not in lowercase:
+            continue
         push_at = lowercase.index("push")
         if "--delete" in lowercase[push_at:] or "-d" in lowercase[push_at:]:
             return True
-        if any(token.startswith(":") for token in tokens[push_at + 1 :]):
+        if any(token.startswith(":") for token in segment[push_at + 1 :]):
             return True
     return False
 
 
+def _iter_command_segments(tokens: list[str]):
+    """Split tokenized words into simple commands at shell operators."""
+    segment: list[str] = []
+    for token in tokens:
+        if token in (";", "|", "&", "&&", "||"):
+            yield segment
+            segment = []
+        else:
+            segment.append(token)
+    yield segment
+
+
 def _command_deletes_remote_branch(command: str) -> bool:
     try:
-        tokens = shlex.split(command, posix=True)
+        # Space-pad the shell operators so plain shlex yields them as separate
+        # tokens even when glued to a word (`main;`) — the per-command segment
+        # scan below needs a real boundary. Quoted runs stay single tokens.
+        padded = re.sub(r"([;|&])", r" \1 ", command)
+        tokens = shlex.split(padded, posix=True)
     except ValueError:
         # Unparsable shell cannot be proven safe; fail closed.
         return bool(re.search(r"(?:^|\s)git\s+.*(?:^|\s)push(?:\s|$)", command, re.IGNORECASE))

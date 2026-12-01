@@ -41,10 +41,24 @@ class TestRemoteBranchDeleteDetection:
             "gh pr list --state open --json number,url,headRefName",
             "echo 'git push origin --delete fix/example'",
             "git status",
+            # push 之后的另一条命令里出现 -d / 冒号开头参数，不属于 git push
+            "git push origin main 2>&1 | tail -1; for p in 1024; do n=$(lsof -iTCP:$p | tr -d ' '); done",
+            "git push origin main; echo :refs/heads/fix/example",
+            "git push origin main && make -d build",
         ],
     )
     def test_allows_non_remote_deletion(self, command):
         assert remote_branch_delete_block(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push origin main; git push origin --delete fix/example",
+            "git push origin main && git push origin :fix/example",
+        ],
+    )
+    def test_blocks_deletion_in_later_simple_command(self, command):
+        assert remote_branch_delete_block(command) is not None
 
 
 def _run_terminal(command, monkeypatch, cwd):
