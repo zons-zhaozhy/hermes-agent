@@ -241,7 +241,7 @@ def run_auto_prune_and_vacuum(
         # freelist ratio passed: it holds an exclusive lock for a full rewrite.
         since_vacuum = _seconds_since(now, store.state_meta.get("last_vacuum"))
         vacuum_due = since_vacuum is None or since_vacuum >= min_vacuum_interval_days * 86400
-        if admin is not None and vacuum and (pruned + reaped_count > 0 or reclaimed) and vacuum_due:
+        if admin is not None and vacuum and pruned + reaped_count > 0 and vacuum_due:
             result["freelist_ratio"] = ratio = admin.freelist_ratio()
             # VACUUM retires the store generation another writer still holds, which every agent
             # then refuses turns in: automatic maintenance only ever SKIPS while a holder exists.
@@ -268,13 +268,10 @@ def run_auto_prune_and_vacuum(
                              ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
         # Record even when pruned == 0 so the throttle holds.
         store.state_meta.set("last_auto_prune", str(now))
-        if closed or pruned > 0 or reaped_count > 0 or reclaimed:
-            logger.info("state.db auto-maintenance: closed %d stale open session(s), pruned %d session(s) inactive for "
-                        "%d days, reaped %d stale open-empty session(s), reclaimed %d orphan result(s), compacted %d "
-                        "local config receipt(s), reclaimed %d config blob(s)%s",
-                        len(closed), pruned, retention_days, reaped_count, result["orphan_results_pruned"],
-                        result["config_receipts_compacted"], result["config_blobs_pruned"],
-                        " + VACUUM" if result["vacuumed"] else "")
+        if closed or pruned > 0 or reaped_count > 0:
+            logger.info("state.db auto-maintenance: closed %d stale open session(s), "
+                        "pruned %d session(s) inactive for %d days%s",
+                        len(closed), pruned, retention_days, " + VACUUM" if result["vacuumed"] else "")
     except Exception as exc:  # health: allow BLE001 -- maintenance never blocks startup; the error rides in the result
         # Maintenance must never block startup.
         logger.warning("state.db auto-maintenance failed: %s", exc)

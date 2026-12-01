@@ -397,6 +397,18 @@ class InMemoryMaintenance:
             sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
         return tuple(SessionId(sid) for sid in ghosts)
 
+    # state_meta chores added by the storage layer after this reference snapshot: the retention
+    # contract ignores their counts (see _STATE_META_CHORES in the retention tests), so the
+    # in-memory reference only needs them present, returning zero.
+    def prune_orphan_admission_results(self) -> int:
+        return 0
+
+    def compact_local_config_receipts(self) -> int:
+        return 0
+
+    def prune_orphan_local_config_blobs(self) -> int:
+        return 0
+
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         sessions = self._backend.sessions
