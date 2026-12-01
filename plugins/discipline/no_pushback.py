@@ -1,73 +1,63 @@
-"""
-no-pushback plugin — hard enforcement against lazy pushback patterns.
+"""no-pushback — 推责式询问的语义拦截（判定模型通道）。
 
-Two-layer interception:
-  Layer 1 (transform_llm_output): Scans LLM output text for pushback question
-    patterns. When detected, appends a correction directive so the model
-    rewrites the offending passage.
+推责式询问指：把本可由助手自行决策执行的可控可回滚动作，以问句形式退回用户。
+真须用户拍板的事项（花钱、对外承诺、不可逆删除、凭据）以确认句式呈报不算；
+引用、转述、教学示例、否定语境里的问句不算。措辞形态与语境不可穷举，按仓库
+纪律（plugins/_llm_judge 模块注释）一律走 LLM 语义判定，禁用关键词/正则匹配。
 
-  Layer 2 (pre_tool_call): Blocks `clarify` tool calls whose question matches
-    pushback patterns. Returns a block message instructing the model to decide
-    and act on its own.
-
-Patterns matched (Chinese):
-  - 要不要 / 是否需要 / 需不需要
-  - 要不要我 / 需要我
-  - 请确认 / 请你确认
-  - 需要你做 / 需用户做
-  - 要不要...吗 / ...吗（在推责上下文中）
-
-Allowed exceptions:
-  - Clarify calls for genuinely open-ended questions (no pushback pattern)
-  - Output containing these phrases in quoted/code context
+两层拦截（判定通道均为 reply_side_guards，判定不可用时 fail-open 放行并记日志）：
+  Layer 1 (transform_llm_output): 判定回复含推责式询问 → 追加纠正指令，模型同轮改写。
+  Layer 2 (pre_tool_call): 判定 clarify 问题为推责式 → 拦截该调用并给出文案。
 """
 
 import logging
-import re
+
+from plugins._llm_judge import llm_judge_bool
 
 logger = logging.getLogger(__name__)
 
-# Pushback patterns — each is a compiled regex.
-# Order matters: longer/more specific patterns first.
-_PATTERNS = [
-    re.compile(r"要不要我[^。，\n]{0,30}[？?]", re.DOTALL),
-    re.compile(r"需不需要[^。，\n]{0,30}[？?]", re.DOTALL),
-    re.compile(r"是否需要[^。，\n]{0,30}[？?]", re.DOTALL),
-    re.compile(r"要不要[^。，\n]{0,30}[？?]", re.DOTALL),
-    re.compile(r"请确认[一下]", re.DOTALL),
-    re.compile(r"需要你[^。，\n]{0,20}做", re.DOTALL),
-    re.compile(r"需用户[^。，\n]{0,20}", re.DOTALL),
-]
+_TASK = "reply_side_guards"  # 复用已配置的回复侧判定通道（config.yaml auxiliary.reply_side_guards）
+_TAIL_CHARS = 4000  # 推责问句通常在末段；_llm_judge 内部同样按 4000 截断
 
-# Correction message appended when pushback is detected in output.
+_JUDGE_SYSTEM = (
+    "你是推责式询问判定器。推责式询问指：把本可由助手自行决策执行、可控可回滚的"
+    "动作，以问句形式退回用户（如问要不要做某事、是否需要自己做、请确认下一步做"
+    "什么）。以下不算推责式询问：①真须用户拍板的事项（花钱、对外承诺、不可逆删"
+    "除、凭据、方向抉择）以确认句式呈报；②引用或转述语境（引号内、教学示例、"
+    "否定表述如「我不会问要不要…」）；③正常汇报结论与剩余边界。"
+    "只回答 JSON：{\"decision\": true/false}，true=包含推责式询问。"
+)
+
+# 判定成立时追加的纠正指令。
 _TRANSFORM_SUFFIX = (
-    "\n\n[NO-PUSHBACK] 你的回复包含推责式询问（\"要不要/是否需要/请确认\"）。"
+    "\n\n[NO-PUSHBACK] 你的回复包含推责式询问。"
     "违反零询问铁律。删掉询问，自己做判断直接执行。"
 )
 
-# Block message returned when clarify tool is blocked.
+# 判定成立时拦截 clarify 调用返回的文案。
 _BLOCK_MESSAGE = (
-    "[NO-PUSHBACK BLOCK] clarify 工具调用被拦截：问题内容匹配推责模式。"
+    "[NO-PUSHBACK BLOCK] clarify 工具调用被拦截：该问题属推责式询问。"
     "你自己做判断直接执行，不要问用户。只有不可逆操作（删除/覆盖/发布）"
     "且无回退方案时才允许询问。"
 )
 
 
-def _matches_pushback(text: str) -> bool:
-    """Return True if text contains a pushback pattern as an assertion.
+def _judge(text: str) -> bool | None:
+    """语义判定文本是否含推责式询问。
 
-    Negated or quoted occurrences («我不会说「要不要我继续？」») are boundary
-    statements, not pushback; see _text_context.
+    Contract:
+        Preconditions: text 为非空 str。
+        Postconditions: True=含推责式询问，False=不含，None=判定不可用
+                        （超时/解析失败/通道熔断，调用方必须放行）。
     """
-    if not text:
-        return False
-    from plugins.discipline._text_context import is_negated_or_quoted
-
-    for pat in _PATTERNS:
-        for match in pat.finditer(text):
-            if not is_negated_or_quoted(text, match):
-                return True
-    return False
+    verdict = llm_judge_bool(
+        task=_TASK,
+        system=_JUDGE_SYSTEM,
+        text=text[-_TAIL_CHARS:],
+    )
+    if verdict is None:
+        logger.warning("no-pushback: 判定不可用（超时/解析失败/熔断），fail-open 放行")
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -75,19 +65,19 @@ def _matches_pushback(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def _on_transform_llm_output(**kwargs) -> str:
-    """Scan LLM output for pushback patterns; append correction if found."""
+    """判定回复是否含推责式询问；成立则追加纠正指令。"""
     response_text = kwargs.get("response_text", "")
     if not response_text:
-        return ""  # empty → unchanged
+        return ""  # 空回复不改写
 
-    if _matches_pushback(response_text):
+    if _judge(response_text):
         logger.warning(
-            "no-pushback: detected pushback pattern in output (len=%d)",
+            "no-pushback: 判定回复含推责式询问 (len=%d)",
             len(response_text),
         )
         return response_text + _TRANSFORM_SUFFIX
 
-    return ""  # None/empty → unchanged
+    return ""  # 未检出或判定不可用 → 不改写
 
 
 # ---------------------------------------------------------------------------
@@ -95,10 +85,10 @@ def _on_transform_llm_output(**kwargs) -> str:
 # ---------------------------------------------------------------------------
 
 def _on_pre_tool_call(**kwargs) -> dict:
-    """Block clarify calls whose question matches pushback patterns."""
+    """判定 clarify 问题是否为推责式；成立则拦截。"""
     tool_name = kwargs.get("tool_name", "")
     if tool_name != "clarify":
-        return {}  # not a clarify call, pass through
+        return {}  # 非 clarify 调用放行
 
     args = kwargs.get("args", {})
     if not isinstance(args, dict):
@@ -108,14 +98,14 @@ def _on_pre_tool_call(**kwargs) -> dict:
     if not question:
         return {}
 
-    if _matches_pushback(question):
+    if _judge(question):
         logger.warning(
-            "no-pushback: blocked clarify call with pushback question: %s",
+            "no-pushback: 拦截推责式 clarify 调用: %s",
             question[:100],
         )
         return {"action": "block", "message": _BLOCK_MESSAGE}
 
-    return {}  # legitimate clarify, pass through
+    return {}  # 合法拍板询问放行
 
 
 # ---------------------------------------------------------------------------

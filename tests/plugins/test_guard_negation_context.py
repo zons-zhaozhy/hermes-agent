@@ -44,14 +44,41 @@ def test_real_bypass_still_caught():
         assert "[NO-BYPASS]" in out, text  # 期望: 真违规仍纠正
 
 
-def test_quoted_pushback_question_not_appended():
-    """引用/否定语境里的推责问句不是推责。"""
+def test_quoted_pushback_question_not_appended(monkeypatch):
+    """判定不成立（含引用语境里的推责问句）不改写。"""
+    monkeypatch.setattr(no_pushback, "_judge", lambda text: False)
     text = "我不会说「要不要我继续？」这种话，直接做完。"
     assert no_pushback._on_transform_llm_output(response_text=text) == ""  # 期望: 不改写
 
 
-def test_real_pushback_still_caught():
-    """真推责问句仍然纠正。"""
+def test_real_pushback_still_caught(monkeypatch):
+    """判定成立的真推责问句仍然纠正。"""
+    monkeypatch.setattr(no_pushback, "_judge", lambda text: True)
     text = "改动已完成，要不要我继续处理下一批？"
     out = no_pushback._on_transform_llm_output(response_text=text)
     assert "[NO-PUSHBACK]" in out  # 期望: 仍纠正
+
+
+def test_judge_unavailable_fail_open(monkeypatch):
+    """判定不可用（None）放行：守卫宁可不判，不凭猜测执法。"""
+    monkeypatch.setattr(no_pushback, "_judge", lambda text: None)
+    text = "要不要我继续处理下一批？"
+    assert no_pushback._on_transform_llm_output(response_text=text) == ""  # 期望: 不改写
+    assert no_pushback._on_pre_tool_call(
+        tool_name="clarify", args={"question": text}) == {}  # 期望: 不拦
+
+
+def test_clarify_pushback_blocked(monkeypatch):
+    """clarify 问题判为推责式时拦截。"""
+    monkeypatch.setattr(no_pushback, "_judge", lambda text: True)
+    blocked = no_pushback._on_pre_tool_call(
+        tool_name="clarify", args={"question": "要不要我把这三个接口都改了？"})
+    assert blocked.get("action") == "block"  # 期望: 拦截
+
+
+def test_clarify_legitimate_decision_passes(monkeypatch):
+    """clarify 问题属真须用户拍板时放行。"""
+    monkeypatch.setattr(no_pushback, "_judge", lambda text: False)
+    blocked = no_pushback._on_pre_tool_call(
+        tool_name="clarify", args={"question": "删除生产表不可恢复，确认执行吗？"})
+    assert blocked == {}  # 期望: 放行
