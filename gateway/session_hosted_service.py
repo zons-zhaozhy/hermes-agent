@@ -5,7 +5,7 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from gateway.session_contract import SessionActor
-from gateway.session_authorities import active_authority, all_authorities, owner_scope, serving_authorities
+from gateway.session_authorities import active_authority, all_authorities, async_owner_scope, serving_authorities
 from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
@@ -305,24 +305,20 @@ async def ensure_hosted_service(runner):
         raise AuthorityRefusal('profile_mismatch')
     for authority in serving_authorities(runner):
         await _ensure_hosted_service(runner, authority)
-    await start_ready_hosted_services_async(runner)
+    start_ready_hosted_services(runner)
     return active.hosted_room_service
 
 
 async def _ensure_hosted_service(runner, authority):
-    """Prepare one authority's hosted-room transport, entering its profile scope only for real work.
-
-    ``owner_scope`` binds the owning profile's config, secrets and terminal policy; on the multiplexed
-    path that reads the profile's ``.env`` from disk. ``_hosted_room_worker_watcher`` calls this every
-    second for EVERY served profile, so an unconditional scope re-read every profile's secrets once a
-    second and froze the owner loop often enough for the liveness watchdog to restart the gateway
-    (168 stalls / 307 s in one morning on a 29-profile home). A settled authority — service created,
-    transport installed — has nothing left to prepare.
-    """
-    settled = getattr(authority, 'hosted_room_service', None)
-    if settled is not None and getattr(settled, '_transport_installed', False):
+    # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile.
+    # Entering owner_scope re-reads the profile's .env and terminal scope synchronously on the
+    # event loop, so with a few hundred multiplexed profiles the loop spends most of its time here
+    # and managed workers miss their receipt budget. An installed service needs no work.
+    existing = getattr(authority, 'hosted_room_service', None)
+    if existing is not None and getattr(existing, '_transport_installed', False):
         return
-    with owner_scope(authority):
+    # First install (boot, hot-serve) still needs the owner's scope: build it in a worker thread.
+    async with async_owner_scope(authority):
         service = getattr(authority, 'hosted_room_service', None)
         if service is None:
             loop = asyncio.get_running_loop()
@@ -349,22 +345,9 @@ def start_ready_hosted_services(runner):
         return
     for service in services:
         # start() only releases its thread; preparation and disk access happened above.
-        # Empty profile stores stay dormant until create/import/send activates them: a fixed
-        # poller per profile made a multiplexed gateway issue dozens of SQLite reads forever.
-        if service.bindings():
-            service.start()
+        service.start()
     from gateway.hosted_rooms_gateway_import import import_after_ready
     import_after_ready(serving_authorities(runner))
-
-
-async def start_ready_hosted_services_async(runner):
-    """Run the shared-store readiness probe in a worker.
-
-    ``_hosted_room_worker_watcher`` reaches this every second. On a multiplexed host the shared
-    store may be busy or multi-GB; taking its read on the owner loop froze WebSocket writes long
-    enough for the liveness watchdog to restart the whole gateway.
-    """
-    await asyncio.to_thread(start_ready_hosted_services, runner)
 
 
 async def stop_hosted_service(runner, timeout=5):
