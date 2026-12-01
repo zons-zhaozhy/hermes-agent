@@ -58,15 +58,28 @@
 
 验证：这些门禁对应的 54 份测试 599 条通过；改断言后重跑变红的文件，全部通过。`tests/persistence_sqlite/core/test_fts_rebuild_admission.py` 有 3 条红，是原来就有的：把不含本轮改动的已提交版本单独检出跑同一文件，同样 3 条红（24 过 3 红）。
 
-## 五、还没改的
+## 五、第三轮：5 条红测试的原因与修法（已修，提交 9121a63edd）
 
-1. 技能文档正文里单行过长的：aml-v6-local-dm-deployment（67 行超长）、storage-device-testing（35 行）、doc-consistency-audit（24 行）、hermes-readthink-gate（18 行）、cron-task-discipline（17 行）。这些要逐个读全文再拆句，没有做。
-2. 技能文档里口号腔的（「铁律」「零容忍」「一律」密集）：aml-v6-local-dm-deployment（21 行）、storage-device-testing（18 行）、doc-consistency-audit 与 cron-task-discipline（各 8 行）。同上，没有做。
-3. 18 个技能的描述不是「触发：」开头：一部分是英文技能（Godot、文案写作、j-space 等），按英文原样保留；其余是「一句话说明」式写法，能用，没有统一。两类各几个没有逐个数。
-4. 数据库全文索引恢复的 3 条测试原来就红，不在文案范围内，没有查原因。
+1. 数据库全文索引恢复 3 条（`tests/persistence_sqlite/core/test_fts_rebuild_admission.py`）。原因：测试环境守卫 `tests/home_io_guard.py:36` 导入的模块名 `hermes_state_holders` 在官方重构后已不存在（现在是 `persistence.sqlite._state.holders`）。这个导入只在「有别的进程打开着真实主目录下的文件」时才执行，所以只在开发机上触发；异常穿到进程扫描，产品侧按设计推迟维护，恢复永远不发生。全仓库共两处旧导入，都改了。
+2. 网关压缩回执 2 条（`tests/gateway/test_runner_compressed_receipt.py`）。原因：跑完整网关回合的防死等时限写死 2 秒（`tests/gateway/test_compression_failure_session_sync.py:154`），主机负载高时跑不完。放宽到 30 秒，仍是防死等。没有验证「真卡死时 30 秒仍会拦下」，因为只改了数字。
 
-## 六、边界
+验证：相关 5 份 92 条通过；网关两份连跑 3 轮 5/5 通过。
+
+## 六、技能正文的进度
+
+| 技能 | 超长行（改前 → 现在） | 口号腔（改前 → 现在） | 状态 |
+|---|---|---|---|
+| doc-consistency-audit | 24 → 20 | 8 → 6 | 拆了工序第 1、2、5 步和数字账本一条 |
+| storage-device-testing | 35 → 33 | 18 → 16 | 拆了第 17、20 条（最长的两条） |
+| aml-v6-local-dm-deployment | 67 | 21 | 没动 |
+| hermes-readthink-gate | 18 | — | 没动 |
+| cron-task-discipline | 17 | 8 | 没动 |
+
+18 个技能的描述不是「触发：」开头：一部分是英文技能，按英文原样保留；其余是一句话说明式写法，能用。两类各几个没有逐个数。
+
+## 七、边界
 
 - 「是毛病」的判断标准是用户的白话要求，不是语法标准；英文技能没有按中文白话标准审。
 - 机器筛选会漏：只认字符串里 ≥12 个汉字的单行，拼出来才成句的提示不在内。
-- 技能正文（16 万字）只做了机器筛选和定位，没有逐句读。
+- 技能正文（16 万字）只做了机器筛选、定位，以及上表列出的那几条拆句，其余没有逐句读。
+- 运行中的网关进程在重启前仍输出旧文案。
