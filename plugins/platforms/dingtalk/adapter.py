@@ -812,6 +812,12 @@ class DingTalkAdapter(BasePlatformAdapter):
             return None
         message = self._message_contexts.get(chat_id)
         is_group = str(getattr(message, "conversation_type", "1")) == "2"
+        if message is None and not is_group and chat_id.startswith("cid") and not str(metadata.get("user_id") or "").strip():
+            # Cold start (gateway startup notification / cron before any inbound): no
+            # context to read conversation_type from and no DM recipient — a cid… home
+            # channel can only be pushed through the group OpenAPI; without this the DM
+            # branch below returns None ("no proactive push path").
+            is_group = True
         staff_id = getattr(message, "sender_staff_id", "") or ""
         meta_user = str(metadata.get("user_id") or "")
         if not is_group and not staff_id and meta_user and not meta_user.startswith("$:"):

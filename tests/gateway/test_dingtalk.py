@@ -903,6 +903,22 @@ class TestProactiveOpenAPIPush:
         assert payload["openConversationId"] == "cidGROUP=="
 
     @pytest.mark.asyncio
+    async def test_send_without_webhook_or_history_pushes_group_for_cid_home_channel(self):
+        """Cold start (gateway startup notification: no inbound context, no user_id) —
+        a cid… home channel must take the group OpenAPI push instead of dying as
+        "no proactive push path"."""
+        adapter, mock_client = self._push_ready_adapter()
+        result = await adapter.send(
+            "cidaDJTx/FP0JvxK3T/L3VvXSoHRcU8oNKWfu7tD2uROZw=", "gateway started", metadata={},
+        )
+        assert result.success is True
+        url = mock_client.post.call_args[0][0]
+        assert url.endswith("/robot/groupMessages/send")
+        payload = mock_client.post.call_args[1]["json"]
+        assert payload["openConversationId"] == "cidaDJTx/FP0JvxK3T/L3VvXSoHRcU8oNKWfu7tD2uROZw="
+        assert payload["robotCode"] == "app-key"
+
+    @pytest.mark.asyncio
     async def test_send_without_webhook_dm_without_recipient_keeps_original_error(self):
         """No staff-id lead → fallback returns None and the original webhook error stands."""
         from plugins.platforms.dingtalk.adapter import DingTalkAdapter
