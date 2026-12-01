@@ -56,6 +56,7 @@ from tools.terminal_tool_backends import (
 )
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
+from tools.tool_classification import FILE_WRITE_TOOLS
 
 
 def _safe_parse_import_env(name: str, default: Any, converter, type_label: str):
@@ -184,7 +185,7 @@ Foreground (default) returns when done; to wait a fixed time, sleep in the foreg
 # terminal-only session must not be told to avoid its only file route. Kept last in the description
 # on purpose (live A/B: the same redirect near the top barely moved Opus off cat/grep).
 TERMINAL_FILE_TOOLS_HINT = " Do not use it to read, search or edit text files (cat, head, tail, sed -n, grep, find, sed -i, echo >, heredocs): read_file, search_files, patch and write_file do that and are tracked"
-TERMINAL_FILE_TOOL_NAMES = frozenset({"read_file", "search_files", "patch", "write_file"})
+TERMINAL_FILE_TOOL_NAMES = frozenset({"read_file", "search_files"}) | FILE_WRITE_TOOLS
 TERMINAL_EXECUTE_CODE_HINT = "; for several files or counts, call them in parallel or loop in execute_code"
 
 # Environment lifecycle state.

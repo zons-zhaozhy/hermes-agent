@@ -67,8 +67,8 @@ otherwise).
 (`website/docs/reference/package-management.md#developer-workflow`). Tests need the separate test
 environment in `CONTRIBUTING.md`. **`python scripts/check`** (`just check`) runs every blocking
 lint check CI runs, with CI's pinned tools; `--install-hook pre-push` runs it on every push
-(re-run after pulling). `just` lists every developer command (lefthook calls the same
-recipes); a new command is a `scripts/` file plus a recipe. `HX0xx`/`PS-P0x` rules live in
+(re-run after pulling). `just` lists every developer command (a new one = a `scripts/` file + a
+recipe). `HX0xx`/`PS-P0x` rules live in
 `scripts/code_health/config.py`; `# noqa` does not waive a finding,
 `# health: allow <RULE> -- <why>` does.
 

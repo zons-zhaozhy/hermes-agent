@@ -586,8 +586,7 @@ def prescanned_deleted_wal_generations(db_paths):
     back: the batch is a single instant of truth shared by every path (not a cache over time), the
     guard still raises for any path that has a holder, and the exemption ends with the block — the
     next open of the same path scans again."""
-    from hermes_state import DeletedWalGenerationError
-    from hermes_state_errors import _DELETED_WAL_GENERATION_MSG
+    from persistence.sqlite._state.errors import _DELETED_WAL_GENERATION_MSG, DeletedWalGenerationError
     paths = [os.fspath(p) for p in db_paths]
     if not paths:
         yield

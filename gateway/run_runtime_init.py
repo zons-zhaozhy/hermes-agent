@@ -218,7 +218,7 @@ class GatewayRuntimeInitMixin:
         from gateway.run import _housekeeping_state_db_maintenance, _multiplex_profile_homes
         from gateway.run_profile_reconcile import _for_each_served_profile
         from hermes_constants import get_hermes_home
-        from persistence.sqlite._state.dbfile import prescanned_deleted_wal_generations
+        from persistence_assembly import prescanned_deleted_wal_generations
 
         if getattr(self.config, "multiplex_profiles", False):
             homes = [Path(home) for _name, home in _multiplex_profile_homes(self.config)]

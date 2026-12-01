@@ -326,6 +326,19 @@ def store_exists(scope: ProfileScope) -> bool:
     return storage_health(scope).probe().detail != "not initialized"
 
 
+def prescanned_deleted_wal_generations(db_paths: Any) -> Any:
+    """One enumeration of deleted-WAL generations for every path in ``db_paths``, as a context manager
+    under which opening those paths skips their own scan (multiplexed boot opens one store per profile).
+
+    Contract:
+      Preconditions: db_paths 为可迭代的路径（str 或 os.PathLike）
+      Postconditions: 返回后端的上下文管理器；块内路径在预扫描集合、块外不在
+    """
+    from persistence.sqlite._state.dbfile import prescanned_deleted_wal_generations as _prescan
+
+    return _prescan(db_paths)
+
+
 @contextmanager
 def live_stores() -> Iterator[list[Persistence]]:
     """A handle on every store this process holds open, for in-process maintenance such as the deferred search-index

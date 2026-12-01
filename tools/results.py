@@ -45,6 +45,7 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
 from tools.registry import registry
+from tools.tool_classification import FILE_WRITE_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -1202,7 +1203,7 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
 
 # --- Classification ---
 
-FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
+FILE_MUTATING_TOOL_NAMES = FILE_WRITE_TOOLS  # 结果统计口径；名单唯一来源=tools/tool_classification.py
 
 
 # Tools whose interrupted/dangling execution is safe to discard because they
