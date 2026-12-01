@@ -718,12 +718,12 @@ def _detect_source_write(command: str) -> tuple[bool, str]:
 # ── Hook entry ────────────────────────────────────────────────────────────
 
 _BLOCK_MESSAGE = (
-    "[SourceCodeWriteGuard] terminal 中检测到源码文件写操作，已拦截。\n\n"
-    "请在 CLI 中可见 diff 的工具完成源码修改：\n"
-    "  - 修改文件 → 用 patch 工具（返回值就是 diff）\n"
+    "[SourceCodeWriteGuard] 这条命令没有执行：它会在终端命令里直接改写源码文件。\n\n"
+    "改源码请用能看见改动的工具：\n"
+    "  - 改已有文件 → 用 patch 工具（返回值就是改动对照）\n"
     "  - 新建文件 → 用 write_file 工具\n\n"
-    "如果 patch 被护栏拦住（护栏自指等），在 command 中\n"
-    "包含被拦文件的路径关键词（如 plugins/）即可自动放行。"
+    "如果 patch 被别的检查拦住了，在命令里带上被拦文件所在的目录名"
+    "（如 plugins/），就会放行。"
 )
 
 

@@ -18,10 +18,9 @@ _MAX_STATUS_SUMMARY_CHARS = 1200
 
 _MAX_UNATTRIBUTED_COMMAND_CHARS = 200
 _UNATTRIBUTED_RUN_WARNING = (
-    " Your last check run (`{command}`) did not count: the shell could not tell the "
-    "check's own exit status apart from the commands around it. Run the check directly; "
-    "if you pipe it, keep the check as the first command in the pipeline. The terminal "
-    "already truncates long output and spills the rest to a file."
+    " 你刚才那次检查（`{command}`）没有算数：这条命令后面还接着别的命令，"
+    "shell 分不清检查本身的退出状态。把检查单独跑；一定要接管道的话，"
+    "让检查排在管道第一位。过长的输出终端会自己截断并把全文存到文件，不用再接 tail。"
 )
 
 # Prose/data extensions and extension-less prose filenames (case-insensitive) with
@@ -159,10 +158,10 @@ def _status_detail(status: dict[str, Any]) -> str:
     summary = str(evidence.get("output_summary") or "").strip()
     parts = [state]
     if command:
-        parts.append(f"last command `{command}`")
+        parts.append(f"上次跑的命令 `{command}`")
     if summary:
         summary = elide(summary, _MAX_STATUS_SUMMARY_CHARS)
-        parts.append(f"last output:\n{summary}")
+        parts.append(f"上次的输出：\n{summary}")
     return "\n".join(parts)
 
 
@@ -200,43 +199,39 @@ def build_verify_on_stop_nudge(
 
     if verify_commands:
         command_instruction = (
-            "Run the relevant verification command now ("
+            "现在就跑对应的验证命令（"
             + ", ".join(f"`{cmd}`" for cmd in verify_commands[:3])
             + (", ..." if len(verify_commands) > 3 else "")
-            + "), read any failure, repair the code, and summarize what passed."
+            + "），读清楚失败在哪里，修好代码，再说明哪些通过了。"
         )
         if has_recipe:
             command_instruction += (
-                " For a full check including a runtime boot (build + test + "
-                "start + readiness), prefer `hermes verify --json` — a passing "
-                "run records verification evidence for this workspace."
+                " 要做包含启动运行的全套检查（构建、测试、启动、等它就绪），"
+                "用 `hermes verify --json`——通过的那一次会记为本工作区的验证证据。"
             )
     elif has_recipe:
         command_instruction = (
-            "No canonical test/lint/build command was detected, but the "
-            "project has a runnable verification recipe. Run `hermes verify "
-            "--json` (detect -> build -> test -> boot -> readiness poll); a "
-            "passing run records verification evidence for this workspace. "
-            "Read any failure, repair the code, and summarize what passed."
+            "没有自动识别出该跑哪条测试或构建命令，但这个项目有一套可运行的验证流程。"
+            "跑 `hermes verify --json`（依次做：探测、构建、测试、启动、等它就绪）；"
+            "通过的那一次会记为本工作区的验证证据。"
+            "读清楚失败在哪里，修好代码，再说明哪些通过了。"
         )
     else:
         temp_dir = os.path.realpath(tempfile.gettempdir())
         command_instruction = (
-            "No canonical test/lint/build command was detected. Create a focused "
-            f"temporary verification script under `{temp_dir}` using an OS-safe "
-            "`tempfile` path with a `hermes-verify-` filename prefix, run it "
-            "against the changed behavior, clean it up when possible, and "
-            "summarize it explicitly as ad-hoc verification rather than suite "
-            "green."
+            "没有自动识别出该跑哪条测试或构建命令。"
+            f"在 `{temp_dir}` 下写一个只针对这次改动的小验证脚本"
+            "（用 `tempfile` 取路径，文件名以 `hermes-verify-` 开头），"
+            "跑一遍看结果，能删就删掉；"
+            "汇报时明确写「临时验证脚本通过」，不要写成「整套测试通过」。"
         )
 
     return (
-        "[System: You edited code in this turn, but the workspace does not have "
-        "fresh passing verification evidence yet.\n\n"
-        f"Verification status: {_status_detail(status)}\n\n"
-        f"Changed paths:\n{_format_changed_paths(paths)}\n\n"
-        f"{command_instruction}{run_warning} If verification is not possible, "
-        "explain the concrete blocker instead of claiming the work is fully verified."
+        "[系统提示：这一轮你改了代码，但还没有新的、通过的验证结果。\n\n"
+        f"验证状态：{_status_detail(status)}\n\n"
+        f"本轮改动的文件：\n{_format_changed_paths(paths)}\n\n"
+        f"{command_instruction}{run_warning} 没法验证就明说具体卡在哪里，"
+        "不要说成已经验证过。"
         f"{addendum}]"
     )
 

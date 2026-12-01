@@ -276,13 +276,12 @@ def _on_pre_tool_call(**kwargs: Any) -> Optional[dict[str, Any]]:
     return {
         "action": "block",
         "message": (
-            f"[batch_write 闸门] execute_code 被阻断：本次将批量写入 {len(existing)} 个"
-            f"已存在文件：{preview}{more}\n\n"
-            "规则（agent-operating-discipline）：批量修改已有文件禁 execute_code，"
-            "应逐文件 patch——patch 自带 diff 回显且可控可审计；批量脚本写入曾造成"
-            "替换静默跳过与事后无法重建 diff（2026-08-01/2026-10-10 两次实录）。\n"
-            "正路：改用 patch 工具逐文件修改（写入目标 <2 个已存在文件时本闸门放行）；"
-            "确为合法批量产物落盘，写入目标放临时/缓存目录（scratch、系统临时区）。"  # no-tmp: ok — 提示词文本,引导模型离开 /tmp
+            f"[batch_write 闸门] 这次没有执行 execute_code：它一次要改 {len(existing)} 个"
+            f"已有文件：{preview}{more}\n\n"
+            "一次改多个已有文件，请一个文件一个文件地用 patch 改——patch 会回显每一处改动，"
+            "看得见、查得到。用脚本批量改，以前出过替换悄悄没生效、事后查不回改了什么的事故。\n"
+            "要改的已有文件少于 2 个时，本闸门不拦。确实是要批量生成文件，"
+            "请写到临时目录（scratch 或系统临时区）。"  # no-tmp: ok — 提示词文本,引导模型离开 /tmp
         ),
     }
 

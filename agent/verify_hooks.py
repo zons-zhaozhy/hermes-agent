@@ -18,11 +18,9 @@ DEFAULT_MAX_VERIFY_NUDGES = 3
 # Appended to the verification-stop nudge when code lacks fresh evidence. Mirrors
 # the user-facing "clean your work" workflow without adding its own model turn.
 CODING_VERIFY_GUIDANCE = (
-    "[Coding] Before you run tests/linters or call this done: if this is "
-    "creative UI/visual work, hold off on tests and linters until the user says "
-    "they like the result or you're about to commit. And before every commit, "
-    "clean your work: keep it KISS/DRY, match the surrounding code style, and be "
-    "elitist, shorthand, clever, concise, efficient, and elegant."
+    "[写代码的收尾要求] 跑测试、跑检查工具或者宣布做完之前："
+    "如果是界面或视觉类的创作，先别急着跑测试和检查，等用户说满意了、或者马上要提交了再跑。"
+    "每次提交前把活收干净：保持简单、不重复、和周围代码的风格一致，写得精炼、直接、高效。"
 )
 
 

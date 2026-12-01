@@ -99,4 +99,4 @@ def test_guards_owner_registers_patch_first_advisory() -> None:
         tool_name="terminal", args={"command": command}, result='{"output": "done", "exit_code": 0}'
     )
     assert delivered is not None and "[patch-first]" in delivered  # 期望: 结论随结果送达
-    assert "未拦截" in delivered  # 期望: 标明这不是拦截
+    assert "不拦截" in delivered  # 期望: 标明这不是拦截

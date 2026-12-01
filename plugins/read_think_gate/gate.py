@@ -1483,29 +1483,30 @@ class ReadThinkGate:
         needed = profile.min_read_only_calls
         if done < needed:
             items.append(
-                f"① 只读调查 {done}/{needed}：还差 {needed - done} 次。计数工具："
-                "read_file / search_files / web_search / web_extract / "
-                "browser_exec / vision_analyze / session_search / skill_view，"
-                "以及只读 terminal 命令（ls/git log/sqlite3 查询等；写文件/"
-                "解释器/脚本形态不计数；read_file 失败调用不计数）。"
+                f"① 只读调查的次数不够：已有 {done} 次，要求 {needed} 次，还差 {needed - done} 次。"
+                "算数的做法：read_file、search_files、web_search、web_extract、browser_exec、"
+                "vision_analyze、session_search、skill_view，以及只读的 terminal 命令"
+                "（如 ls、git log、sqlite3 查询）。写文件、跑解释器、跑脚本不算；"
+                "read_file 调用失败也不算。"
             )
         if not self._has_diverse_investigation(profile):
             items.append(
-                "② 搜索类多样性未达标：还没用 search_files / web_search / "
-                "web_extract / browser_exec 任一——read_file 堆数量不算，"
-                "至少 1 次搜索类调用（查调用方/同类实现）。"
+                "② 还没用过搜索类工具：至少用一次 search_files、web_search、web_extract "
+                "或 browser_exec（用来查谁调用、有没有同类写法）。只读文件不算搜索。"
             )
         if content_len < profile.min_reasoning_chars:
             items.append(
-                f"③ 分析字数 {content_len}/{profile.min_reasoning_chars}：还差 "
-                f"{profile.min_reasoning_chars - content_len} 字。正文回答：目标"
-                "代码当前逻辑（引行号）/相关既有程序与既有做法/方案对比与最优性。"
+                f"③ 分析写得太短：已有 {content_len} 字，要求 {profile.min_reasoning_chars} 字，"
+                f"还差 {profile.min_reasoning_chars - content_len} 字。分析里要写清三件事："
+                "目标代码现在的逻辑（带行号）、现有的同类程序和做法、几种做法的比较"
+                "以及为什么选这一个。"
             )
         if not self._four_axis_complete():
             missing = "、".join(self._missing_axes())
             items.append(
-                f"④ 四轴缺「{missing}」：正文按固定模板逐轴输出（每轴一行，轴名[]包裹，"
-                "禁散文展开），紧贴写调用：\n"
+                f"④ 改动的依据还缺「{missing}」。在调用写文件的工具之前，正文里把缺的每一项"
+                "写成一行，行首是固定的方括号名字（程序靠它识别），尖括号里换成实情。"
+                "四行的写法如下：\n"
                 "[根因]|<症状 file:line → 根因 file:line>; 原意图<不变量>: 保持/修改\n"
                 "[影响与风险]|<调用方 path:函数:行号>; 最坏场景+触发; 回滚: <方式>\n"
                 "[方案]|<改什么+为何此解；备选与否决理由一句>\n"
@@ -1908,10 +1909,10 @@ class ReadThinkGate:
         exists to make visible.
         """
         if self._intent == INTENT_MODIFY:
-            return "用户已请求修改，但修改授权不等于立即动手。"
+            return "用户要的是修改，但同意修改不等于可以立刻动手。"
         return (
-            "用户既没有明确授权修改，也没有禁止修改——本 turn 按「先调查、再动手」处理，"
-            "动手前必须向用户说明你确实理解了需求，并在回复里写出你据以动手的那句话。"
+            "用户既没有明确同意修改，也没有禁止修改——这一轮按「先调查、再动手」处理："
+            "动手前向用户说明你理解的需求，并在回复里写出你依据的那句原话。"
         )
 
     def _build_block_message(
@@ -1923,36 +1924,37 @@ class ReadThinkGate:
             fb = self._last_judge_feedback
             self._last_judge_feedback = ""
             return (
-                f"[ReadThink Gate — 调查门禁] 工具 '{tool_name}' 暂时不可用。\n\n"
-                f"LLM 评审不通过。评审意见：{fb}\n\n"
-                "你的分析需要覆盖：\n"
-                "  A. 目标代码当前逻辑（引用具体函数/行号/数据流）\n"
-                "  B. 调用方、被依赖方、相关兄弟实现\n"
-                "  C. 既有测试、配置、项目约定和可复用模式\n"
-                "  D. 改变既有行为时的历史意图\n"
-                "  E. 验收标准、验证命令、影响面、风险和替代方案\n\n"
-                f"（推理轮数：{self._reasoning_rounds}/{profile.max_reasoning_rounds}）"
+                f"[ReadThink Gate — 调查门禁] 调查还不够，先别继续往下改。"
+                f"这一步本来要拦下工具 '{tool_name}'。\n\n"
+                f"评审没有通过，意见是：{fb}\n\n"
+                "动手前，把下面五项都写出来：\n"
+                "  A. 目标代码现在的逻辑（写到具体函数、行号、数据怎么流转）\n"
+                "  B. 谁调用它、它依赖谁、有没有现成的同类写法\n"
+                "  C. 现有测试、配置、项目约定、可以照搬的写法\n"
+                "  D. 如果改的是已有行为，当初为什么这么写\n"
+                "  E. 怎么算做完、用什么命令验证、会影响到什么、有什么风险、有没有别的做法\n\n"
+                f"（已提醒次数：{self._reasoning_rounds}/{profile.max_reasoning_rounds}）"
             )
 
         gaps = self._strict_gap_items(profile, content_len, tool_names)
         header = (
-            f"[ReadThink Gate — 调查门禁] 工具 '{tool_name}' 暂时不可用。\n\n"
+            f"[ReadThink Gate — 调查门禁] 调查还不够，先别继续往下改。"
+            f"这一步本来要拦下工具 '{tool_name}'。\n\n"
             f"{self._intent_scope_line()}"
-            "先全面搞清楚：\n"
-            "  1. 目标代码现在如何工作？读过完整目标文件和关键行号吗？\n"
-            "  2. 调用方、被依赖方、兄弟实现和相关配置在哪里？\n"
-            "  3. 现有测试和项目约定是什么？改行为前查过历史意图吗？\n"
-            "  4. 验收标准、验证命令、影响面、风险和替代方案是什么？\n\n"
-            "新建文件同样需要这次上下文调查。轮数、等待时间和文件已存在与否"
-            "都不能替代证据。\n\n"
-            "以下为本次拦截的全部缺口清单：\n"
+            "动手前要搞清楚这四件事：\n"
+            "  1. 要改的代码现在是怎么工作的？完整读过目标文件和关键行了吗？\n"
+            "  2. 谁调用它、它依赖谁、有没有现成的同类写法、相关配置在哪？\n"
+            "  3. 现有测试和项目约定是什么？要改已有行为的话，当初为什么这么写？\n"
+            "  4. 怎么算做完？用什么命令验证？会影响到什么、有什么风险、有没有别的做法？\n\n"
+            "新建文件同样要先做这些调查。提醒了几次、等了多久、文件存不存在，都代替不了证据。\n\n"
+            "还差的几项：\n"
         )
         body = "\n".join(gaps) if gaps else (
-            "（全部门槛已达标，但内部状态仍拒绝写入；这说明门禁状态异常，不能绕过。）"
+            "（各项调查都已达标，但内部状态仍不允许写入：这说明检查自己出了问题，不要绕过它。）"
         )
         return (
             f"{header}{body}\n"
-            f"（推理轮数：{self._reasoning_rounds}/{profile.max_reasoning_rounds}）"
+            f"（已提醒次数：{self._reasoning_rounds}/{profile.max_reasoning_rounds}）"
         )
 
 

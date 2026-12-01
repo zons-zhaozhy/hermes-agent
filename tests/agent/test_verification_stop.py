@@ -186,9 +186,9 @@ def test_nudge_explains_only_a_check_run_the_shell_could_not_attribute(tmp_path,
                            exit_code=0, pipeline_status=[1, 0])
     scored = nudge()
 
-    assert "did not count" not in no_run
-    assert "Your last check run (`pnpm test || true`) did not count" in hidden
-    assert "did not count" not in scored
+    assert "没有算数" not in no_run
+    assert "你刚才那次检查（`pnpm test || true`）没有算数" in hidden  # 期望: 接了别的命令的检查不算数并说明原因
+    assert "没有算数" not in scored
 
 def test_nudge_drops_the_unscored_run_warning_once_hermes_verify_records(tmp_path, monkeypatch):
     """``hermes verify`` records from its own process: its newer failure is the latest check."""

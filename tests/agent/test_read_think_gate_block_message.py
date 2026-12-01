@@ -40,10 +40,10 @@ def test_all_gaps_listed_at_once():
     gate = _strict_gate()
     assert gate._read_only_count == 0  # 期望: 新 turn 计数清零
     msg = gate._build_block_message("patch", 50, ["patch"])
-    assert "① 只读调查 0/2" in msg  # 期望: 调查量缺口带当前值/目标值
-    assert "② 搜索类多样性未达标" in msg  # 期望: 无搜索类调用缺口
-    assert "③ 分析字数 50/200" in msg  # 期望: 字数缺口带差值
-    assert "④ 四轴缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴四轴全缺
+    assert "① 只读调查的次数不够：已有 0 次，要求 2 次" in msg  # 期望: 调查量缺口带当前值/目标值
+    assert "② 还没用过搜索类工具" in msg  # 期望: 无搜索类调用缺口
+    assert "③ 分析写得太短：已有 50 字，要求 200 字" in msg  # 期望: 字数缺口带差值
+    assert "④ 改动的依据还缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴四轴全缺
 
 
 def test_diversity_gap_listed_when_reads_met():
@@ -53,9 +53,9 @@ def test_diversity_gap_listed_when_reads_met():
     gate._investigation_evidence = ["read_file: a.py", "read_file: b.py"]
     msg = gate._build_block_message("patch", 250, ["patch"])
     assert "①" not in msg  # 期望: 调查量已达标不再列
-    assert "② 搜索类多样性未达标" in msg  # 期望: read_file 不满足搜索类
+    assert "② 还没用过搜索类工具" in msg  # 期望: read_file 不满足搜索类
     assert "③" not in msg  # 期望: 字数已达标不再列
-    assert "④ 四轴缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴仍缺
+    assert "④ 改动的依据还缺「根因、影响与风险、方案、验证」" in msg  # 期望: 四轴仍缺
 
 
 def test_no_block_when_all_gates_met(tmp_path):
@@ -78,5 +78,5 @@ def test_terminal_write_still_requires_four_axis_evidence():
     gate = _strict_gate()
     gate._gated_tools.add("terminal")  # 模拟 _terminal_writes_file 动态门控
     msg = gate._build_block_message("terminal", 50, ["terminal"])
-    assert "① 只读调查 0/2" in msg  # 期望: terminal 批次同样列调查量缺口
-    assert "④ 四轴缺" in msg  # 期望: terminal 直写不能绕过四轴证据
+    assert "① 只读调查的次数不够" in msg  # 期望: terminal 批次同样列调查量缺口
+    assert "④ 改动的依据还缺" in msg  # 期望: terminal 直写不能绕过四轴证据

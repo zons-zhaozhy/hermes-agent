@@ -149,12 +149,13 @@ def _block_verdict(tool_name: str, sid: str, debts: list[_DebtEntry]) -> dict[st
     return {
         "action": "block",
         "message": (
-            f"[diff 欠账闸门] 工具 '{tool_name}' 被阻断。\n\n"
-            f"本会话（{sid or '未命名'}）存在未出示 diff 的写操作欠账：{debts_desc}\n\n"
-            "规则（.hermes-rules.md 编辑纪律）：四写通道（write_file/patch/execute_code 写入/"
-            "terminal 写入/skill_manage）改动文件，当轮必须在回复正文贴对写前状态 diff。\n"
-            "补救：在回复中贴出欠账操作的改动前后对照（```diff 块或 old_string/new_string 对照），"
-            "再重试本写操作。"
+            f"[diff 欠账闸门] 工具 '{tool_name}' 这次没有执行。\n\n"
+            f"本会话（{sid or '未命名'}）里，前面有几次改文件没在回复里贴出改动前后的对照："
+            f"{debts_desc}\n\n"
+            "规则：只要改了文件（write_file、patch、execute_code 写入、terminal 写入、"
+            "skill_manage 都算），同一轮的回复里要贴出改之前的对照。\n\n"
+            "怎么办：在回复里补上这些改动的对照（diff 代码块，或改前改后文字对照），"
+            "然后再试这次写入。"
         ),
     }
 

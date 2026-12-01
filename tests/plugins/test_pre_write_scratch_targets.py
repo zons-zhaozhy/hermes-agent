@@ -123,4 +123,4 @@ def test_unread_existing_workspace_file_is_still_blocked(
         args={"path": str(target), "content": "x = 2\n"},
     )
 
-    assert result is not None and "未读已存在目标" in result["message"]
+    assert result is not None and "还没读过的已有文件" in result["message"]

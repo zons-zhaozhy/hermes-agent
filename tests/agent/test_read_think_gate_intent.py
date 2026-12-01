@@ -144,7 +144,7 @@ def test_ambiguous_investigation_block_states_the_unconfirmed_authorization(
     )
 
     assert result is not None
-    assert "既没有明确授权修改" in result
+    assert "既没有明确同意修改" in result
     assert "用户已请求修改" not in result
 
 

@@ -27,8 +27,8 @@ _PENDING: dict[tuple[str, str], deque[str]] = {}
 _MAX_PENDING = 64
 _MAX_NOTES_PER_CALL = 8
 _FINGERPRINT_CHARS = 4096
-_HEAD = "\n\n[提醒 · 下列检查已改为只提醒、未拦截]\n"
-_TAIL = "\n（提示不影响本次执行；属实就在下一步改正，不属实可忽略。）"
+_HEAD = "\n\n[提醒 · 下面的检查本来会拦下这次操作，现在只提醒、不拦截。操作已经照常执行。]\n"
+_TAIL = "\n（这些提醒不影响刚才的执行。说的属实，下一步就改正；不属实可以忽略。）"
 _BROADCAST = "session:"
 
 

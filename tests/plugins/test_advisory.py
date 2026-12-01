@@ -61,7 +61,7 @@ def test_note_is_appended_to_plain_text_result_and_consumed_once() -> None:
     out = _advisory.append_notes(tool_name="write_file", args={"path": "/tmp/a.py"}, result="ok")
     assert out is not None and out.startswith("ok")  # 期望: 原结果保留在前
     assert "patch-first: 请用 patch 工具" in out  # 期望: 提示并入结果
-    assert "未拦截" in out  # 期望: 标明这不是拦截
+    assert "不拦截" in out  # 期望: 标明这不是拦截
     assert _advisory.pending_count() == 0  # 期望: 取用即清
     again = _advisory.append_notes(tool_name="write_file", args={"path": "/tmp/a.py"}, result="ok")
     assert again is None  # 期望: 同一提示不重复出现
@@ -99,7 +99,7 @@ def test_real_terminal_result_shape_is_decorated() -> None:
     wrapped(tool_name="terminal", args={"command": "x"}, session_id="s1")
     live_shape = json.dumps({"output": "x = 2", "exit_code": 0, "error": None})
     out = _advisory.append_notes(tool_name="terminal", args={"command": "x"}, result=live_shape)
-    assert out is not None and "未拦截" in out  # 期望: 成功结果带提醒送达
+    assert out is not None and "不拦截" in out  # 期望: 成功结果带提醒送达
     assert _advisory.pending_count() == 0  # 期望: 送达即清
     assert json.loads(out)["error"] is None  # 期望: 原字段不变
 
@@ -275,7 +275,7 @@ def test_real_loader_and_dispatcher_deliver_the_verdict_not_a_block(tmp_path, mo
         )
         payload = json.loads(out)  # 期望: 结果仍是合法 JSON
         assert payload["exit_code"] == 0  # 期望: 原结果字段不变
-        assert "[patch-first]" in payload["output"] and "未拦截" in payload["output"]  # 期望: 结论随结果送达
+        assert "[patch-first]" in payload["output"] and "不拦截" in payload["output"]  # 期望: 结论随结果送达
     finally:
         loader._reset_plugin_managers_for_tests()
 
@@ -323,7 +323,7 @@ def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_ve
         assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 经注册后不再否决
     note = _advisory.append_notes(tool_name="terminal", args={"command": "sed -i 's/a/b/' plugins/guards/gate.py"},
                                   result='{"output": "done", "exit_code": 0}')
-    assert note is not None and "未拦截" in note  # 期望: 结论随结果送达
+    assert note is not None and "不拦截" in note  # 期望: 结论随结果送达
     importlib.reload(guards_pkg)
 
 

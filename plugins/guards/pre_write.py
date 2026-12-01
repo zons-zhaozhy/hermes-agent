@@ -204,9 +204,9 @@ def _read_think_block(sid: str, throwaway: bool = False) -> Optional[dict[str, A
         return {
             "action": "block",
             "message": (
-                "[PreWriteGuard — 用户意图门禁] 写入被阻止。\n"
-                "  用户请求是只读的（询问、分析、审查或诊断），没有授权修改。\n"
-                "  只有用户消息及其明确确认可以授权修改；继续回答或调查即可。"
+                "[PreWriteGuard — 用户意图门禁] 这次没有写入：用户这次是来问的"
+                "（询问、分析、审查或诊断），没有让你改东西。\n"
+                "  只有用户说的话、或者用户的明确同意，才算同意修改。继续回答或调查就好。"
             ),
         }
     # An ambiguous verdict is NOT a refusal: ReadThinkGate runs the
@@ -220,10 +220,10 @@ def _read_think_block(sid: str, throwaway: bool = False) -> Optional[dict[str, A
         return {
             "action": "block",
             "message": (
-                "[PreWriteGuard — 调查门禁] 本 turn 的全面调查尚未完成。\n"
-                "  必须先检查目标现状、调用方/相关实现、测试与配置、"
-                "必要的历史意图，以及验收和验证方案。\n"
-                "  新建文件也不能跳过这次调查。"
+                "[PreWriteGuard — 调查门禁] 这次没有写入：动手前的调查还没做全。\n"
+                "  要先查清五样：目标文件现在什么样、谁调用它和相关的实现、"
+                "现有测试和配置、当初为什么这么写（改已有行为时）、怎么验收和验证。\n"
+                "  新建文件也要先做这些调查。"
             ),
         }
     return None
@@ -360,11 +360,10 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     return {
         "action": "block",
         "message": (
-            f"[PreWriteGuard] 预调查门禁拦截：write_file/patch/execute_code 前"
-            f"必须先 read_file 或 search_files 读取目标文件。\n"
-            f"  未读已存在目标: {unread_existing}\n"
-            f"  已读: {sorted(read_files) if read_files else '（无）'}\n"
-            f"  修复: 先执行 read_file('上述目标') 确认磁盘内容。"
+            f"[PreWriteGuard] 这次没有写入：改文件之前要先用 read_file 或 search_files 读过它。\n"
+            f"  这一轮还没读过的已有文件：{unread_existing}\n"
+            f"  已经读过的：{sorted(read_files) if read_files else '（无）'}\n"
+            f"  怎么办：先用 read_file 把上面没读的文件读一遍，确认磁盘上的内容，再来改。"
         ),
     }
 
