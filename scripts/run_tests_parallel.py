@@ -75,6 +75,20 @@ from scripts.run_tests_telemetry import (
 )
 
 
+_LOOPBACK_NO_PROXY: tuple[str, ...] = ("127.0.0.1", "::1", "localhost")
+
+
+def loopback_no_proxy(caller_value: str | None) -> str:
+    """Contract: Preconditions: caller_value 为调用者 NO_PROXY 原文或 None；
+    Postconditions: 返回回环三项 ∪ 调用者条目（去重、保序、去空白）的逗号串。"""
+    entries = list(_LOOPBACK_NO_PROXY)
+    for item in (caller_value or "").split(","):
+        item = item.strip()
+        if item and item not in entries:
+            entries.append(item)
+    return ",".join(entries)
+
+
 def _sweep_killed_run_roots(root: str) -> None:
     """Remove per-file temp roots older runs left behind. Each attempt deletes its own root
     in ``finally``, but a runner that is SIGKILLed (a tool timeout, a stray pkill) never gets
@@ -669,8 +683,9 @@ def _run_one_file_once(
     env["TMPDIR"] = temproot
     # 回环请求禁走宿主代理：urllib 会读 macOS 系统级代理（scutil），把测试内建
     # HTTP 服务的请求转发给 127.0.0.1:7890 得 502（HEAD~1 基线实测 3 红）。
-    # CI 无代理，NO_PROXY 为无操作；开发机借此与 CI 同结果。
-    env["NO_PROXY"] = "127.0.0.1,::1,localhost"
+    # CI 无代理，NO_PROXY 为无操作；开发机借此与 CI 同结果。调用者自带的条目
+    # （如 `NO_PROXY='*'` 让 pm 测试里的 uv sync 直连 PyPI）并入而非覆盖。
+    env["NO_PROXY"] = loopback_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
     env["no_proxy"] = env["NO_PROXY"]
 
     subproc_start = time.monotonic()
