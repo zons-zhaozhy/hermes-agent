@@ -26,7 +26,7 @@ def _adapter() -> "DingTalkAdapter":
     from plugins.platforms.dingtalk.adapter import DingTalkAdapter
 
     adapter = DingTalkAdapter.__new__(DingTalkAdapter)
-    adapter.platform = Platform.DINGTALK
+    adapter.platform = Platform("dingtalk")
     adapter._running = True
     adapter._stream_client = MagicMock()
     adapter._stream_task = None

@@ -84,7 +84,8 @@ def test_ready_gateway_leaves_empty_profile_stores_dormant(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ready_publication_reads_hosted_bindings_off_loop(monkeypatch):
-    """READY publication must use the async readiness probe, not its synchronous DB-reading core."""
+    """READY publication must run the readiness probe off the loop: the task it returns reads the
+    shared store in a worker, never in the publishing (owner-loop) thread."""
     import threading
     from gateway import run_runtime, session_hosted_service
     from gateway import hosted_rooms_gateway_import
@@ -106,7 +107,9 @@ async def test_ready_publication_reads_hosted_bindings_off_loop(monkeypatch):
     monkeypatch.setattr(hosted_rooms_gateway_import, "import_after_ready", lambda _authorities: None)
     runner.session_authority = SimpleNamespace(hosted_room_service=service)
 
-    await run_runtime.publish_gateway_runtime_ready(runner)
+    hosted_ready = run_runtime.publish_gateway_runtime_ready(runner)
+    assert hosted_ready is not None
+    await hosted_ready
 
     assert runner.session_runtime_descriptor["state"] == "ready"
     assert threads and loop_thread not in threads

@@ -41,8 +41,8 @@ def _session_api_call_count(session_id: str) -> int:
     if db is None:
         return 0
     try:
-        row = db.get_session(session_id)
-        return int((row or {}).get("api_call_count") or 0)
+        row = db.sessions.get(session_id)
+        return int(getattr(row, "api_call_count", 0) or 0) if row is not None else 0
     except Exception as exc:
         logger.warning(
             "goal api-call counter read failed for %s: %s", session_id, exc, exc_info=True
@@ -60,7 +60,7 @@ def _active_goal_entries() -> list[tuple[float, float, str]]:
     if db is None:
         return []
     try:
-        rows = db.list_meta_prefix("goal:")
+        rows = [(entry.key, entry.value) for entry in db.state_meta.list_prefix("goal:")]
     except Exception as exc:
         logger.warning("goal scan failed: %s", exc, exc_info=True)
         return []

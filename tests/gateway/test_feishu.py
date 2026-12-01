@@ -62,10 +62,10 @@ class TestConfigEnvOverrides(unittest.TestCase):
         config = GatewayConfig()
         _apply_env_overrides(config)
 
-        self.assertIn(Platform.FEISHU, config.platforms)
-        self.assertTrue(config.platforms[Platform.FEISHU].enabled)
-        self.assertEqual(config.platforms[Platform.FEISHU].extra["app_id"], "cli_xxx")
-        self.assertEqual(config.platforms[Platform.FEISHU].extra["connection_mode"], "websocket")
+        self.assertIn(Platform("feishu"), config.platforms)
+        self.assertTrue(config.platforms[Platform("feishu")].enabled)
+        self.assertEqual(config.platforms[Platform("feishu")].extra["app_id"], "cli_xxx")
+        self.assertEqual(config.platforms[Platform("feishu")].extra["connection_mode"], "websocket")
 
 class TestFeishuMessageNormalization(unittest.TestCase):
 
@@ -1154,9 +1154,9 @@ class TestAdapterBehavior(unittest.TestCase):
                 adapter = FeishuAdapter(PlatformConfig())
 
                 async def _run() -> tuple[str, str]:
-                    with patch("tools.url_safety.is_safe_url", return_value=True):
+                    with patch("utils.url_safety.is_safe_url", return_value=True):
                         with patch(
-                            "tools.url_safety.create_ssrf_safe_async_client",
+                            "utils.url_safety.create_ssrf_safe_async_client",
                             side_effect=lambda **_kwargs: _FakeAsyncClient(),
                         ):
                             with patch(
@@ -1181,7 +1181,7 @@ class TestAdapterBehavior(unittest.TestCase):
         from httpcore._backends.auto import AutoBackend
         from gateway.config import PlatformConfig
         from plugins.platforms.feishu.adapter import FeishuAdapter
-        from tools.url_safety import SSRFConnectionBlocked
+        from utils.url_safety import SSRFConnectionBlocked
 
         adapter = FeishuAdapter(PlatformConfig())
         answers = iter(("93.184.216.34", "169.254.169.254"))

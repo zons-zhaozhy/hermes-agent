@@ -113,7 +113,7 @@ class WeComAdapter(WeComStreamMixin, WeComMediaMixin, ChatSendQueueMixin, OwnAcc
     serial_receive_loop = True  # _read_events awaits each frame before reading the next
 
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.WECOM)
+        super().__init__(config, Platform("wecom"))
         extra = config.extra or {}
 
         def _extra_float(key: str, default: float) -> float:
@@ -723,7 +723,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     multiplex, so a secondary profile's send would leave with the wrong identity."""
     from gateway.outbound.senders import _live_adapter
     try:
-        _, adapter = _live_adapter(Platform.WECOM, chat_id, thread_id)
+        _, adapter = _live_adapter(Platform("wecom"), chat_id, thread_id)
     except PermissionError as e:  # SharedBotTargetRefused: not a routed target for this profile
         return send_error(str(e))
     except Exception:

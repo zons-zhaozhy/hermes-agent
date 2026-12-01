@@ -1,7 +1,7 @@
 """Defaults for the tool-output budget blocks of DEFAULT_CONFIG (sibling of config_defaults.py).
 
 Moved into a sibling to offset the parent file's line ratchet; comments have room here.
-Runtime reader: tools/budget_config.py (``_tool_budget_block``); enforcement:
+Runtime reader: tools/results.py (``_tool_budget_block``); enforcement:
 tools/tool_result_storage.py; docs: user-guide/configuration.md § Tool-Result Spillover Budget.
 """
 

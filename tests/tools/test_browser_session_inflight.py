@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import browser_session as bs
-from tools import browser_session_lifecycle as lifecycle
+from browser import session as bs
+from browser import session_lifecycle as lifecycle
 
 
 class TestInflightJanitorExemption:

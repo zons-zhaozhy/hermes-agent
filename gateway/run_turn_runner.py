@@ -101,8 +101,14 @@ def resolve_approval_owner(runner: GatewayRunner, ctx: TurnContext) -> object:
                 else authority.logical_owner(ctx.session_id))
     if owner_id not in authority.sessions:
         return None
-    generation = authority.db.get_session(owner_id)["runtime_generation"]
-    return authority, owner_id, generation
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import StoreUnavailable
+    if (store := authority_persistence(authority)) is None:
+        raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+    # A live session without its row fails the turn with the error reading the absent row raises.
+    if (row := store.sessions.get(owner_id)) is None:
+        raise TypeError("'NoneType' object is not subscriptable")
+    return authority, owner_id, row.runtime_generation
 
 
 def _finite_viewer_turn() -> bool:
@@ -192,18 +198,18 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
     if isinstance(exc, LocalRuntimeUnavailableError):
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
-    if isinstance(exc, RuntimeStoreError) and exc.reason == 'launch_credentials_unavailable':
+    if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
         from agent.turn_failure_copy import launch_credentials_copy
         return launch_credentials_copy(exc), 'launch_credentials_unavailable', False
-    if isinstance(exc, RuntimeStoreError):
+    if isinstance(exc, AuthorityRefusal):
         # Session-policy refusals carry a stable reason code (e.g. a CLI launch key revoked by
         # daemon restart): keep it in the reply so clients can act on it, and do not suggest
         # /login — the profile's own credentials were never in play.
@@ -261,9 +267,22 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     ) -> None:
         self._runner = runner
         self._ctx = ctx
-        self._approval_owner = (
-            resolve_approval_owner(runner, ctx) if approval_owner is _APPROVAL_OWNER_UNSET
-            else approval_owner)
+        from gateway.session_authorities import active_authority
+        authority = active_authority(runner)
+        if authority is not None:
+            source = getattr(ctx, 'source', None)
+            owner_id = (source.chat_id if getattr(source, 'platform', None) == Platform.LOCAL
+                        else authority.logical_owner(ctx.session_id))
+            if owner_id in authority.sessions:
+                from gateway.session_persistence import authority_persistence
+                from persistence.core.errors import StoreUnavailable
+                if (store := authority_persistence(authority)) is None:
+                    raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+                # A live session without its row fails the turn with the error reading the absent row raises.
+                if (row := store.sessions.get(owner_id)) is None:
+                    raise TypeError("'NoneType' object is not subscriptable")
+                generation = row.runtime_generation
+                self._approval_owner = (authority, owner_id, generation)
 
 
     def _publish_execution(self, event_type, payload):
@@ -567,6 +586,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A platform send can't be retracted; a local viewer withdraws the keyed notice.
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
+        from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -985,7 +1006,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return agent_history, observed_group_context, _collect_history_media_paths(agent_history)
 
     def _prepend_pending_note(self, attr: str) -> None:
-        """Consume a one-shot per-session note (model switch, /reload-skills) into the NEXT user
+        """Consume a one-shot per-session note (model switch, /reload skills) into the NEXT user
         message. Nothing hits the transcript out-of-band, so alternation stays intact."""
         ctx = self._ctx
         notes = getattr(self._runner, attr, None)
@@ -1207,9 +1228,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         try:
             # run_sync is off-loop (executor); sync DB is fine.
-            binding = self._runner._session_db._db.get_telegram_topic_binding_by_session(session_id=agent_session_id)
-            if binding and binding.get("thread_id"):
-                ctx.source.thread_id = str(binding["thread_id"])
+            binding = self._runner.persistence.routing.get_topic_binding_for_session(session_id=agent_session_id)
+            if binding and binding.thread_id:
+                ctx.source.thread_id = str(binding.thread_id)
                 logger.debug(
                     "Restored source.thread_id=%s from binding after session split %s → %s",
                     ctx.source.thread_id, ctx.session_id, agent_session_id,
@@ -1261,7 +1282,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 src = ctx.source
                 if (
                     getattr(src, "platform", None) == Platform.TELEGRAM and getattr(src, "chat_type", None) == "dm"
-                    and getattr(src, "thread_id", None) is None and runner._session_db is not None
+                    and getattr(src, "thread_id", None) is None and runner.persistence is not None
                 ):
                     self._restore_telegram_thread_id_after_split(agent_session_id)
                 runner._sync_telegram_topic_binding(src, entry, reason="agent-run-compression")
@@ -1330,12 +1351,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_policy import bind_turn_workspace, policy_for_source, policy_scope, refused_turn_result
         from gateway.session_api_turn import api_policy_scope
         from gateway.session_authorities import active_authority
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
             try:
                 scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
-            except RuntimeStoreError as exc:
+            except AuthorityRefusal as exc:
                 result = refused_turn_result(policy, exc)
                 if result is None:
                     raise

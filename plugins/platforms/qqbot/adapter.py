@@ -147,7 +147,7 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         return bool(self._running and self._ws and not self._ws.closed)
 
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.QQBOT)
+        super().__init__(config, Platform("qqbot"))
 
         extra = config.extra or {}
         self._app_id = str(extra.get("app_id") or _resolve_qq_secret("QQ_APP_ID", "")).strip()
@@ -979,7 +979,7 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
 
     async def _download_and_cache(self, url: str, content_type: str, original_name: str = "") -> Optional[str]:
         """Download a URL and cache it locally (``original_name`` falls back to the URL basename)."""
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
 
         if not is_safe_url(url):
             raise ValueError(f"Blocked unsafe URL: {url[:80]}")
@@ -1033,7 +1033,7 @@ class QQAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
             download_url = f"https:{voice_wav_url}" if voice_wav_url.startswith("//") else voice_wav_url
             logger.debug("[%s] STT: using voice_wav_url (pre-converted WAV)", self._log_tag)
 
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
         if not is_safe_url(download_url):
             logger.warning("[QQ] STT blocked unsafe URL: %s", download_url[:80])
             return None

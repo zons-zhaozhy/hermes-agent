@@ -5,6 +5,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
+from persistence_assembly import open_persistence, profile_scope
 from tui_gateway.hosted_room_driver import HostedRoomRuntime, _idle_delay_seconds, _poll_phase_seconds
 
 
@@ -31,7 +34,10 @@ def test_empty_multiplexed_cycle_reports_no_rooms(tmp_path: Path):
     def turn_lock(_profile):
         yield
 
-    runtime = HostedRoomRuntime(
-        db_path=tmp_path / "state.db", rooms=[], rpc=object, turn_lock=turn_lock)
-
-    assert runtime._run_cycle() is False
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        runtime = HostedRoomRuntime(
+            store=handle, placement="profile", rooms=[], rpc=object, turn_lock=turn_lock)
+        assert runtime._run_cycle() is False
+    finally:
+        handle.close()

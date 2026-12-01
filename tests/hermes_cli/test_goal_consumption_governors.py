@@ -42,21 +42,28 @@ def _stub_judge(monkeypatch):
 
 
 def _make_db(home):
-    from hermes_state import SessionDB
+    from pathlib import Path
 
-    return SessionDB(db_path=home / "state.db")
+    from persistence_assembly import open_persistence, profile_scope
+
+    # A separate handle from the one goals.py opens: the two only meet in the DB file.
+    return open_persistence(profile_scope(home=Path(home)), eager=True)
 
 
 def _new_session(db, sid):
-    db.create_session(sid, source="test")
+    from persistence.conversation.sessions import NewSession
+
+    db.sessions.create(NewSession(session_id=sid, source="test"))
     return sid
 
 
 def _bump_calls(db, sid, calls):
-    db.queue_token_counts(sid, api_call_count=calls)
+    from persistence.conversation.usage import UsageDelta
+
+    db.usage.queue_usage(sid, UsageDelta(api_call_count=calls))
     # Exact-reader contract: the goals layer reads through a separate registry handle, so the
     # queued deltas must be drained to the DB before the evaluation runs.
-    assert db.flush_token_counts()
+    assert db.usage.flush_usage()
 
 
 def _set_goal(sid, **governors):
@@ -145,7 +152,7 @@ def test_legacy_goal_row_anchors_baseline_lazily(hermes_home):
 
     db = _make_db(hermes_home)
     sid = _new_session(db, "s-legacy")
-    db.set_meta(f"goal:{sid}", json.dumps({
+    db.state_meta.set(f"goal:{sid}", json.dumps({
         "goal": "legacy work", "status": "active", "turns_used": 1, "max_turns": 20,
         "created_at": 1.0, "last_turn_at": 1.0,
     }))

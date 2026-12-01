@@ -5,7 +5,8 @@
       "stable": 2465,
       "volatile": 1457
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -35,7 +36,8 @@
       "stable": 1384,
       "volatile": 1457
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -65,7 +67,8 @@
       "stable": 1806,
       "volatile": 1456
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -95,7 +98,8 @@
       "stable": 2617,
       "volatile": 1453
     },
-    "tool_tokens": 11529,    "tools": [
+    "tool_tokens": 9729,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -125,7 +129,8 @@
       "stable": 1384,
       "volatile": 1457
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -155,7 +160,8 @@
       "stable": 1371,
       "volatile": 1457
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -182,9 +188,11 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1633,
-      "volatile": 1458    },
-    "tool_tokens": 12029,    "tools": [
+      "stable": 1654,
+      "volatile": 1458
+    },
+    "tool_tokens": 10231,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -215,7 +223,8 @@
       "stable": 1403,
       "volatile": 1458
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",
@@ -245,7 +254,8 @@
       "stable": 1490,
       "volatile": 1458
     },
-    "tool_tokens": 11373,    "tools": [
+    "tool_tokens": 9576,
+    "tools": [
       "browser_cdp",
       "browser_dialog",
       "browser_exec",

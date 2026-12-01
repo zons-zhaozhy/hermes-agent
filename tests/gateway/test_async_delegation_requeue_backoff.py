@@ -55,7 +55,7 @@ class _FakeRunner(GatewayNotificationsMixin):
 def _stub_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import gateway.run as gr
     monkeypatch.setattr(gr, '_format_gateway_process_notification', lambda evt: 'notice')
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
     monkeypatch.setattr(ad, 'claim_event_delivery', lambda *a, **k: 'claim-1')
 
 

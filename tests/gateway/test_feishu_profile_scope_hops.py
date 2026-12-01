@@ -107,7 +107,7 @@ def test_drive_comment_agent_turn_binds_the_unscoped_launch_profile(tmp_path, mo
     try:
         monkeypatch.setattr("hermes_constants.get_process_hermes_home", lambda: launch_home)
         monkeypatch.setattr(
-            "tui_gateway.launch_profile_policy.prepare_launch_profile_runtime_scope",
+            "tui_gateway.launch_profile_policy._prepare_launch_profile_runtime_scope",
             lambda _home: ({"FEISHU_PROBE_TOKEN": "launch-value"}, {}))
         with patch.object(rules, "load_config", return_value=object()), \
              patch.object(rules, "resolve_rule", return_value=rules.ResolvedCommentRule(True, "allowlist", frozenset(), "top")), \

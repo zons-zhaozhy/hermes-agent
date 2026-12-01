@@ -30,7 +30,8 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
         custom_key = build_command_token_provider(custom_key_cmd, custom_entry.get("name") or provider) or custom_key
     if not custom_key:
         with contextlib.suppress(Exception):
-            from agent.credential_pool import custom_provider_pool_key_candidates, load_pool
+            from agent.auxiliary_client import _scoped_key_env, load_pool
+            from agent.credential_pool import custom_provider_pool_key_candidates
             from agent.custom_entry_pool import entry_scoped_pool
             pool_name = custom_entry.get("provider_key") or custom_entry.get("name") or provider
             for pool_key in custom_provider_pool_key_candidates(custom_base, pool_name):
@@ -38,7 +39,7 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
                     pool = load_pool(pool_key)
                 except Exception:
                     continue
-                if (pool := entry_scoped_pool(pool, pool_key, custom_entry)) is None or not pool.has_credentials():
+                if (pool := entry_scoped_pool(pool, pool_key, custom_entry, custom_base)) is None or not pool.has_credentials():
                     continue
                 if (pool_entry := pool.select(model=model)) is None:
                     continue

@@ -1,36 +1,25 @@
-"""Off-loop preparation for a routed profile's runtime scope."""
+"""Worker half of ``gateway.run._async_profile_runtime_scope``.
 
+Entering a routed profile's scope reads its ``.env`` (secrets) and ``config.yaml`` + ``.env``
+(terminal policy). On the gateway loop a stalled read starves every other task until the liveness
+watchdog exits the process with 75 (#144883), so the async seam builds both here, in a worker
+thread, and the loop binds the prepared values without reading either file.
+"""
 from __future__ import annotations
 
-import asyncio
-from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Callable
+
+from tools.terminal_scope import get_terminal_scope
 
 
-def prepare_profile_runtime_scope(profile_home: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Load the profile's secrets and terminal policy under its home override."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from hermes_cli.env_loader import hydrate_profile_secret_sources
-    from tui_gateway.launch_profile_policy import owner_secret_scope
-    from tools.terminal_scope import prepare_profile_terminal_scope
-
-    home = Path(profile_home)
-    token = set_hermes_home_override(str(home))
-    try:
-        hydrate_profile_secret_sources(home)
-        return owner_secret_scope(home), prepare_profile_terminal_scope(home)
-    finally:
-        reset_hermes_home_override(token)
-
-
-@asynccontextmanager
-async def async_profile_runtime_scope(
-    profile_home: Path, sync_scope: Callable[..., Any],
-) -> AsyncIterator[None]:
-    """Enter *sync_scope* only after its blocking profile reads have left the loop."""
-    secrets, terminal = await asyncio.to_thread(
-        prepare_profile_runtime_scope, Path(profile_home))
-    with sync_scope(
-            Path(profile_home), secrets, prepared_terminal_scope=terminal):
-        yield
+def prepare_profile_runtime_scope(profile_home: Path, load_secrets: Callable, enter_scope: Callable) -> tuple:
+    """Hydrate and load *profile_home*'s secrets (``load_secrets``), then build its terminal policy by
+    entering the real synchronous scope with them (``enter_scope``), so the policy is built under the
+    target's home and secrets exactly as ``bind_state`` builds it inline (a managed ``${VAR}`` in
+    ``terminal:`` resolves against this profile, never the caller's). The facade passes both, so
+    this module never imports it. Returns ``(secrets, terminal policy)``; an unreadable policy
+    comes back as the refusal scope, never an exception."""
+    secrets = load_secrets(profile_home)
+    with enter_scope(profile_home, secrets):
+        return secrets, get_terminal_scope()

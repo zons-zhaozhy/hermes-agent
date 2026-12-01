@@ -15,6 +15,7 @@ behaviours that make the feature work:
 from __future__ import annotations
 
 import time
+from hermes_time import deadline_clock
 from types import SimpleNamespace
 
 import pytest
@@ -134,9 +135,9 @@ class TestCaching:
 
         source = CommandTokenSource("date +%s%N", "dbx")
         first = source()
-        assert 0 < source._expires_at - time.monotonic() <= _NO_TTL_REFRESH_SECONDS
+        assert 0 < source._expires_at - deadline_clock() <= _NO_TTL_REFRESH_SECONDS
         assert source() == first  # cached inside the window
-        source._expires_at = time.monotonic() - 1  # cross the window
+        source._expires_at = deadline_clock() - 1  # cross the window
         assert source() != first  # re-minted after it
 
 
@@ -292,7 +293,7 @@ class TestAbsoluteExpiry:
         src = CommandTokenSource(cmd, "p")
         src()
         assert src._expires_at is not None, "cache must carry a deadline"
-        src._expires_at = time.monotonic() - 1  # simulate crossing it
+        src._expires_at = deadline_clock() - 1  # simulate crossing it
         src()
         assert len(counter.read_text()) == 2, "expired cache must re-run the helper"
 
@@ -345,11 +346,10 @@ class TestAuxiliaryResolverHonoursKeyCmd:
     def test_static_credentials_still_resolve(self, monkeypatch):
         assert self._resolve(monkeypatch, {**self.BASE, "api_key": "static"}) == "static"
 
-    def test_blank_key_cmd_keeps_the_placeholder(self, monkeypatch):
-        """A blank command must not become a callable that mints nothing."""
-        assert self._resolve(
-            monkeypatch, {**self.BASE, "key_cmd": "   "}
-        ) == "no-key-required"
+    def test_blank_key_cmd_is_ignored_and_the_remote_branch_declines(self, monkeypatch):
+        """A blank command must not become a callable that mints nothing; with no other
+        credential the resolver refuses to send a placeholder to a remote endpoint."""
+        assert self._resolve(monkeypatch, {**self.BASE, "key_cmd": "   "}) is None
 
 
 class TestExplicitCallableSurvivesCustomResolution:
