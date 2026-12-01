@@ -25,7 +25,11 @@ _GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
 
 def _commit(repo: Path, msg: str) -> str:
     sp.run(["git", "add", "-A"], cwd=repo, check=True, env=_GIT_ENV)
-    sp.run(["git", "commit", "-q", "-m", msg], cwd=repo, check=True, env=_GIT_ENV)
+    # The temp repo inherits the developer's global core.hooksPath; a repo-wide
+    # quality hook there vetoes the commit and the test fails for a reason that
+    # has nothing to do with the plugin catalog.
+    sp.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", msg],
+           cwd=repo, check=True, env=_GIT_ENV)
     return sp.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
