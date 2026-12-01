@@ -235,8 +235,6 @@ def run_auto_prune_and_vacuum(
         result["orphan_results_pruned"] = store.maintenance.prune_orphan_admission_results()
         result["config_receipts_compacted"] = store.maintenance.compact_local_config_receipts()
         result["config_blobs_pruned"] = store.maintenance.prune_orphan_local_config_blobs()
-        reclaimed = (pruned > 0 or result["orphan_results_pruned"] > 0
-                     or result["config_receipts_compacted"] > 0 or result["config_blobs_pruned"] > 0)
         # VACUUM only if rows were freed, the time throttle passed AND the
         # freelist ratio passed: it holds an exclusive lock for a full rewrite.
         since_vacuum = _seconds_since(now, store.state_meta.get("last_vacuum"))
