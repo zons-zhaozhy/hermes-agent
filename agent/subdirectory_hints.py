@@ -229,14 +229,15 @@ class SubdirectoryHintTracker:
             self._extract_paths_from_command(cmd, candidates)
         return list(candidates)
 
-    def _add_path_candidate(self, raw_path: str, candidates: set[Path]):
+    def _add_path_candidate(self, raw_path: str, candidates: set[Path], base: Optional[Path] = None):
         """Add a raw path's directory and its ancestors (up to ``_MAX_ANCESTOR_WALK``
         levels, stopping at the first already-loaded dir) so reading
-        ``project/src/main.py`` still discovers ``project/AGENTS.md``."""
+        ``project/src/main.py`` still discovers ``project/AGENTS.md``. A relative path
+        resolves against *base* (the working dir unless the command relocated it)."""
         try:
             p = Path(raw_path).expanduser()
             if not p.is_absolute():
-                p = self.working_dir / p
+                p = (base or self.working_dir) / p
             p = p.resolve()
             if p.suffix or (p.exists() and p.is_file()):
                 p = p.parent
@@ -261,12 +262,23 @@ class SubdirectoryHintTracker:
         # it; the operand of a navigation command is a path by construction (#11032). Only a `cd` at the
         # START of a shell segment counts (`echo cd backend` is prose); punctuation-aware tokenizing keeps
         # a quoted `'backend;'` literal while splitting bare `backend;ls` at the operator.
-        for target in _nav_targets(cmd):
+        nav = _nav_targets(cmd)
+        for target in nav:
             self._add_path_candidate(target, candidates)
+        # A leading `cd /abs && …` relocates every later relative operand: resolving them
+        # against working_dir would attribute `cd ~/other && git commit -- skills/x.md` to
+        # this repo's own `skills/` and inject its AGENTS.md for an unrelated file. Only an
+        # absolute first target is trusted; a relative `cd`, or any later `cd`, is ambiguous.
+        base = self.working_dir
+        if nav and Path(nav[0]).is_absolute():
+            try:
+                base = Path(nav[0]).expanduser().resolve()
+            except (OSError, RuntimeError):
+                base = self.working_dir
         for token in tokens:
             if token.startswith(("-", "http://", "https://", "git@")) or ("/" not in token and "." not in token):
                 continue
-            self._add_path_candidate(token, candidates)
+            self._add_path_candidate(token, candidates, base)
 
     def _within_working_dir(self, path: Path) -> bool:
         """Reject paths outside the working-dir tree: loading ~/.codex/AGENTS.md

@@ -93,6 +93,29 @@ class TestSubdirectoryHintTracker:
         tracker = SubdirectoryHintTracker(working_dir=str(project))
         assert tracker.check_tool_call("terminal", {"command": command}) is None
 
+    def test_relative_path_follows_a_leading_absolute_cd(self, project, tmp_path):
+        """`cat backend/x.md` names this project's backend; after a leading `cd /elsewhere`
+        the same relative operand belongs to /elsewhere and must not load backend/AGENTS.md
+        (it used to: every relative token resolved against working_dir)."""
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        plain = SubdirectoryHintTracker(working_dir=str(project))
+        assert plain.check_tool_call("terminal", {"command": "cat backend/x.md"}) is not None
+        relocated = SubdirectoryHintTracker(working_dir=str(project))
+        assert relocated.check_tool_call(
+            "terminal", {"command": f"cd {outside} && cat backend/x.md"}
+        ) is None
+
+    def test_relative_cd_does_not_relocate_other_paths(self, project):
+        """A relative `cd backend` keeps working_dir as the base: `notes/y.md` is still this
+        project's notes dir (ambiguity falls back to the unchanged behaviour)."""
+        notes = project / "notes"
+        notes.mkdir()
+        (notes / "AGENTS.md").write_text("Notes instructions\n", encoding="utf-8")
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        candidates = tracker._extract_directories("terminal", {"command": "cd backend && cat notes/y.md"})
+        assert notes in candidates
+
     def test_relative_path(self, project):
         """Relative paths resolved against working_dir."""
         tracker = SubdirectoryHintTracker(working_dir=str(project))
