@@ -62,8 +62,11 @@ _LONG_TEXT3 = "发布已完成，没有遗留。" + "另行说明" * 40  # 第 3
 @pytest.fixture(autouse=True)
 def _clean_state():
     original_state = completion_module._state
+    original_resolve = completion_module._resolve_verdict
     yield
     completion_module._state = original_state
+    # 个别用例把判定函数换成抛错桩; 不还原会让其后的用例全部空转通过
+    completion_module._resolve_verdict = original_resolve
     from plugins._shared_state import clear_session
     clear_session("cba-test")
 
@@ -292,6 +295,41 @@ def test_no_done_claim_no_pending():
     )
     audit(_LONG_TEXT, session_id="cba-test")
     assert not state.get("pending_reminder")  # 期望: 进行中汇报不打扰
+
+
+def test_skip_excuse_is_flagged_and_survives_style_correction():
+    """把不验证归因于环境/范围且没贴绕开尝试 → 下一轮注入「借口不成立」红牌。
+
+    用户当面骂偷懒时这张红牌不能让位: 那一刻正是最该注入的时刻。
+    旧代码没有 skip_excuse 维度, 只会给普通消项牌 → 本用例在旧代码上跑红。
+    """
+    mod = _load_plugin()
+    audit, inject, state = _mk(
+        mod,
+        {"done_claim": True, "has_boundary": True, "skip_excuse": True},
+        "cba-test",
+    )
+    assert audit(_LONG_TEXT, session_id="cba-test") is None
+    assert state.get("pending_reminder") is True
+    mod._user_correcting = lambda message: True
+    msg = inject(session_id="cba-test", user_message="又拿环境当借口，偷懒！")
+    assert msg is not None and "【借口不成立】" in msg["context"]
+    assert not state.get("skip_excuse")
+    assert inject(session_id="cba-test") is None  # 注入一次即消费
+
+
+def test_reply_with_a_real_workaround_gets_the_resolve_card_not_the_excuse_card():
+    """贴了绕开尝试的回复不算借口: 走原有消项路径, 红牌里不出现「借口不成立」。"""
+    mod = _load_plugin()
+    audit, inject, _state = _mk(
+        mod,
+        {"done_claim": True, "has_boundary": True, "skip_excuse": False},
+        "cba-test",
+    )
+    audit(_LONG_TEXT, session_id="cba-test")
+    msg = inject(session_id="cba-test")
+    assert msg is not None and "【消项闭环】" in msg["context"]
+    assert "【借口不成立】" not in msg["context"]
 
 
 def test_finish_guard_owner_registers_boundary_resolution_reminder():

@@ -105,6 +105,18 @@ _INJECT_STALE = (
     "等于承认该交付未完成。"
 )
 
+# 借口红牌：环境/范围理由不能替代验证——没贴绕开尝试的「做不了」不是边界，是没做
+_INJECT_EXCUSE = (
+    "【借口不成立】你的上一条回复把某项验证说成做不了或不做，理由是环境"
+    "（代理没开、网络不通、缺依赖、机器慢、没凭据）或范围（与本次改动无关、"
+    "不在本次范围、属另一任务），却没有贴出为绕开它做过的任何尝试。"
+    "本轮对每一项这样的未验证项：1) 当轮实际尝试至少一条绕开它的路径"
+    "（换直连/换通道/换工具/降规模/分步跑），正文贴命令与原始输出；"
+    "2) 确实测不通的，贴命令与报错原文，才算证明不可绕；3) 不许用"
+    "「与本次改动无关」「环境不具备」收尾——回复里提到的每个未覆盖项都属于本次交付。"
+    "依据：环境原因不构成跳过验证的理由，范围理由不构成缩小交付的理由。"
+)
+
 
 def _plugin_disabled() -> bool:
     return os.environ.get("COMPLETION_BOUNDARY_AUDIT_DISABLE", "").lower() in {
@@ -205,7 +217,7 @@ def _resolve_verdict(text: str) -> dict[str, Optional[bool]]:
                      {None, None}，调用方记录审计不可用并熔断
     """
     if not text or len(text) < _MIN_LENGTH:
-        return {"done_claim": False, "has_boundary": False}
+        return {"done_claim": False, "has_boundary": False, "skip_excuse": False}
     merged = _judge_reply_side(text)
     if (
         isinstance(merged, Mapping)
@@ -215,6 +227,7 @@ def _resolve_verdict(text: str) -> dict[str, Optional[bool]]:
         verdict = {
             "done_claim": merged.get("done_claim"),
             "has_boundary": merged.get("has_boundary"),
+            "skip_excuse": merged.get("skip_excuse") is True,
         }
     else:
         # The shared reply-side judge lives in reply-certainty-checker. Continue when
@@ -225,14 +238,16 @@ def _resolve_verdict(text: str) -> dict[str, Optional[bool]]:
             text=text[:4000],
             keys=["done_claim", "has_boundary"],
         )
+        verdict["skip_excuse"] = False
     if verdict.get("done_claim") is None or verdict.get("has_boundary") is None:
         logger.warning(
             "completion-boundary-audit: judge verdict unavailable; reporting UNKNOWN"
         )
-        return {"done_claim": None, "has_boundary": None}
+        return {"done_claim": None, "has_boundary": None, "skip_excuse": None}
     return {
         "done_claim": verdict.get("done_claim"),
         "has_boundary": verdict.get("has_boundary"),
+        "skip_excuse": verdict.get("skip_excuse") is True,
     }
 
 
@@ -317,6 +332,15 @@ def register(ctx) -> None:
                 return None
             _mark_judge_available(st)
             seen.add(h)
+            if verdict.get("skip_excuse"):
+                # 借口与完成声明无关: 进度汇报里的「跑不了/与本次无关」同样要追
+                st["skip_excuse"] = True
+                st["pending_reminder"] = True
+                st["idle_turns"] = 0
+                logger.info(
+                    "completion-boundary-audit: 以环境/范围为由跳过验证已标记（下轮注入借口红牌）"
+                )
+                return None
             if not done:
                 # 不是交付的回复不打扰; 交付的话题已经过去就清状态, 不让旧账一直挂着
                 _note_idle_turn(st)
@@ -360,7 +384,8 @@ def register(ctx) -> None:
     def inject_reminder(**kwargs) -> Optional[dict[str, Any]]:
         """上一轮被标记 → 注入红牌给 agent。
 
-        红牌分三档：旧路径（未披露→补披露）；消项（披露未消→逐项消）；
+        红牌分四档：借口（环境/范围理由跳过验证→当轮试绕开，先于一切让位）；旧路径
+        （未披露→补披露）；消项（披露未消→逐项消）；
         升级（streak≥2 连续未消→点名撂挑子）。注入一次即消费 pending 标记
         （streak 保留，由消项成功时清零）。审计通道不可用只记日志，不注入
         内部 UNKNOWN 给用户。
@@ -378,6 +403,12 @@ def register(ctx) -> None:
                 return None
             if not st.get("pending_reminder"):
                 return None
+            if st.get("skip_excuse"):
+                # 借口红牌先于「用户纠正说话方式让位」: 用户骂的正是这个借口时,
+                # 让位等于在最该拦的那一刻放行
+                st["pending_reminder"] = False
+                st["skip_excuse"] = False
+                return {"context": _INJECT_EXCUSE}
             user_message = str(kwargs.get("user_message", "") or "").strip()
             if user_message and _user_correcting(user_message) is True:
                 # 用户当面纠正说话方式: 听人的, 这轮不叠一份「必须逐项列证据」的自动催办
