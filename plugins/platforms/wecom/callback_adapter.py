@@ -94,7 +94,7 @@ class WecomCallbackAdapter(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = 2048
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH, _utf8_len)
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.WECOM_CALLBACK)
+        super().__init__(config, Platform("wecom_callback"))
         extra = config.extra or {}
         _raw_host = extra.get("host") or DEFAULT_HOST
         self._host = str(_raw_host) if _raw_host else None

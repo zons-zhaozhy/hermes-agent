@@ -353,7 +353,7 @@ class DingTalkAdapter(BasePlatformAdapter):
     REQUIRES_EDIT_FINALIZE = SUPPORTS_MESSAGE_EDITING  # AI Cards need an explicit ``finalize=True`` edit to close the streaming indicator
 
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.DINGTALK)
+        super().__init__(config, Platform("dingtalk"))
         extra = config.extra or {}
         self._client_id, self._client_secret = _credentials(extra)
         # Group-chat gating; mention state is the SDK's structured ``is_in_at_list``, not text parsing.

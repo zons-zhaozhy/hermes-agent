@@ -19,16 +19,19 @@ Resolution order:
      Homebrew Bash (many wrapper contracts match modern Bash); an explicit
      non-system PATH choice still wins.
   5. POSIX fallback table for non-bundle / daemon-launch PATH edge cases
-     (/usr/bin/bash, /bin/bash, $SHELL, /bin/sh). A systemd/cron-launched
-     gateway may have a minimal PATH and macOS /bin/bash is not on PATH by
-     default, so `which` alone is not enough there.
+     (/usr/bin, /bin, the Nix profiles, then $SHELL when it is bash). A
+     systemd/cron-launched gateway may have a minimal PATH and macOS /bin/bash
+     is not on PATH by default, so `which` alone is not enough there. See
+     posix_bash_candidates().
 """
 
 from __future__ import annotations
 
 import ntpath
 import os
+import posixpath
 import shutil
+import string
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -72,13 +75,11 @@ _MACOS_HOMEBREW_BASH_PATHS = ("/opt/homebrew/bin/bash", "/usr/local/bin/bash")
 
 
 def _posix_bash_candidates(on_path: str | None, *, is_macos: bool) -> list[str]:
-    """Ordered POSIX bash candidates without touching the filesystem."""
-    system_path_selected = on_path is None or on_path in _MACOS_SYSTEM_BASH_PATHS
-    candidates = list(_MACOS_HOMEBREW_BASH_PATHS) if is_macos and system_path_selected else []
-    if on_path:
-        candidates.append(on_path)
-    candidates.extend(("/usr/bin/bash", "/bin/bash", os.environ.get("SHELL"), "/bin/sh"))
-    return list(dict.fromkeys(candidates))
+    """macOS: when PATH selected the system Bash 3.2, an installed Homebrew Bash comes first
+    (many wrapper contracts match modern Bash); an explicit non-system PATH choice still wins."""
+    if not is_macos or on_path not in (None, *_MACOS_SYSTEM_BASH_PATHS):
+        return [on_path] if on_path else []
+    return list(dict.fromkeys((*_MACOS_HOMEBREW_BASH_PATHS, on_path)))
 
 
 def windows_bash_candidates(on_path: str | None, env: Mapping[str, str]) -> list[str]:
@@ -119,6 +120,32 @@ def _bash_starts(candidate: str) -> bool:
         return False
 
 
+# Where bash lives when PATH does not list it: the distribution's own dirs, then the Nix profiles
+# (NixOS and nix-darwin have no /usr/bin/bash, and a service unit's PATH names none of them).
+_POSIX_BASH_DIRS = (
+    "/usr/bin",
+    "/bin",
+    "/run/current-system/sw/bin",
+    "/etc/profiles/per-user/$USER/bin",
+    "$HOME/.nix-profile/bin",
+    "/nix/var/nix/profiles/default/bin",
+)
+
+
+def posix_bash_candidates(env: Mapping[str, str]) -> list[str]:
+    """Ordered bash candidates for a POSIX host whose PATH has no bash (a systemd,
+    launchd or cron launch), as pure data. The login shell counts only when it is
+    bash: every command script is bash syntax, and zsh or dash reads a redirection
+    on an fd above 9 (``114>&-``) as the word ``114`` followed by ``>&-``, which
+    closes the command's stdout."""
+    candidates = [posixpath.join(string.Template(d).safe_substitute(env), "bash")
+                  for d in _POSIX_BASH_DIRS]
+    login_shell = env.get("SHELL", "")
+    if posixpath.basename(login_shell) == "bash":
+        candidates.append(login_shell)
+    return list(dict.fromkeys(candidates))
+
+
 def bash() -> str | None:
     """Resolve the bash binary to use, or None if none is available."""
     staged = _staged_bash()
@@ -133,4 +160,5 @@ def bash() -> str | None:
     for candidate in _posix_bash_candidates(on_path, is_macos=sys.platform == "darwin"):
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    return None
+    return next((c for c in posix_bash_candidates(os.environ)
+                 if os.path.isfile(c) and os.access(c, os.X_OK)), None)

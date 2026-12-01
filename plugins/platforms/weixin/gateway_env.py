@@ -6,7 +6,7 @@ from gateway.platform_env import EnvCred, strip_slash
 ENV_ENABLE_CREDENTIALS = ("WEIXIN_TOKEN", "WEIXIN_ACCOUNT_ID")
 ENV_OVERRIDES = (
     EnvCred(
-        Platform.WEIXIN, (("WEIXIN_TOKEN", "WEIXIN_ACCOUNT_ID"),), token="WEIXIN_TOKEN",
+        Platform("weixin"), (("WEIXIN_TOKEN", "WEIXIN_ACCOUNT_ID"),), token="WEIXIN_TOKEN",
         optional=(("account_id", "WEIXIN_ACCOUNT_ID"),),
         optional_stripped=(
             ("base_url", "WEIXIN_BASE_URL", strip_slash), ("cdn_base_url", "WEIXIN_CDN_BASE_URL", strip_slash),

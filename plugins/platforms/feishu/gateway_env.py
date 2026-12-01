@@ -6,7 +6,7 @@ from gateway.platform_env import EnvCred
 ENV_ENABLE_CREDENTIALS = ("FEISHU_APP_ID", "FEISHU_APP_SECRET")
 ENV_OVERRIDES = (
     EnvCred(
-        Platform.FEISHU, ("FEISHU_APP_ID", "FEISHU_APP_SECRET"),
+        Platform("feishu"), ("FEISHU_APP_ID", "FEISHU_APP_SECRET"),
         fixed=(
             ("app_id", "FEISHU_APP_ID"), ("app_secret", "FEISHU_APP_SECRET"),
             ("domain", "FEISHU_DOMAIN", "feishu"), ("connection_mode", "FEISHU_CONNECTION_MODE", "websocket"),

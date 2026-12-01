@@ -1299,7 +1299,7 @@ class FeishuAdapter(FeishuWebhookSecurityMixin, FeishuChoiceCardsMixin, FeishuSy
 
     # --- Lifecycle — init / settings / connect / disconnect ---
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.FEISHU)
+        super().__init__(config, Platform("feishu"))
         self._settings = self._load_settings(config.extra or {})
         self._apply_settings(self._settings)
         self._client: Optional[Any] = None
@@ -2673,7 +2673,7 @@ class FeishuAdapter(FeishuWebhookSecurityMixin, FeishuChoiceCardsMixin, FeishuSy
 
     async def _download_remote_document(self, file_url: str, *, default_ext: str, preferred_name: str) -> tuple[str, str]:
         from gateway.platforms.base import read_httpx_body_with_limit, ssrf_redirect_guard
-        from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         if not is_safe_url(file_url):
             raise ValueError(f"Blocked unsafe URL (SSRF protection): {file_url[:80]}")
         async with create_ssrf_safe_async_client(
@@ -4216,7 +4216,7 @@ def _qr_register_inner(*, initial_domain: str, timeout_seconds: int) -> Optional
 # #3823) Added when the Feishu adapter (+ its feishu_comment / feishu_comment_rules / feishu_meeting_invite
 # satellites) moved from gateway/platforms/ into this bundled plugin. Mirrors the Discord (#24356) / Slack
 # migrations: a register(ctx) entry point plus hook implementations that replace the per-platform core
-# touchpoints (the Platform.FEISHU elif in gateway/run.py, the feishu_cfg YAML→env block +
+# touchpoints (the feishu elif in gateway/run.py, the feishu_cfg YAML→env block +
 # _PLATFORM_CONNECTED_CHECKERS entry in gateway/config.py, the _setup_feishu wizard + _PLATFORMS["feishu"]
 # static dict in hermes_cli/gateway.py, and the _send_feishu dispatch in gateway/outbound/send.py).
 # ──────────────────────────────────────────────────────────────────────────

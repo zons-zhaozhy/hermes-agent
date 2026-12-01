@@ -6,7 +6,7 @@ from gateway.platform_env import EnvCred, int_or
 ENV_ENABLE_CREDENTIALS = ("WECOM_BOT_ID", "WECOM_SECRET")
 ENV_OVERRIDES = (
     EnvCred(
-        Platform.WECOM, ("WECOM_BOT_ID", "WECOM_SECRET"),
+        Platform("wecom"), ("WECOM_BOT_ID", "WECOM_SECRET"),
         fixed=(("bot_id", "WECOM_BOT_ID"), ("secret", "WECOM_SECRET")),
         optional=(("websocket_url", "WECOM_WEBSOCKET_URL"),),
         home="WECOM_HOME_CHANNEL",
@@ -16,7 +16,7 @@ ENV_OVERRIDES = (
 CALLBACK_ENV_ENABLE_CREDENTIALS = ("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET")
 CALLBACK_ENV_OVERRIDES = (
     EnvCred(
-        Platform.WECOM_CALLBACK, ("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
+        Platform("wecom_callback"), ("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
         fixed=(
             ("corp_id", "WECOM_CALLBACK_CORP_ID"), ("corp_secret", "WECOM_CALLBACK_CORP_SECRET"),
             ("agent_id", "WECOM_CALLBACK_AGENT_ID"), ("token", "WECOM_CALLBACK_TOKEN"),

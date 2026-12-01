@@ -21,11 +21,15 @@ def guard_mode():
     return _set
 
 
+def _holder(tmp_path: Path):
+    from persistence.sqlite._holder import StoreHolder
+
+    return StoreHolder(tmp_path / "state.db")
+
+
 @pytest.mark.asyncio
 async def test_warn_mode_reports_loop_thread_db_access(tmp_path: Path, caplog):
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = _holder(tmp_path)
     register_owner_loop(mode="warn")
     try:
         with caplog.at_level(logging.WARNING, logger="owner_loop_guard"):
@@ -37,10 +41,10 @@ async def test_warn_mode_reports_loop_thread_db_access(tmp_path: Path, caplog):
 
 @pytest.mark.asyncio
 async def test_raise_mode_fails_fast(tmp_path: Path):
-    db = SessionDB(tmp_path / "state.db")
+    db = _holder(tmp_path)
     register_owner_loop(mode="raise")
     try:
-        with pytest.raises(OwnerLoopIOError, match="SessionDB._read_ctx"):
+        with pytest.raises(OwnerLoopIOError, match=r"StoreHolder\._read_ctx"):
             db._read_all("SELECT 1")
     finally:
         unregister_owner_loop()
@@ -48,7 +52,7 @@ async def test_raise_mode_fails_fast(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_off_mode_and_worker_threads_are_allowed(tmp_path: Path):
-    db = SessionDB(tmp_path / "state.db")
+    db = _holder(tmp_path)
     register_owner_loop(mode="off")
     assert db._read_all("SELECT 1")
     unregister_owner_loop()

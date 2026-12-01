@@ -819,7 +819,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
     _SPLIT_THRESHOLD = 1800  # iLink chunks at ~2048 chars
 
     def __init__(self, config: PlatformConfig):
-        super().__init__(config, Platform.WEIXIN)
+        super().__init__(config, Platform("weixin"))
         extra = config.extra or {}
         self._hermes_home = hermes_home = str(get_hermes_home())
         self._token_store = ContextTokenStore(hermes_home)
@@ -1406,7 +1406,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         return await self._send_file_result(chat_id, audio_path, caption or self.warning_text(t("platform.weixin.voice_as_attachment")), "send_voice", force_file_attachment=True)
 
     async def _download_remote_media(self, url: str) -> str:
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
         if not is_safe_url(url):
             raise ValueError(f"Blocked unsafe URL (SSRF protection): {url}")
         assert self._send_session is not None

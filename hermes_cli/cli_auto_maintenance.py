@@ -39,7 +39,7 @@ def _run_state_db_auto_maintenance(session_db) -> None:
                 continue
             try:
                 count = repair()
-            # Every SessionDB refusal: sqlite/IO, RuntimeStoreError (ValueError), and the
+            # Every SessionDB refusal: sqlite/IO, AuthorityRefusal (ValueError), and the
             # hermes_state_errors busy/replaced family (RuntimeError).
             except (sqlite3.Error, OSError, ValueError, RuntimeError) as _exc:
                 # Latched below regardless: a repair this store refuses (live ledger work,
@@ -52,16 +52,26 @@ def _run_state_db_auto_maintenance(session_db) -> None:
 
         cfg = (_load_full_config().get("sessions") or {})
 
+        # The composite chores live in ``session_retention`` (as the gateway's startup uses them).
         # Auto-archive is independent of auto_prune: run it before prune's early return.
+        from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+
         if cfg.get("auto_archive", False):
-            session_db.maybe_auto_archive(
+            run_auto_archive(
+                session_db,
                 idle_days=float(cfg.get("auto_archive_days", 3)),
                 min_interval_hours=int(cfg.get("min_interval_hours", 24)),
             )
 
         if not cfg.get("auto_prune", False):
             return
-        session_db.maybe_auto_prune_and_vacuum(
+        from gateway.session_ingress_media import native_inputs_root
+        from persistence_assembly import open_store_admin, profile_scope
+
+        scope = profile_scope()
+        run_auto_prune_and_vacuum(
+            session_db, open_store_admin(scope, read_only=False), store_home=scope.profile_dir,
+            media_root=str(native_inputs_root()),
             retention_days=int(cfg.get("retention_days", 90)),
             min_interval_hours=int(cfg.get("min_interval_hours", 24)),
             min_vacuum_interval_days=int(cfg.get("min_vacuum_interval_days", 30)),

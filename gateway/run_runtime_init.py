@@ -120,7 +120,7 @@ class GatewayRuntimeInitMixin:
         self._session_sources: OrderedDict[str, SessionSource] = OrderedDict()
         self._session_sources_max = 512
         # Lifecycle-scoped completion dedup: closes queue/watcher races inside one gateway without claiming
-        # exactly-once across a crash; durable replay state stays owned by tools.async_delegation.
+        # exactly-once across a crash; durable replay state stays owned by agent.subagents.background.
         self._completion_delivery_lock = threading.Lock()
         self._completion_deliveries_inflight: set[tuple[str, str, object]] = set()
         self._completion_deliveries_delivered: OrderedDict[tuple[str, str, object], None] = OrderedDict()
@@ -150,9 +150,6 @@ class GatewayRuntimeInitMixin:
         self._primary_profile_name = (
             "default" if getattr(self.config, "multiplex_profiles", False) else launch
         )
-        # Teams meeting pipeline runtime (bound later when msgraph_webhook adapter exists).
-        self._teams_pipeline_runtime = None
-        self._teams_pipeline_runtime_error: Optional[str] = None
         # Failed-to-connect platforms for background reconnection: Platform -> {config, attempts, next_retry}
         self._failed_platforms: Dict[Platform, Dict[str, Any]] = {}
         # Strong refs to detached fatal-error handler tasks so the loop can't GC them mid-run.
@@ -216,10 +213,12 @@ class GatewayRuntimeInitMixin:
         judges every path against that one instant, then releases the exemption as soon as the loop
         ends — so this is a startup-shape optimisation, not a standing bypass.
         """
+        from pathlib import Path
+
         from gateway.run import _housekeeping_state_db_maintenance, _multiplex_profile_homes
         from gateway.run_profile_reconcile import _for_each_served_profile
         from hermes_constants import get_hermes_home
-        from hermes_state_dbfile import prescanned_deleted_wal_generations
+        from persistence.sqlite._state.dbfile import prescanned_deleted_wal_generations
 
         if getattr(self.config, "multiplex_profiles", False):
             homes = [Path(home) for _name, home in _multiplex_profile_homes(self.config)]
@@ -228,6 +227,18 @@ class GatewayRuntimeInitMixin:
         with prescanned_deleted_wal_generations(Path(home) / "state.db" for home in homes):
             _for_each_served_profile(
                 self, lambda _label: _housekeeping_state_db_maintenance(launch_sessions))
+    @property
+    def persistence(self):
+        """The storage interface handle for the active profile scope, borrowed from ``session_store`` as
+        ``_session_db`` is (the store closes it); without a session store, the runner's own handle on the scope's
+        store, as ``_session_db`` opens it. None while ``_session_db`` is pinned."""
+        from gateway.run import _SESSION_DB_UNPINNED
+        if getattr(self, "_session_db_pinned", _SESSION_DB_UNPINNED) is not _SESSION_DB_UNPINNED:
+            return None
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return self._open_session_db_for_active_scope()
+        return getattr(store, "persistence", None)
 
     def _init_registries_and_clocks(self) -> None:
         """Pairing stores, hook registry, voice modes, background-task set, liveness and idle clocks."""

@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from tools import interrupt as tool_interrupt
+from tools import context as tool_interrupt
 from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit, _wire_turn_agent
 from tests.gateway.test_session_authority_preadopt_stop import Agent
 

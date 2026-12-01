@@ -12,10 +12,10 @@ from typing import Any, Callable
 
 import pytest
 
-from tools import mcp_tool_config as mcp_config
-from tools import mcp_tool_handlers as handlers
-from tools import mcp_tool_registration as registration
-from tools import mcp_tool as mcp_core
+from tools.mcp import config as mcp_config
+from tools.mcp import handlers
+from tools.mcp import registration
+from tools.mcp import client as mcp_core
 
 
 @pytest.fixture(autouse=True)

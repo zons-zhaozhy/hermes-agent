@@ -12,7 +12,7 @@ def _adapter(extra=None):
     from plugins.platforms.dingtalk.adapter import DingTalkAdapter
 
     adapter = object.__new__(DingTalkAdapter)
-    adapter.platform = Platform.DINGTALK
+    adapter.platform = Platform("dingtalk")
     adapter.config = PlatformConfig(enabled=True, extra=extra or {})
     adapter._allowed_users = {str(item).lower() for item in (extra or {}).get("allowed_users", [])}
     adapter._mention_patterns = []
@@ -69,7 +69,7 @@ class TestAuthorizationRejectionVisibility:
         from plugins.platforms.dingtalk.adapter import DingTalkAdapter
 
         adapter = object.__new__(DingTalkAdapter)
-        adapter.platform = Platform.DINGTALK
+        adapter.platform = Platform("dingtalk")
         adapter.config = PlatformConfig(enabled=True)
         adapter._allowed_users = {"owner"}
         adapter._dedup = SimpleNamespace(is_duplicate=lambda _message_id: False)
