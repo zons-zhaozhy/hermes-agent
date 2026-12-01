@@ -38,6 +38,7 @@ from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wordi
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes
+from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.tool_executor_display import delegate_spinner_label, preview
@@ -329,6 +330,7 @@ class _ToolCallRef:
         return result
 
     def emit_invalid_arguments(self, agent, result: str) -> None:
+        turn_tool_tally.count_attempt(agent)  # every unparseable call passes here once, both batch paths
         self.emit_post(
             agent, result, trace=[],
             status="error", error_type="invalid_tool_arguments", error_message="Tool arguments must be a valid JSON object",
@@ -770,6 +772,7 @@ def _dispatch_authorized_once(
             state.data_use = frozenset(data_use)
 
 
+@turn_tool_tally.track_attempt
 def _run_agent_tool_execution_middleware(
     agent,
     *,

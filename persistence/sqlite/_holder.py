@@ -1435,6 +1435,8 @@ class StoreHolder:
 
         owner_loop_db_guard("StoreHolder.get_meta")
         with self._lock:
+            if self._conn is None:  # close() raced this reader
+                self._reopen_after_close_locked(context="meta read")
             row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
