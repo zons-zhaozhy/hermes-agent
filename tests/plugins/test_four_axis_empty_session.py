@@ -101,8 +101,8 @@ def test_repeat_block_within_window_escalates() -> None:
     first = four_axis.on_pre_tool_call(tool_name="patch", args=args, session_id="")
     second = four_axis.on_pre_tool_call(tool_name="patch", args=args, session_id="")
     assert first is not None and second is not None  # 期望: 两判都拦,依据=marker缺失(fail-closed)
-    assert "已被拦截两次" in second["message"]  # 期望: 命中,依据=60秒窗口内同目标重复拦截触发升级
-    assert "已被拦截两次" not in first["message"]  # 期望: 不命中,依据=首次拦截无前科不算重复
+    assert "被拦了两次" in second["message"]  # 期望: 命中,依据=60秒窗口内同目标重复拦截触发升级
+    assert "被拦了两次" not in first["message"]  # 期望: 不命中,依据=首次拦截无前科不算重复
 
 
 def test_block_log_carries_session_for_attribution(caplog: pytest.LogCaptureFixture) -> None:

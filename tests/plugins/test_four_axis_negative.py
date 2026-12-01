@@ -77,8 +77,8 @@ def test_partial_progress_blocked_with_missing_axes_diagnosis(monkeypatch, tmp_p
                                  session_id="sess-fa-4")
     assert out is not None and out.get("action") == "block"  # 期望: 3/4 轴仍拦——放行语义零变化
     msg = out["message"]
-    assert "方案" in msg and "根因" not in msg.split("——")[-1]  # 期望: 只诊断缺失轴（方案），已命中的轴不进诊断段
-    assert "还缺 1 轴" in msg  # 期望: 缺轴计数
+    assert "还差 1 项没写：方案" in msg  # 期望: 只诊断缺失轴（方案），已命中的轴不进诊断段
+    assert "还差 1 项" in msg  # 期望: 缺轴计数
 
 
 def test_no_progress_falls_back_to_plain_block(monkeypatch, tmp_path: Path):
