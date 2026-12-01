@@ -22,7 +22,7 @@ def _psutil_probe_frames() -> tuple[str, ...]:
     Two call shapes reach a guarded metadata stat while inspecting OTHER processes'
     open files: psutil validating candidate paths (``_psosx.open_files`` ->
     ``_common.isfile_strict``), and the product holder scan resolving an enumerated
-    fd path (``hermes_state_holders.foreign_state_db_holders`` realpath). Both are
+    fd path (``persistence.sqlite._state.holders.foreign_state_db_holders`` realpath). Both are
     read-only inspection of foreign fd tables, not test I/O against the real home —
     a host process holding a deleted home file would otherwise fail the scan closed.
     """
@@ -33,8 +33,9 @@ def _psutil_probe_frames() -> tuple[str, ...]:
         markers += [c.__file__, m.__file__]
     except ImportError as exc:
         logger.warning("psutil internals unavailable for the fd-scan exemption: %s", exc)
-    import hermes_state_holders
-    markers.append(hermes_state_holders.__file__)
+    from persistence.sqlite._state import holders as state_holders
+
+    markers.append(state_holders.__file__)
     return tuple(os.fspath(Path(f).resolve()) for f in markers)
 
 

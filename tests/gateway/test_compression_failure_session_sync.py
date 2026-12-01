@@ -151,7 +151,9 @@ def _run_compression_failure_turn(runner, source, *, run_generation=None):
                 session_key=SESSION_KEY,
                 run_generation=run_generation,
             ),
-            timeout=2,
+            # A hang guard, not a performance bound: a full gateway turn under host load
+            # (parallel sessions) takes well over two seconds.
+            timeout=30,
         )
     )
 
