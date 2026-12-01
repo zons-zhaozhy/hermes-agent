@@ -160,6 +160,24 @@ def test_available_missing_module():
     assert extras.available("no-such-extra-anywhere") is False
 
 
+def test_dingtalk_lazy_extra_has_its_anchor_and_is_in_the_lock():
+    """``dingtalk`` left [all] as "covered by lazy-install" (pyproject comment) and the
+    DingTalk adapter imports ``dingtalk_stream``. With no ANCHORS entry ``_anchors`` fell back to
+    the extra name itself, ``available()`` read False forever and ``ensure_import`` could never
+    short-circuit or sync it — a rebuilt dependency environment lost the SDK for good
+    (2026-12-01: three earlier environments had it, the one built after the merge did not).
+    The lock must carry the extra too, or the sync the lazy path triggers fails on it."""
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "dingtalk" in metadata["project"]["optional-dependencies"]
+    assert extras._anchors("dingtalk") == ("dingtalk_stream",)
+    lock = (root / "uv.lock").read_text(encoding="utf-8")
+    assert 'name = "dingtalk-stream"' in lock
+
+
 @pytest.mark.parametrize(("extra", "module"), [
     ("teams", "microsoft_teams.apps"),
 ])

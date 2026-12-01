@@ -45,6 +45,10 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
     "feishu": "lark_oapi",
+    # DingTalk left [all] as "covered by lazy-install"; the adapter imports dingtalk_stream.
+    # Without this entry _anchors() guessed "dingtalk" (nothing imports under that name), so
+    # available() read False forever and ensure_import could neither short-circuit nor sync it.
+    "dingtalk": "dingtalk_stream",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
     "modal": "modal",
