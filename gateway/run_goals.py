@@ -577,6 +577,10 @@ class GatewayGoalsMixin:
                 except Exception as exc:
                     logger.warning("goal quota pause failed: %s", exc, exc_info=True)
             await self._log_viewer_driven_goal_deferral(authority, _viewer_sid)
+            self._schedule_viewer_deferral_recheck(
+                source, is_internal=is_internal, run_generation=turn_run_generation(event),
+                final_response=self._final_text_for_post_turn_hooks(agent_result, event),
+            )
             return  # the classic CLI viewer judges and continues through ``session.automation``
         final_text = self._final_text_for_post_turn_hooks(agent_result, event)
         try:
@@ -639,16 +643,57 @@ class GatewayGoalsMixin:
         if not session_id:
             return
         try:
-            row = await asyncio.to_thread(authority.db.get_meta, f"goal:{session_id}")
-            state = json.loads(row) if isinstance(row, str) and row else None
-            if isinstance(state, dict) and state.get("status") == "active":
+            from hermes_cli.goals import GoalManager
+            mgr = await asyncio.to_thread(GoalManager, session_id=session_id)
+            if mgr is not None and mgr.is_active():
                 logger.info(
                     "goal continuation: %s is viewer-driven (goal active, %s/%s turns) — gateway hook deferred",
-                    session_id, state.get("turns_used"), state.get("max_turns"),
+                    session_id, getattr(mgr.state, "turns_used", None), getattr(mgr.state, "max_turns", None),
                 )
         except Exception as exc:
             logger.warning("goal continuation: viewer-deferral trace failed for %s: %s", session_id, exc)
 
+    def _schedule_viewer_deferral_recheck(
+        self, source: Any, *, is_internal: bool, run_generation: int | None, final_response: str,
+    ) -> None:
+        """Come back once the viewer's liveness window has passed: a TUI that registered but never
+        judged must not strand an active goal (2026-12-01 23:34, local-810bde8c: deferred at 0/200,
+        no re-check, no turn until the user typed). Still driving → leave it to the viewer.
+
+        Contract:
+            Preconditions: ``source`` carries the deferred session's ``chat_id``; a running loop exists.
+            Postconditions: exactly one ``call_later`` is armed (> STALE_VIEWER_AUTOMATION_SECONDS);
+                when it fires, the viewer still driving or the goal no longer active → nothing is
+                enqueued; otherwise the gateway's own goal continuation runs once for that session.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        from gateway.session_viewer_automation import STALE_VIEWER_AUTOMATION_SECONDS
+
+        async def _recheck() -> None:
+            try:
+                from gateway.session_authorities import active_authority
+                from gateway.session_viewer_automation import viewer_driven
+                sid = getattr(source, "chat_id", None)
+                if not sid or viewer_driven(active_authority(self), sid):
+                    return
+                from hermes_cli.goals import GoalManager
+                if not await asyncio.to_thread(lambda: GoalManager(session_id=sid).is_active()):
+                    return
+                session_entry = await self.async_session_store.get_or_create_session(
+                    source, touch_activity=False,
+                )
+                logger.info("goal continuation: viewer for %s went quiet — gateway resuming its own hook", sid)
+                await self._post_turn_goal_continuation(
+                    session_entry=session_entry, source=source, final_response=final_response,
+                    run_generation=run_generation,
+                )
+            except Exception as exc:
+                logger.warning("goal continuation: viewer-deferral recheck failed for %s: %s", getattr(source, "chat_id", None), exc, exc_info=True)
+
+        loop.call_later(STALE_VIEWER_AUTOMATION_SECONDS + 5.0, lambda: asyncio.ensure_future(_recheck()))
     @staticmethod
     def _turn_failed() -> bool:
         """Whether the owner recorded this turn's result as failed (``session_ingress`` captures it
