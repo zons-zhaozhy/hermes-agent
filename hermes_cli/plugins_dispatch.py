@@ -24,6 +24,21 @@ from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 
 logger = logging.getLogger("hermes_cli.plugins")
 
+
+@dataclass(frozen=True)
+class HookFailure:
+    """Why one reply-transform callback produced no rewrite, for the user-visible marker."""
+
+    callback: Callable
+    reason: str
+
+    def describe(self) -> str:
+        """Contract: Preconditions: callback 任意可调用对象，reason 为 str；
+        Postconditions: 返回「函数名（模块名）原因」一行文本，无名回调用 repr 代替函数名。"""
+        name = getattr(self.callback, "__name__", repr(self.callback))
+        module = getattr(self.callback, "__module__", "") or "未知插件"
+        return f"{name}（{module}）{self.reason}"
+
 # Allowlist of agent-turn hot-path hooks bounded by plugins.hook_callback_timeout (fail-open:
 # abandon without join — joining reintroduced a shutdown hang). Unlisted hooks run synchronously.
 # Intentionally unbounded: on_session_finalize/reset (last-chance flush — abandon can lose state);
@@ -104,8 +119,7 @@ _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out 
 # The one hook whose callback rewrites the reply the user would otherwise see streaming.
 STREAM_HOLDING_HOOK = "transform_llm_output"
 _TRANSFORM_FAILURE_MARKER = (
-    "\n\n[插件门禁不可用 / UNKNOWN] 回复改写链中的 {callbacks} 超时或失败；"
-    "该门禁未完成判定，不能视为通过。"
+    "\n\n[插件门禁不可用 / UNKNOWN] 回复改写链中的下列门禁超时或失败，未完成判定，不能视为通过：\n{failures}"
 )
 
 
@@ -458,14 +472,14 @@ class PluginDispatchMixin:
         """
         original = str(kwargs.get("response_text") or "")
         current = original
-        failed_callbacks: list[Callable] = []
+        failed_callbacks: list[HookFailure] = []
         for cb in self._hooks.get(STREAM_HOLDING_HOOK, []):
             payload = {
                 **kwargs,
                 "response_text": current,
                 "original_response_text": original,
             }
-            callback_failures: list = []
+            callback_failures: list[HookFailure] = []
             results = self._run_hook_callbacks(
                 STREAM_HOLDING_HOOK, [cb], payload, callback_failures,
             )
@@ -480,14 +494,12 @@ class PluginDispatchMixin:
 
     @staticmethod
     def _finish_output_transform_chain(
-        original: str, current: str, failed_callbacks: list[Callable],
+        original: str, current: str, failed_callbacks: list[HookFailure],
     ) -> list[Any]:
         """Make transform failures visible and expose only a changed final text."""
         if failed_callbacks:
-            names = ", ".join(
-                getattr(cb, "__name__", repr(cb)) for cb in failed_callbacks
-            )
-            current += _TRANSFORM_FAILURE_MARKER.format(callbacks=names)
+            names = "\n".join(f"- {failure.describe()}" for failure in failed_callbacks)
+            current += _TRANSFORM_FAILURE_MARKER.format(failures=names)
         return [current] if current != original else []
 
     def _hook_cooldown_remaining(self, hook_name: str, cb: Callable, kwargs: dict[str, Any]) -> Optional[float]:
@@ -606,7 +618,10 @@ class PluginDispatchMixin:
                             duration_ms=(time.perf_counter() - started) * 1000,
                         )
                         if failed is not None:
-                            failed.append(cb)
+                            failed.append(HookFailure(cb, (
+                                "本轮未启动（超时冷却、放弃线程上限或钩子预算用尽）"
+                                if ret is _HOOK_SKIPPED_UNSTARTED else f"超出 {timeout:g}s 预算未返回"
+                            )))
                         directive = self._hook_timeout_directive(
                             hook_name, cb, kwargs, timeout=timeout,
                             cooling_down=ret is _HOOK_SKIPPED_UNSTARTED, retried=retried,
@@ -633,7 +648,7 @@ class PluginDispatchMixin:
                     duration_ms=(time.perf_counter() - started) * 1000,
                 )
                 if failed is not None:
-                    failed.append(cb)
+                    failed.append(HookFailure(cb, f"抛出 {type(exc).__name__}: {str(exc)[:200]}"))
                 if fail_closed:  # a guard that raised made no decision: veto only if it asked to
                     directive = self._hook_error_directive(hook_name, cb, exc)
                     if directive is not None:
@@ -958,14 +973,14 @@ class PluginDispatchMixin:
         kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         original = str(kwargs.get("response_text") or "")
         current = original
-        failed_callbacks: list[Callable] = []
+        failed_callbacks: list[HookFailure] = []
         for cb in callbacks:
             payload = {
                 **kwargs,
                 "response_text": current,
                 "original_response_text": original,
             }
-            callback_failures: list = []
+            callback_failures: list[HookFailure] = []
             results = self._run_hook_callbacks(
                 STREAM_HOLDING_HOOK, [cb], payload, callback_failures,
             )
@@ -1101,7 +1116,7 @@ class PluginDispatchMixin:
 
         original = str(kwargs.get("response_text") or "")
         current = original
-        failed_callbacks: list[Callable] = []
+        failed_callbacks: list[HookFailure] = []
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(STREAM_HOLDING_HOOK, timeout)
         for cb in self._hooks.get(STREAM_HOLDING_HOOK, []):
@@ -1123,7 +1138,7 @@ class PluginDispatchMixin:
                             detail="callback skipped or timed out",
                             duration_ms=(time.perf_counter() - started) * 1000,
                         )
-                        failed_callbacks.append(cb)
+                        failed_callbacks.append(HookFailure(cb, f"超出 {timeout:g}s 预算未返回"))
                         continue
                 status = result_status(ret)
                 self._record_gate_event(
@@ -1140,7 +1155,7 @@ class PluginDispatchMixin:
                     detail="callback skipped or timed out",
                     duration_ms=(time.perf_counter() - started) * 1000,
                 )
-                failed_callbacks.append(cb)
+                failed_callbacks.append(HookFailure(cb, f"超出 {timeout:g}s 预算未返回"))
                 continue
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- plugin callbacks are untrusted; failures are isolated and surfaced as UNKNOWN
                 self._report_hook_failure(STREAM_HOLDING_HOOK, cb, payload, exc)
@@ -1149,7 +1164,7 @@ class PluginDispatchMixin:
                     detail=f"{type(exc).__name__}: {exc}",
                     duration_ms=(time.perf_counter() - started) * 1000,
                 )
-                failed_callbacks.append(cb)
+                failed_callbacks.append(HookFailure(cb, f"抛出 {type(exc).__name__}: {str(exc)[:200]}"))
                 continue
             if isinstance(ret, str) and ret:
                 current = ret

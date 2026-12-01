@@ -52,6 +52,9 @@ def test_output_transform_failure_is_visible_unknown() -> None:
     assert results[0].startswith("answer")
     assert "门禁不可用 / UNKNOWN" in results[0]
     assert "broken" in results[0]
+    # The marker must say WHICH plugin broke and HOW: a bare callback name sends the
+    # user to the logs to learn it was an ImportError in some other module.
+    assert f"broken（{__name__}）抛出 RuntimeError: judge backend unavailable" in results[0]
 
 
 def test_held_output_transforms_also_compose() -> None:
@@ -110,6 +113,7 @@ def test_async_output_transform_failure_is_visible_unknown() -> None:
     assert results[0].startswith("answer")
     assert "门禁不可用 / UNKNOWN" in results[0]
     assert "broken" in results[0]
+    assert f"broken（{__name__}）抛出 RuntimeError: judge backend unavailable" in results[0]
 
 
 def test_transform_dispatch_failure_is_visible_unknown() -> None:

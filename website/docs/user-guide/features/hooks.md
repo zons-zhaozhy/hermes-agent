@@ -1907,7 +1907,7 @@ def register(ctx):
     ctx.register_hook("transform_llm_output", spongebob)
 ```
 
-The hook is guarded on a non-empty, non-interrupted response — it will not fire on stop-button interrupts or empty turns. A callback that raises or times out does not stop later transforms; the final text gets a visible `[插件门禁不可用 / UNKNOWN]` marker naming the failed callback.
+The hook is guarded on a non-empty, non-interrupted response — it will not fire on stop-button interrupts or empty turns. A callback that raises or times out does not stop later transforms; the final text gets a visible `[插件门禁不可用 / UNKNOWN]` marker listing each failed callback as `name（module）reason` — the exception type and message, or the timeout budget — so the user can tell which guard broke without opening the logs.
 
 #### Holding the reply until it is rewritten (`hold_stream=True`) {#hold-stream}
 
