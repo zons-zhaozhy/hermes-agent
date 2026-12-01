@@ -16,30 +16,42 @@ class TestInactivityWatchdogLoop:
         stop = threading.Event()
         idle = {"s": 0.0}
         results: list = []
+        sampled_twice = threading.Event()
+        polls = {"n": 0}
+
+        def _read_idle():
+            polls["n"] += 1
+            if polls["n"] >= 2:
+                sampled_twice.set()
+            return idle["s"]
 
         def _watch():
-            results.append(
-                _inactivity_watchdog_loop(
-                    get_idle_seconds=lambda: idle["s"],
-                    limit_s=0.2,
-                    poll_s=0.05,
-                    stop=stop,
-                    future_done=lambda: False,
-                )
+            sample: dict = {}
+            fired = _inactivity_watchdog_loop(
+                get_idle_seconds=_read_idle,
+                limit_s=0.2,
+                poll_s=0.05,
+                stop=stop,
+                future_done=lambda: False,
+                trip_sample=sample,
             )
+            results.append((fired, sample))
 
         watcher = threading.Thread(target=_watch, daemon=True)
         watcher.start()
-        time.sleep(0.12)
+        # The loop must have sampled below-limit idle before the cross, else the first
+        # sample already fires; wait for that condition instead of the clock.
+        assert sampled_twice.wait(timeout=2.0), "watchdog never sampled idle"
         idle["s"] = 1.0
         watcher.join(timeout=2.0)
         stop.set()
-        # Float contract + meter clock correction: the returned awake-idle is the
+        # Trip-sample contract + meter clock correction: the reported awake-idle is the
         # judged sample minus microsecond-scale sleep-drift, so approx, not ==.
         import pytest as _pytest
         assert len(results) == 1
-        assert results[0] == _pytest.approx(1.0, abs=1e-3)
-        assert not isinstance(results[0], bool)
+        fired, sample = results[0]
+        assert fired is True
+        assert sample["idle_s"] == _pytest.approx(1.0, abs=1e-3)
         assert not watcher.is_alive()
 
     def test_stops_when_future_completes_before_idle_limit(self):
@@ -62,6 +74,7 @@ class TestInactivityWatchdogLoop:
         stop = threading.Event()
         idle = {"s": 1.0}
         result = {"fired": None}
+        trip_sample: dict = {}
 
         def _watch():
             result["fired"] = _inactivity_watchdog_loop(
@@ -70,6 +83,7 @@ class TestInactivityWatchdogLoop:
                 poll_s=0.05,
                 stop=stop,
                 future_done=lambda: False,
+                trip_sample=trip_sample,
             )
 
         watcher = threading.Thread(target=_watch, daemon=True)
@@ -78,15 +92,15 @@ class TestInactivityWatchdogLoop:
         time.sleep(0.4)
         watcher.join(timeout=2.0)
         stop.set()
-        # 期望: 返回判定时刻观测到的 idle 值本身（>= limit），且不再是裸 True——
-        # raiser 依赖它原样上报，杜绝 "idle for 0s (limit 600s)" 假数
-        assert result["fired"] is not False
-        assert result["fired"] >= 0.99  # meter 微秒级漂移校正后 ≈1.0，不卡严格下界
-        assert not isinstance(result["fired"], bool)
+        # 期望: 触发时返回 True，并把判定时刻 meter 校正后的 idle 值（≈1.0）与原值写进
+        # trip_sample——raiser 据此原样上报，杜绝 "idle for 0s (limit 600s)" 假数
+        assert result["fired"] is True
+        assert trip_sample["idle_s"] >= 0.99  # meter 微秒级漂移校正后 ≈1.0，不卡严格下界
+        assert trip_sample["raw_idle_s"] == 1.0
         assert not watcher.is_alive()
 
-    def test_returns_observed_idle_value_not_bool(self):
-        """The loop must hand back the idle value it judged on, so the raiser
+    def test_reports_judged_idle_via_trip_sample(self):
+        """The loop must hand back the idle value it judged on (via trip_sample), so the raiser
         never has to resample cross-thread (the 'idle for 0s (limit 600s)'
         impossible-number incidents)."""
         from cron.scheduler import _inactivity_watchdog_loop
@@ -94,30 +108,41 @@ class TestInactivityWatchdogLoop:
         stop = threading.Event()
         idle = {"s": 0.0}
         results: list = []
+        sampled_twice = threading.Event()
+        polls = {"n": 0}
+
+        def _read_idle():
+            polls["n"] += 1
+            if polls["n"] >= 2:
+                sampled_twice.set()
+            return idle["s"]
 
         def _watch():
-            results.append(
-                _inactivity_watchdog_loop(
-                    get_idle_seconds=lambda: idle["s"],
-                    limit_s=0.2,
-                    poll_s=0.05,
-                    stop=stop,
-                    future_done=lambda: False,
-                )
+            sample: dict = {}
+            fired = _inactivity_watchdog_loop(
+                get_idle_seconds=_read_idle,
+                limit_s=0.2,
+                poll_s=0.05,
+                stop=stop,
+                future_done=lambda: False,
+                trip_sample=sample,
             )
+            results.append((fired, sample))
 
         watcher = threading.Thread(target=_watch, daemon=True)
         watcher.start()
-        time.sleep(0.12)
+        # Wait for the loop to have sampled below-limit idle before the cross (condition, not clock).
+        assert sampled_twice.wait(timeout=2.0), "watchdog never sampled idle"
         idle["s"] = 1.0
         watcher.join(timeout=2.0)
         stop.set()
         # 期望: 返回值恒等于触发时刻的观测 idle（≈1.0，容许 meter 微秒级睡眠漂移校正），
-        # 供 _raise_inactivity_timeout 原样上报
+        # 经 trip_sample 供 raise_inactivity_timeout 原样上报
         import pytest as _pytest
         assert len(results) == 1
-        assert results[0] == _pytest.approx(1.0, abs=1e-3)
-        assert not isinstance(results[0], bool)
+        fired, sample = results[0]
+        assert fired is True
+        assert sample["idle_s"] == _pytest.approx(1.0, abs=1e-3)
         assert not watcher.is_alive()
 
 
@@ -146,22 +171,22 @@ class TestRaiseInactivityTimeoutObservedIdle:
     def test_reports_observed_idle_not_resampled_zero(self):
         # 期望: 判定值 3621s 必须进异常文本；raise 时重采样到 0s（竞态/恢复瞬间）不得覆盖
         import pytest
-        from cron.scheduler import _raise_inactivity_timeout
+        from cron.scheduler_liveness import raise_inactivity_timeout
 
         agent = self._agent_double(seconds_since_activity=0.0)
         with pytest.raises(TimeoutError) as ei:
-            _raise_inactivity_timeout(agent, "job-x", 600.0, observed_idle_s=3621.0)
+            raise_inactivity_timeout(agent, "job-x", 600.0, tripped_idle=3621.0)
         assert "idle for 3621s" in str(ei.value)
         assert agent.interrupted  # hard-interrupt 不变量保持
 
     def test_falls_back_to_resample_when_no_observed_value(self):
         # 期望: 无观测值（直接调用）时保留旧采样语义
         import pytest
-        from cron.scheduler import _raise_inactivity_timeout
+        from cron.scheduler_liveness import raise_inactivity_timeout
 
         agent = self._agent_double(seconds_since_activity=730.0)
         with pytest.raises(TimeoutError) as ei:
-            _raise_inactivity_timeout(agent, "job-y", 600.0)
+            raise_inactivity_timeout(agent, "job-y", 600.0)
         assert "idle for 730s" in str(ei.value)
 
 
@@ -195,17 +220,20 @@ class TestHostSleep:
                 clock.wall += 900.0  # suspend after the activity read, before meter clocks
             return idle
 
+        trip_sample: dict = {}
         fired = _inactivity_watchdog_loop(
             get_idle_seconds=read_idle,
             limit_s=600.0,
             poll_s=5.0,
             stop=_Stop(),
             future_done=lambda: False,
+            trip_sample=trip_sample,
         )
 
-        # Float contract (fork): the loop returns the awake-idle value it judged
-        # on, not a bool — sleep-corrected by the meter, so still 600..605 here.
-        assert fired is not False and not isinstance(fired, bool) and 600.0 <= fired < 605.0
+        # Trip-sample contract: the loop reports the awake-idle value it judged
+        # on via trip_sample — sleep-corrected by the meter, so still 600..605 here.
+        assert fired is True
+        assert 600.0 <= trip_sample["idle_s"] < 605.0
         awake_idle = clock.mono - start_mono
         assert 600.0 <= awake_idle < 605.0
 
@@ -296,8 +324,11 @@ def test_timeout_reports_the_idle_sample_the_watchdog_tripped_on(monkeypatch):
 
     monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(scheduler, "_cron_inactivity_seconds", lambda: 600.0)
+    # tripped_idle is the meter-corrected sample: a few hundred microseconds of clock drift
+    # turn 700.0 into 699.x before int(), so accept either second — the contract under test
+    # is "the tripped sample, not the re-read 0s".
     try:
-        with pytest.raises(TimeoutError, match=r"idle for 700s \(limit 600s\)"):
+        with pytest.raises(TimeoutError, match=r"idle for (699|700)s \(limit 600s\)"):
             scheduler._run_agent_with_watchdog(
                 Agent(), "probe", {"schedule": {"kind": "every"}},
                 "probe", "probe", "probe", None)
