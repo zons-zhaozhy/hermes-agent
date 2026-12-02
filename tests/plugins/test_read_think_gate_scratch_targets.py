@@ -108,6 +108,34 @@ def test_terminal_writing_only_scratch_targets_is_not_a_write_channel():
     assert writes("sed -i 's/a/b/' src.py") is True  # 期望: 就地编辑不受影响
 
 
+def test_variable_assigned_scratch_path_redirect_is_not_a_write_channel():
+    """``L=<scratch>`` 赋值后 ``> "$L"`` 的目标可解析为 scratch，不再误判写通道。"""
+    from plugins.read_think_gate_terminal import _terminal_writes_file
+
+    scratch = Path(os.environ["HERMES_HOME"]) / "cache" / "scratch"
+    cmd = (
+        "cd /work/ibp-ui; L=" + str(scratch / "build_prod_$(date +%H%M%S)") + ".log; "
+        'echo "LOG=$L"; node build > "$L" 2>&1; echo "BUILD_RC=$?"'
+    )
+    assert _terminal_writes_file(cmd) is False  # 期望: 变量内联后目标是 scratch，不判写
+
+
+def test_variable_assigned_workspace_path_still_counts_as_write():
+    """变量指向工作区路径时不内联豁免，保守判写不变。"""
+    from plugins.read_think_gate_terminal import _terminal_writes_file
+
+    cmd = 'cd /repo; L=/repo/work/build.log; node build > "$L" 2>&1'
+    assert _terminal_writes_file(cmd) is True  # 期望: 工作区目标照判写
+
+
+def test_unresolved_variable_redirect_keeps_conservative_verdict():
+    """没有可解析赋值的变量重定向维持保守判写（fail-closed）。"""
+    from plugins.read_think_gate_terminal import _terminal_writes_file
+
+    cmd = 'node build > "$OUT" 2>&1'
+    assert _terminal_writes_file(cmd) is True  # 期望: 未知目标照判写
+
+
 def test_analysis_written_earlier_in_the_turn_still_counts():
     guard = _load_guard()
     gate = _fresh_gate(guard, "analysis-carry")

@@ -96,5 +96,5 @@ def test_first_read_only_refusal_directs_clarify(monkeypatch) -> None:
     instance._intent = gate_mod.INTENT_READ_ONLY
     message = instance._refuse_read_only_intent(["write_file"], "请求写文档", 6)
     assert "clarify" in message  # 期望: 首拒即转表单授权
-    assert "立即" in message  # 期望: 明确要求当轮发起，不是留一句提示
+    assert "马上" in message  # 期望: 明确要求当轮发起，不是留一句提示
     assert instance._awaiting_user_authorization is True

@@ -19,7 +19,7 @@ Contract:
 
 from __future__ import annotations
 
-import re
+import re  # noqa: 本模块是 terminal 写语义检测器，赋值/变量形态解析属工具本质需要
 
 # terminal 中可能写入文件的 shell 操作模式——用于检测绕过 gate 的文件写入。
 # 用 _terminal_writes_file() 函数检测，而非简单子串匹配。
@@ -94,6 +94,36 @@ def _scrub_scratch_log_targets(command: str) -> str:
         scrubbed = scrubbed.replace("tee " + prefix, "tee DEVNULL ")
         scrubbed = scrubbed.replace("> " + prefix, "> /dev/null ")
     return scrubbed
+
+
+def _inline_scratch_path_assignments(command: str) -> str:
+    """Inline ``VAR=<scratch-path>`` assignments into later ``$VAR`` references.
+
+    写检测无法解析 shell 变量：重定向目标 ``> "$L"`` 即使上方刚把 ``$L`` 赋成
+    scratch 路径，也会被当成未知（工作区）目标走保守判写。当右侧值是字面
+    scratch 路径（允许带 ``$(date …)`` 之类的子命令尾巴）时，把值回填到引用处，
+    让既有的 scratch 目标判定基于真实路径决策。不满足该形态的一律原样保留：
+    解析不了的变量维持保守判写（fail-closed）。
+
+    Contract:
+      Preconditions: command 为终端命令文本（可为空）。
+      Postconditions: 返回命令文本；仅当赋值右侧值通过 path_is_scratch 判定
+        为临时位置时才发生替换，其余内容原样保留；永不抛异常。
+    """
+    import re
+
+    from plugins.guards.terminal_semantics import path_is_scratch
+
+    assignments: dict[str, str] = {}
+    for m in re.finditer(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)=(\"?)([^;\"'|&]+)\2", command):
+        name, rhs = m.group(1), m.group(3).strip()
+        if path_is_scratch(rhs):
+            assignments[name] = rhs
+    if not assignments:
+        return command
+    for name, rhs in assignments.items():
+        command = re.sub(r"\$" + name + r"(?![A-Za-z0-9_])", rhs, command)
+    return command
 
 
 def _target_is_scratch(path: str) -> bool:
@@ -197,6 +227,7 @@ def _terminal_writes_file(command: str) -> bool:
     if not command:
         return False
 
+    command = _inline_scratch_path_assignments(command)
     command = _scrub_scratch_log_targets(command)
     scratch_only = _writes_only_scratch_targets(command)
 

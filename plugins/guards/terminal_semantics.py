@@ -352,10 +352,31 @@ def parse_redirects(seg: str) -> list[Redirect]:
         while j < n and seg[j] == " ":
             j += 1
         sink_end = j
-        while sink_end < n and seg[sink_end] not in " ;|&\t" and sink_end - j < _MAX_TARGET_CHARS:
-            sink_end += 1
+        if j < n and seg[j] in ("\"", "'"):
+            # 引号目标：引号内允许空格，捕获到闭引号（残缺引号落回普通截断），
+            # 剥引号返回——消费方的路径归类按裸路径判定。
+            quote = seg[j]
+            k = j + 1
+            closed = False
+            while k < n and k - j < _MAX_TARGET_CHARS:
+                if seg[k] == "\\" and quote == "\"":
+                    k += 2
+                    continue
+                if seg[k] == quote:
+                    sink_end = k + 1
+                    closed = True
+                    break
+                k += 1
+            if not closed:
+                sink_end = min(n, j + _MAX_TARGET_CHARS)
+        else:
+            while sink_end < n and seg[sink_end] not in " ;|&\t" and sink_end - j < _MAX_TARGET_CHARS:
+                sink_end += 1
         fd_dup = (gt > 0 and seg[gt - 1] == "&") or seg[nxt: nxt + 1] == "&"
-        out.append(Redirect(append, fd_dup, is_procsub, seg[j:sink_end]))
+        target = seg[j:sink_end]
+        if len(target) >= 2 and target[0] == target[-1] and target[0] in ("\"", "'"):
+            target = target[1:-1]
+        out.append(Redirect(append, fd_dup, is_procsub, target))
         while position_index < len(positions) and positions[position_index] < sink_end:
             position_index += 1
 
