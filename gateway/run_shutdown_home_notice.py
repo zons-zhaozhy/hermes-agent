@@ -12,6 +12,8 @@ import logging
 from contextlib import nullcontext
 from typing import Optional
 
+from gateway.run_profile_home import with_home_channel_identity
+
 logger = logging.getLogger("gateway.run")
 
 # Outcome of this stop's home-channel broadcast, read by ``_stop_persist_exit_state``.
@@ -125,7 +127,10 @@ class GatewayHomeShutdownNoticeMixin:
             if dedup_key in notified:
                 continue
             try:
-                metadata = self._thread_metadata_for_target(platform, home.chat_id, home.thread_id, adapter=adapter)
+                # Same contract as _send_home_channel_message: a DM home channel needs its user_id
+                # in the metadata or the adapter has no recipient to push to.
+                metadata = with_home_channel_identity(
+                    self._thread_metadata_for_target(platform, home.chat_id, home.thread_id, adapter=adapter), home)
             except Exception as e:  # health: allow BLE001 -- moved verbatim from run_shutdown.py: one bad home channel never blocks the rest of shutdown
                 logger.debug(
                     "Failed to send shutdown notification to home channel %s:%s: %s", platform.value, home.chat_id, e,

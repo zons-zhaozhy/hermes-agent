@@ -1,7 +1,9 @@
-"""Which profile's HERMES_HOME serves an inbound source (``GatewayRunner._resolve_profile_home_for_source``)."""
+"""Which profile's HERMES_HOME serves an inbound source (``GatewayRunner._resolve_profile_home_for_source``),
+and the home channel's send identity (``with_home_channel_identity``)."""
 
 import logging
 from pathlib import Path
+from typing import Any, Optional
 
 logger = logging.getLogger("gateway.run")
 
@@ -82,3 +84,24 @@ async def completion_event_scope_or_refuse(runner, evt: dict, what: str):
                        what, evt.get("session_key") or evt.get("session_id") or "<unknown>", exc.profile)
         return None
     return stack
+
+
+def with_home_channel_identity(metadata: Optional[dict[str, Any]], home) -> Optional[dict[str, Any]]:
+    """Attach a home channel's authenticated identity (``user_id`` / ``scope_id``) to send metadata.
+
+    Contract:
+      Preconditions: ``home`` is a ``HomeChannel`` (or ``None``); ``metadata`` is the thread routing
+        metadata built for the target (``None`` when the channel has no thread).
+      Postconditions: returns a NEW dict carrying the routing keys plus every truthy identity
+        value; returns ``None`` only when there was neither routing nor identity, so callers keep
+        the bare ``adapter.send(chat_id, content)`` call for channels that carry no identity.
+        Adapters key DM pushes on ``user_id`` (DingTalk ``oToMessages``) and workspace routing on
+        ``scope_id`` (Slack) — the ordinary outbound path injects both (``delivery.py``); home
+        channel notices must too, or a DM home channel degrades to the cold-start group push.
+    """
+    identity = {key: value for key, value in (("user_id", getattr(home, "user_id", None)), ("scope_id", getattr(home, "scope_id", None))) if value}
+    if metadata is None and not identity:
+        return None
+    merged = dict(metadata or {})
+    merged.update(identity)
+    return merged
