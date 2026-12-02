@@ -10,41 +10,25 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agent.compression_marker import elide
-from agent.verification_evidence import last_unattributed_run
+from agent.verification_evidence import is_non_code_path, last_unattributed_run
 
 
 _MAX_CHANGED_PATHS_IN_NUDGE = 8
 _MAX_STATUS_SUMMARY_CHARS = 1200
 
 _MAX_UNATTRIBUTED_COMMAND_CHARS = 200
+# Backwards-compat alias: stop-side filter now lives in verification_evidence
+# (single implementation — the edit-entry filter imports the same predicate).
+_is_non_code_path = is_non_code_path
+
 _UNATTRIBUTED_RUN_WARNING = (
     " 你刚才那次检查（`{command}`）没有算数：这条命令后面还接着别的命令，"
     "shell 分不清检查本身的退出状态。把检查单独跑；一定要接管道的话，"
     "让检查排在管道第一位。过长的输出终端会自己截断并把全文存到文件，不用再接 tail。"
 )
 
-# Prose/data extensions and extension-less prose filenames (case-insensitive) with
-# no verifiable runtime behavior: a turn touching ONLY these suppresses the nudge
-# (a SKILL.md/README edit must never demand a /tmp verification script).
-_NON_CODE_VERIFY_EXTENSIONS = frozenset(
-    {".md", ".markdown", ".mdx", ".rst", ".txt", ".text", ".adoc", ".asciidoc", ".org", ".log", ".csv", ".tsv"}
-)
-_NON_CODE_VERIFY_FILENAMES = frozenset(
-    {"license", "licence", "notice", "authors", "contributors", "changelog", "codeowners"}
-)
-
 _FALSY_TOKENS = {"0", "false", "no", "off"}
 _TRUTHY_TOKENS = {"1", "true", "yes", "on"}
-
-
-def _is_non_code_path(raw: str) -> bool:
-    """True when a changed path is documentation/prose with nothing to verify."""
-    try:
-        p = Path(str(raw))
-    except Exception:
-        return False
-    suffix = p.suffix.lower()
-    return suffix in _NON_CODE_VERIFY_EXTENSIONS or (not suffix and p.name.lower() in _NON_CODE_VERIFY_FILENAMES)
 
 
 def _session_is_messaging_surface() -> bool:

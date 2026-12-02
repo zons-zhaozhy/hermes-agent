@@ -31,6 +31,28 @@ _VERIFY_SCHEMA_VERSION = 1
 _UNATTRIBUTED_RUNS: dict[tuple[str, str], tuple[str, str]] = {}
 _MAX_UNATTRIBUTED_RUNS = 256
 
+# Prose/data paths with no verifiable runtime behavior (mirror of the stop-side
+# filter in agent/verification_stop.py, which imports this copy): editing them
+# must NOT invalidate previously recorded verification evidence, otherwise any
+# docs/ledger commit after a passing run forces a redundant full re-verify turn.
+_NON_CODE_VERIFY_EXTENSIONS = frozenset(
+    {".md", ".markdown", ".mdx", ".rst", ".txt", ".text", ".adoc", ".asciidoc", ".org", ".log", ".csv", ".tsv"}
+)
+_NON_CODE_VERIFY_FILENAMES = frozenset(
+    {"license", "licence", "notice", "authors", "contributors", "changelog", "codeowners"}
+)
+
+
+def is_non_code_path(raw: Any) -> bool:
+    """True when a changed path is documentation/prose with nothing to verify."""
+    try:
+        p = Path(str(raw))
+    except (OSError, ValueError):
+        return False
+    suffix = p.suffix.lower()
+    return suffix in _NON_CODE_VERIFY_EXTENSIONS or (not suffix and p.name.lower() in _NON_CODE_VERIFY_FILENAMES)
+
+
 _INTERPRETERS = {"python", "python3", "py", "node", "bash", "sh", "ruby", "perl"}
 # Windows spells the same interpreters `python.exe` / `py.exe` (a venv's absolute Scripts path).
 _WINDOWS_EXE_SUFFIX_RE = re.compile(r"\.(?:exe|bat|cmd)$", re.IGNORECASE)
@@ -717,7 +739,10 @@ def mark_workspace_edited(
 
     sid = str(session_id or "default")
     root = _root_for(facts, cwd)
-    changed_paths = sorted({str(p) for p in (paths or []) if p})
+    # Prose-only edits (docs, ledgers, README...) never invalidate evidence.
+    changed_paths = sorted({str(p) for p in (paths or []) if p and not is_non_code_path(p)})
+    if not changed_paths:
+        return None
     edited_at = _utc_now()
 
     with _DB_LOCK, _transaction() as conn:
