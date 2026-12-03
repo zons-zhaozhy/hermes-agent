@@ -506,6 +506,30 @@ def _has_commit_evidence(response: str) -> bool:
                 or _NO_CODE_CHANGE_RE.search(response))
 
 
+def _declared_continue_nudge(attempt: int) -> dict:
+    """Contract: Postconditions: 返回「请示式/宣言式/推迟式收尾」的强制续跑指令。
+
+    写入分支与机器触发的零写入分支共用同一条指令——判定相同，处置相同。
+    """
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 你的收尾是请示式提问、宣言式假继续（宣布「继续/下一批」"
+            "却停轮）、或推迟式外推（把发现的问题宣布为「不列入本轮/单独立项/"
+            "留待后续」后停轮）。撤回收尾，但注意：宣布过的「下一步」不因被写下就成为欠下的"
+            "工作——它同样要过授权范围这一关。当轮授权范围 = 用户当轮原话里明确"
+            "要求产出的东西；分析、设计、评审、调研、可行性论证类请求不等于建造授权。"
+            "分支一（剩余步骤在范围内）：把可逆决策标注为假设后直接连做，跑完拿"
+            "真实结果收尾——顺带发现的缺陷属于当轮任务的一部分，可控可回滚就直接修完，"
+            "禁止以「单独立项/不列入本轮」外推（修复所需伴生文件——既有目录树内新增"
+            "测试/配置/脚本——属当轮任务一部分）。分支二（超出范围：新能力面=新应用/"
+            "新依赖/新开目录树，或方向级动作）：撤回该宣布，"
+            "改为「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作，不要执行它。"
+            "不可逆操作、凭据、付费同样停下请示。"
+        ),
+    }
+
+
 def _on_pre_verify(**kwargs) -> dict:
     """Contract: Preconditions: 回合以文本收尾（核心侧 changed_paths 可为空
     ——零写入回合经本回调的 pre_verify_zero_edit 声明同样咨询，
@@ -549,6 +573,17 @@ def _on_pre_verify(**kwargs) -> dict:
                     "引用用户原话说明后可保持停止。"
                 ),
             }
+        # 机器触发的回合（后台进程/心跳/压缩交接）没有人在场提问：宣布「继续/下一批」
+        # 却停轮，在这里同样是被放走的停轮。写入分支的两个判定照常咨询；人在说话的
+        # 零写入回合仍是回答，不走这条路。
+        if turn_is_machine(
+            str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+        ) and (_is_false_continue(tail) or _is_defer_pushout(tail)):
+            logger.warning(
+                "finish_guard: 机器触发回合零写入却宣布继续/推迟后停轮（attempt=%d），强制续跑",
+                attempt,
+            )
+            return _declared_continue_nudge(attempt)
         # A zero-edit turn is a question/status/explanation answer.  Prose gates such
         # as “needs a decision” or “mentions root fix” must not hide and rewrite it;
         # execution debt is the only zero-edit continuation owned here.  The one
@@ -576,23 +611,7 @@ def _on_pre_verify(**kwargs) -> dict:
         logger.warning(
             "finish_guard: pre_verify 拦截请示式/宣言式/推迟式收尾（attempt=%d），强制续跑", attempt
         )
-        return {
-            "action": "continue",
-            "message": (
-                "[finish_guard] 你的收尾是请示式提问、宣言式假继续（宣布「继续/下一批」"
-                "却停轮）、或推迟式外推（把发现的问题宣布为「不列入本轮/单独立项/"
-                "留待后续」后停轮）。撤回收尾，但注意：宣布过的「下一步」不因被写下就成为欠下的"
-                "工作——它同样要过授权范围这一关。当轮授权范围 = 用户当轮原话里明确"
-                "要求产出的东西；分析、设计、评审、调研、可行性论证类请求不等于建造授权。"
-                "分支一（剩余步骤在范围内）：把可逆决策标注为假设后直接连做，跑完拿"
-                "真实结果收尾——顺带发现的缺陷属于当轮任务的一部分，可控可回滚就直接修完，"
-                "禁止以「单独立项/不列入本轮」外推（修复所需伴生文件——既有目录树内新增"
-                "测试/配置/脚本——属当轮任务一部分）。分支二（超出范围：新能力面=新应用/"
-                "新依赖/新开目录树，或方向级动作）：撤回该宣布，"
-                "改为「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作，不要执行它。"
-                "不可逆操作、凭据、付费同样停下请示。"
-            ),
-        }
+        return _declared_continue_nudge(attempt)
     if _is_rootcause_hidden(final_response):
         logger.warning(
             "finish_guard: pre_verify 检测到根因宣称无根因陈述（attempt=%d），强制补述", attempt
