@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 _SUB_GUARD_NAMES = ("tool_blacklist", "four_axis", "pre_write", "duplicate_check", "source_write",
                     "patch_first", "coding_standards", "diff_debt", "casebook_gate", "batch_write",
                     "scope_gate", "groundbreaking_gate", "slow_search", "db_target_audit",
-                    "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern")
+                    "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
+                    "scratch_value")
 _LOADED: list[tuple[str, Any]] = []
 for _name in _SUB_GUARD_NAMES:
     try:
@@ -62,6 +63,7 @@ _ADVISORY_SUB_GUARDS = frozenset({
     "tool_blacklist", "four_axis", "pre_write", "duplicate_check", "source_write", "patch_first",
     "coding_standards", "diff_debt", "casebook_gate", "batch_write", "groundbreaking_gate",
     "slow_search", "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
+    "scratch_value",
 })
 
 # 事前注入段:六个子护栏与必败黑名单此前只有拦截、无前置提示——实测同一轮里
