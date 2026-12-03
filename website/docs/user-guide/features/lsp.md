@@ -331,6 +331,17 @@ lsp:
   # clamped to 30 so a sweep can never reap a client mid-operation.
   idle_timeout: 600
 
+  # Resident-memory ceiling for one language-server process (MB). A server
+  # above it is replaced on the next sweep — but only while no edit check or
+  # diagnostics request is using it, so a running check never sees its server
+  # die. The replacement starts on the next relevant file operation (about
+  # 1–3 s for pyright on a large monorepo). Idle reaping alone does not bound
+  # memory: with several sessions taking turns in one workspace the server is
+  # never idle, and it keeps every type it has ever loaded (a pyright that
+  # never went idle reached 1.8 GB in 44 minutes on a large monorepo).
+  # Set to 0 to disable.
+  max_rss_mb: 1024
+
   # Per-server overrides (all optional).
   servers:
     pyright:

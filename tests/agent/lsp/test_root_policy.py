@@ -5,6 +5,7 @@ pre-write / post-write entry points, never through the helpers.
 """
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -87,6 +88,10 @@ def test_warmup_timeout_applies_to_cold_root_only(tmp_path, monkeypatch):
         workspace_folders = (str(repo),)
         state = "running"
         is_running = True
+
+        @contextlib.asynccontextmanager
+        async def session(self):
+            yield self
 
         async def open_file(self, *_a, **_k):
             return 1

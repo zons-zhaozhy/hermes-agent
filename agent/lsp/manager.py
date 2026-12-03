@@ -33,6 +33,7 @@ logger = logging.getLogger("agent.lsp.manager")
 DEFAULT_IDLE_TIMEOUT = 600  # seconds; servers idle for >10min get reaped
 _DELTA_BASELINE_CAP = 256  # per-file pre-write snapshots; paths never written again would otherwise live forever (#62950)
 MIN_IDLE_TIMEOUT = 30  # floor for config values; must exceed any per-op wait budget
+DEFAULT_MAX_RSS_MB = 1024  # a server process above this is replaced once no caller holds it; 0 disables
 
 _Key = tuple[str, str]
 _Diags = list[dict[str, Any]]
@@ -145,6 +146,7 @@ class LSPService:
         init_overrides: Optional[dict[str, dict[str, Any]]] = None,
         disabled_servers: Optional[list[str]] = None,
         idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
+        max_rss_mb: float = DEFAULT_MAX_RSS_MB,
         extra_servers: Optional[list[ServerDef]] = None,
         broken_retry_seconds: float = 0.0,
         warmup_timeout: float = 0.0,
@@ -160,6 +162,7 @@ class LSPService:
         self._init_overrides = init_overrides or {}
         self._disabled_servers = set(disabled_servers or [])
         self._idle_timeout = idle_timeout
+        self._max_rss_bytes = max(0.0, max_rss_mb) * 1024 ** 2
         self._extra_servers: list[ServerDef] = list(extra_servers or [])
         self._broken_retry = max(0.0, broken_retry_seconds)
         self._warmup_timeout = max(0.0, warmup_timeout)
@@ -187,7 +190,7 @@ class LSPService:
         self._delta_baseline: dict[str, _Diags] = {}
         self._edit_checks = EditChecks()  # loop-thread state of start_edit_check
 
-        if self._enabled and self._idle_timeout > 0:
+        if self._enabled and (self._idle_timeout > 0 or self._max_rss_bytes > 0):
             self._loop.run(self._start_idle_reaper(), timeout=2.0)
 
     @classmethod
@@ -224,6 +227,7 @@ class LSPService:
                             if isinstance(c.get("initialization_options"), dict)},
             disabled_servers=[n for n, c in servers.items() if c.get("disabled")],
             idle_timeout=idle_timeout,
+            max_rss_mb=_float_or(lsp_cfg.get("max_rss_mb"), DEFAULT_MAX_RSS_MB),
             extra_servers=custom_servers(servers),
             broken_retry_seconds=_float_or(lsp_cfg.get("broken_retry_seconds"), 0.0),
             warmup_timeout=_float_or(lsp_cfg.get("warmup_timeout"), 0.0),
@@ -512,6 +516,7 @@ class LSPService:
             "install_strategy": self._install_strategy, "clients": clients, "broken": broken,
             "disabled_servers": sorted(self._disabled_servers),
             "broken_retry_seconds": self._broken_retry, "warmup_timeout": self._warmup_timeout,
+            "max_rss_mb": self._max_rss_bytes / 1024 ** 2,
             "exclude_roots": list(self._exclude_roots) if self._exclude_roots is not None else "INVALID",
             "trusted_workspaces": list(self._trusted_workspaces), "untrusted_skipped": untrusted,
         }
@@ -535,6 +540,17 @@ class LSPService:
         client = await self._get_or_spawn(file_path)
         if client is None:
             return None
+        async with client.session():
+            return await self._open_and_wait_holding(client, file_path, snapshot, budget)
+
+    async def _open_and_wait_holding(self, client: LSPClient, file_path: str, snapshot: bool,
+                                     budget: Optional[float]) -> Optional[_Diags]:
+        """Body of :func:`_open_and_wait_async`, run while the caller holds ``client``.
+
+        Contract:
+          Preconditions: ``client`` is held by the caller for the whole call.
+          Postconditions: the return value is the one :func:`_open_and_wait_async` documents.
+        """
         try:
             srv = self._server_for(file_path)
             version = await client.open_file(file_path, language_id=language_id_for(file_path, srv))
@@ -544,11 +560,11 @@ class LSPService:
                 file_path, version, mode=self._wait_mode,
                 timeout=budget if budget is not None else self._wait_timeout,
             )
-        except Exception as e:
+        except Exception as e:  # health: allow BLE001 -- a failed check must degrade to "no verdict", not break the edit that triggered it
             if snapshot:
-                logger.debug("snapshot open/wait failed: %s", e)
+                logger.warning("snapshot open/wait failed: %s", e)
             else:
-                logger.debug("open/wait failed for %s: %s", file_path, e)
+                logger.warning("open/wait failed for %s: %s", file_path, e)
             return None
         self._touch(client)
         return list(client.diagnostics_for(file_path, fresh_only=True)) if fresh else None
@@ -674,7 +690,8 @@ class LSPService:
         self._idle_reaper_task = asyncio.create_task(self._idle_reaper_loop())
 
     async def _idle_reaper_loop(self) -> None:
-        interval = min(60.0, self._idle_timeout)
+        # Both criteria are off ⇒ the loop is never started; a zero idle timeout means "off", not "now".
+        interval = min(60.0, self._idle_timeout) if self._idle_timeout > 0 else 60.0
         while True:
             await asyncio.sleep(interval)
             try:
@@ -686,7 +703,7 @@ class LSPService:
                 logger.debug("LSP idle reaper sweep error: %s", e)
 
     async def _reap_idle_once(self) -> None:
-        cutoff = time.time() - self._idle_timeout
+        cutoff = time.time() - self._idle_timeout if self._idle_timeout > 0 else -math.inf
         with self._state_lock:
             idle_keys = [key for key in self._clients if self._last_used.get(key, 0) < cutoff]
             clients = [self._clients.pop(key) for key in idle_keys]
@@ -698,6 +715,32 @@ class LSPService:
         # Externally deleted project roots (rm -rf, a worktree removed by another process) never go
         # idle from the server's point of view — tsserver keeps its multi-GiB heap for a tree that is gone.
         await self._detach_roots(lambda folder: not os.path.isdir(folder), reason="workspace root deleted")
+        await self._recycle_oversized_once()
+
+    async def _recycle_oversized_once(self) -> None:
+        """Replace clients whose server process outgrew ``max_rss_mb`` while no caller holds them.
+
+        A server that never goes idle (several sessions taking turns in one root) keeps every type it
+        has ever loaded.  Measuring and removing happen in one synchronous step on the loop thread:
+        a caller that acquires the pair afterwards gets the replacement, never the dying process.
+
+        Contract:
+          Postconditions: every client removed from ``_clients`` by this call had
+          ``rss_bytes() > _max_rss_bytes`` and was quiescent at removal time; held clients and
+          clients with a request in flight are never removed.
+        """
+        oversized: list[LSPClient] = []
+        if self._max_rss_bytes > 0:
+            with self._state_lock:
+                for key, client in list(self._clients.items()):
+                    rss = client.rss_bytes() if client.quiescent() else None
+                    if rss is not None and rss > self._max_rss_bytes:
+                        del self._clients[key]
+                        self._last_used.pop(key, None)
+                        oversized.append(client)
+        if oversized:
+            eventlog.log_released([(c.server_id, c.workspace_root) for c in oversized], "memory limit")
+            await asyncio.gather(*(client.shutdown() for client in oversized), return_exceptions=True)
 
     def release_workspace(self, workspace_root: str) -> int:
         """Shut down the clients serving ``workspace_root`` or any root beneath it; returns how many.

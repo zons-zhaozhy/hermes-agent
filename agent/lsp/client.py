@@ -173,6 +173,10 @@ class LSPClient:
         self._cleanup_lock = asyncio.Lock()
         self._next_id: int = 0
         self._pending: dict[int, asyncio.Future] = {}
+        # Callers (edit checks, synchronous diagnostics) that are working through this client right
+        # now.  A memory recycle must leave a held client alone: its caller would otherwise see a
+        # dead server and mark the workspace broken.
+        self._active = 0
 
         # Server → client requests; anything else gets method-not-found.  Capability (un)registration
         # and diagnostic refresh are acknowledged but not acted on: we re-pull on every touch anyway.
@@ -218,6 +222,42 @@ class LSPClient:
         )
 
     # ---- lifecycle ----
+
+    @contextlib.asynccontextmanager
+    async def session(self):
+        """Hold the client for the duration of one caller's round trips.
+
+        Contract:
+          Postconditions: ``_active`` is one higher inside the block and restored on exit, whether
+          the block returns or raises.
+        """
+        self._active += 1
+        try:
+            yield self
+        finally:
+            self._active -= 1
+
+    def quiescent(self) -> bool:
+        """No caller holds the client and no request awaits its response."""
+        return self._active == 0 and not self._pending
+
+    def rss_bytes(self) -> Optional[int]:
+        """Resident size of the server process; ``None`` when it is gone or cannot be read.
+
+        Contract:
+          Postconditions: the result is ``None`` or the current ``rss`` of ``self._proc`` in bytes.
+        """
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return None
+        try:
+            import psutil
+        except ImportError:  # no build for this platform
+            return None
+        try:
+            return psutil.Process(proc.pid).memory_info().rss
+        except psutil.Error:  # the process exited between the check and the query
+            return None
 
     async def start(self) -> None:
         """Spawn + initialize handshake.  On failure the process is killed and state is ``"error"``; re-call to retry."""

@@ -199,6 +199,18 @@ async def _check(svc: LSPService, abs_path: str, baseline_text: Optional[str], p
     client = await svc._get_or_spawn(abs_path)
     if client is None:
         return None
+    async with client.session():
+        return await _check_holding(svc, client, abs_path, baseline_text, post_text, budget)
+
+
+async def _check_holding(svc: LSPService, client: Any, abs_path: str, baseline_text: Optional[str],
+                         post_text: Optional[str], budget: float) -> Optional[_Diags]:
+    """Body of :func:`_check`, run while the caller holds ``client`` (see ``LSPClient.session``).
+
+    Contract:
+      Preconditions: ``client`` is held by the caller for the whole call.
+      Postconditions: the return value is the one :func:`_check` documents (``None`` = no verdict).
+    """
     srv = svc._server_for(abs_path)
     server_id = srv.server_id if srv is not None else "lsp"
     language_id = language_id_for(abs_path, srv)
