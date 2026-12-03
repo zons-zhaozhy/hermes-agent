@@ -247,9 +247,11 @@ _VERBATIM_SYSTEM = (
 )
 
 
-# 派发器给单个 pre_verify 回调的预算是 5s，超时=无判定放行且白等；本检查自己留 1s 余量，
-# 到点未返回的判定按「判不出」处理，不去撞派发器的期限。
-_JUDGE_DEADLINE_SECS = 4.0
+# 派发器预算是 plugins.hook_callback_timeout（默认 30s）；本回调内几次判定共用一个期限，
+# 留足余量不去撞派发器。真机标定（2026-12-04，zai glm-5.3-flash）：单次判定稳态 0.8~1.5s，
+# 停轮合法性闸门两步串行 3.0~3.1s；进程首次判定 ~8.5s（一次性 logprobs 探测回退）。
+# 到点未返回的判定按「判不出」处理。
+_JUDGE_DEADLINE_SECS = 10.0
 _JUDGE_THREAD_PREFIX = "finish-guard-judge"
 
 
