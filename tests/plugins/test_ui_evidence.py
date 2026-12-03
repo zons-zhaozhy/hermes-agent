@@ -151,3 +151,14 @@ def test_hard_assertion_undeclared_role_pass_through(tmp_path: Path) -> None:
         json.dumps({"staff": ["键盘"]}), encoding="utf-8")
     w = {"role": "public", "assertions": [{"claim": "渲染正常", "result": "pass"}]}
     assert ue._hard_assertion_defect(0, w, tmp_path) is None  # 期望: 未声明 role 不执法
+
+
+def test_dom_anchor_skipped_for_local_file_page() -> None:
+    """Contract: 本地静态文件页面(file://)不加载构建产物, dom 锚不适用; 时间锚与截图锚仍由调用方执法。"""
+    refs = [({"index-abc.js"}, False)]
+    local = {"url": "file:///repo/docs/one-pager.html", "dom_assets": []}
+    assert ue._validate_dom_assets(0, local, refs) is None  # 期望: 不因脚本列表为空判缺陷
+    missing_url = {"url": "http://127.0.0.1:8130/experiments", "dom_assets": []}
+    assert ue._validate_dom_assets(0, missing_url, refs) is not None  # 期望: 应用页面仍须带脚本列表
+    local_with_assets = {"url": "file:///repo/dist/index.html", "dom_assets": ["index-zzz.js"]}
+    assert ue._validate_dom_assets(0, local_with_assets, refs) is not None  # 期望: 填了脚本列表就照常对账

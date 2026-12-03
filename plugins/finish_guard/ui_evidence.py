@@ -364,6 +364,10 @@ def _validate_dom_assets(idx: int, w: dict,
     """
     if not asset_refs:
         return None
+    if not w.get("dom_assets") and str(w.get("url") or "").startswith("file://"):
+        # 本地静态文件页面(单文件文档、无构建步骤)不加载构建产物, dom 锚不适用;
+        # 时间锚与截图锚仍由调用方逐条执法。填了脚本列表则照常对账。
+        return None
     if all(stale for _, stale in asset_refs):
         return ("构建产物 index.html mtime 早于 UI 源文件"
                 "——改码后未重建, 页面跑的是旧产物")
