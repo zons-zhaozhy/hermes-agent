@@ -12,12 +12,15 @@ def test_rule_stays_bounded_and_names_delivery_scope() -> None:
 
 
 def test_rule_stops_only_for_major_irreversible_decisions() -> None:
-    """Only high-impact ambiguity may stop execution."""
-    for term in ("不可逆", "高成本", "对外承诺", "数据结构", "架构方向"):
+    """Only the four user-owned categories may stop execution, via the clarify tool."""
+    for term in ("花钱", "对外承诺", "不可逆", "凭据"):
         assert term in _INTERVIEW_RULE
-    assert "必须先确认：" in _INTERVIEW_RULE
-    assert "一次列完" in _INTERVIEW_RULE
+    assert "clarify" in _INTERVIEW_RULE
+    assert "不要写成纯文本" in _INTERVIEW_RULE
     assert "推荐方案" in _INTERVIEW_RULE
+    # 旧口径把架构选型/高成本当停轮理由——那正是「不该停却停下」的根源，不得回流
+    assert "架构方向" not in _INTERVIEW_RULE
+    assert "高成本" not in _INTERVIEW_RULE
 
 
 def test_rule_researches_facts_and_continues_on_reversible_choices() -> None:
@@ -25,7 +28,8 @@ def test_rule_researches_facts_and_continues_on_reversible_choices() -> None:
     assert "代码、配置、文档和数据" in _INTERVIEW_RULE
     assert "能查到的事实不问用户" in _INTERVIEW_RULE
     assert "假设：" in _INTERVIEW_RULE
-    assert "随后继续执行" in _INTERVIEW_RULE
+    assert "立即执行" in _INTERVIEW_RULE
+    assert "不得以「必须先确认」停下" in _INTERVIEW_RULE
 
 
 def test_rule_keeps_decision_package_requirements() -> None:

@@ -353,6 +353,9 @@ def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict
     from plugins._message_intent import standing_user_words
 
     if _user_asked_verbatim(standing_user_words(str(session_id or "")), deadline):
+        from plugins._shared_state import get_session_state
+
+        get_session_state(str(session_id or ""), "finish_guard")["verbatim_this_turn"] = True
         return {}
     logger.warning(
         "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt
@@ -363,6 +366,171 @@ def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict
             "[finish_guard] 拍板请求没带你自己的建议：列了方案却没说选哪个、为什么。"
             "重写收尾：讲清现状和为什么要用户决定、每个方案怎么做/代价/风险，"
             "再写明你建议选哪个、理由是什么、你有多大把握，以及不回复时的默认动作。"
+        ),
+    }
+
+
+# 停轮合法性闸门（两步语义判定，零词表——用户 0915/1028/1203 三次否决枚举式意图判断）。
+# 第一步判「这条回复是否在把决定权交还用户、等用户选/确认/回复后才继续」；第二步判
+# 「所请事项是否属于必须由用户决定的类别」。两步共用一个期限；任一判不出 → 不动（fail-open）。
+_IS_STOP_SYSTEM = (
+    "你是回复形态审查员。下面这段 AI 助手的最终回复，是否在把手头的决定权交还给用户、"
+    "要等用户选择/确认/授权/回复之后才继续执行？——例如请求拍板、请求确认、请求授权、"
+    "列出方案让用户选、说「等你回复」「你定」「要不要我继续」。"
+    "以下不算：正常汇报结果后结束；用户问了问题、助手回答；向用户索要一个事实值"
+    "（端口、路径、环境名）而非决定；用户明确要求原样照录的文本。"
+    "只回答 JSON：{\"is_stop\": true} 或 {\"is_stop\": false}"
+)
+# 第二步口径与 SOUL.md「仅真花钱、对外承诺、不可逆事项可停轮等拍板」一致。
+_NEEDS_USER_SYSTEM = (
+    "你是停轮合法性审查员。下面这段 AI 最终回复在向用户请求拍板、授权或确认后才动手。"
+    "判断它所请的事项是否属于必须由用户决定的类别：花钱、对外承诺或对外发布、"
+    "不可逆操作（删除/覆盖不可恢复数据、生产库写入）、凭据。"
+    "可回滚的工程动作——代码重构、架构选型、配置调整、方案定稿、可重跑的任务、"
+    "往测试库写可按前缀整批删除的测试数据——不属于。"
+    "只回答 JSON：{\"needs_user\": true} 或 {\"needs_user\": false}"
+)
+
+
+def _judge_bool_once(system: str, key: str, text: str):
+    """一次单键语义判定。
+
+    Contract:
+      Preconditions: system 非空且要求输出含 key 的 JSON；text 非空
+      Postconditions: 返回 TypedDecision；绝不 raise（判定通道故障 → verdict=None）
+    """
+    from plugins._llm_judge import llm_decision_typed
+
+    return llm_decision_typed(task="reply_side_guards", system=system, text=text[:4000], true_key=key)
+
+
+def _judge_within(system: str, key: str, text: str, deadline: float) -> Optional[bool]:
+    """在 deadline 内取一次判定结果。
+
+    Contract:
+      Preconditions: deadline 为 time.monotonic() 时间点
+      Postconditions: True/False/None；到期即返回；绝不 raise
+    """
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
+    try:
+        return _wait_hit(pool.submit(_judge_bool_once, system, key, text), deadline)
+    finally:
+        pool.shutdown(wait=False)
+
+
+def _turn_used_clarify(session_id: str) -> bool:
+    """本回合是否已实际调用 clarify 选项工具（经 post_tool_call 留痕）。
+
+    Contract:
+      Preconditions: session_id 非空
+      Postconditions: 只读；绝不 raise
+    """
+    from plugins._shared_state import get_session_state
+
+    return get_session_state(session_id, "finish_guard").get("clarify_this_turn") is True
+
+
+def _verbatim_this_turn(session_id: str) -> bool:
+    """本回合「用户要求原样照录」是否已由 _no_advice_nudge 判真（复用，不重判）。
+
+    Contract:
+      Preconditions: session_id 非空
+      Postconditions: 只读；绝不 raise
+    """
+    from plugins._shared_state import get_session_state
+
+    return get_session_state(session_id, "finish_guard").get("verbatim_this_turn") is True
+
+
+def on_clarify_used(**kwargs: Any) -> None:
+    """post_tool_call 观察者：clarify 调用即记本回合已走选项渠道。
+
+    Contract:
+      Preconditions: kwargs 含 tool_name 与 session_id/task_id
+      Postconditions: 仅 tool_name=clarify 时写会话状态；异常只记日志不外抛
+    """
+    from plugins._shared_state import get_session_state
+
+    try:
+        if kwargs.get("tool_name") != "clarify":
+            return
+        sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+        if sid:
+            get_session_state(sid, "finish_guard")["clarify_this_turn"] = True
+    except Exception:
+        logger.exception("finish_guard on_clarify_used failed")
+
+
+def _reset_clarify_mark(**kwargs: Any) -> None:
+    """pre_llm_call：新回合开始清掉上一回合的 clarify / 照录留痕。
+
+    Contract:
+      Preconditions: kwargs 含 session_id/task_id
+      Postconditions: 只清本插件命名空间两个键；异常只记日志不外抛
+    """
+    try:
+        sid = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+        if sid:
+            from plugins._shared_state import get_session_state
+
+            st = get_session_state(sid, "finish_guard")
+            st.pop("clarify_this_turn", None)
+            st.pop("verbatim_this_turn", None)
+    except Exception:
+        logger.exception("finish_guard _reset_clarify_mark failed")
+
+
+def _stop_legitimacy_nudge(
+    text: str, attempt: int, session_id: object, deadline: Optional[float] = None,
+) -> dict:
+    """停轮合法性闸门：回复在等用户决定时，核「理由是否成立」与「是否走了选项渠道」。
+
+    Contract:
+      Preconditions: text 为本回合最终回复, attempt 为续跑次数
+      Postconditions: 不是停轮 / 判不出 / 用户要求照录 / 已走 clarify → {}；
+                      所请事项可自行决断 → 强制续跑并标注假设；
+                      真须用户决定但未调 clarify → 强制改为 clarify 调用；绝不 raise
+    """
+    if not text:
+        return {}
+    deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
+    sid = str(session_id or "")
+    if _verbatim_this_turn(sid):
+        return {}
+    is_stop = _judge_within(_IS_STOP_SYSTEM, "is_stop", text, deadline)
+    if is_stop is not True:
+        return {}
+    needs_user = _judge_within(_NEEDS_USER_SYSTEM, "needs_user", text, deadline)
+    if needs_user is None:
+        return {}
+    if not needs_user:
+        logger.warning(
+            "finish_guard: 以拍板信号停轮但所请事项可自行决断（attempt=%d），强制续跑", attempt,
+        )
+        return {
+            "action": "continue",
+            "message": (
+                "[finish_guard] 你以「必须先确认」停轮，但所请事项是可回滚的工程决定"
+                "（重构/选型/配置/方案定稿/测试库可整批删除的数据），不属于花钱、对外承诺、"
+                "不可逆、凭据四类——这类决定由你自己做。撤回停轮：写明「假设：xxx」及依据，"
+                "按你的建议方案直接执行，拿真实结果收尾；真正的花钱/对外/不可逆/凭据事项"
+                "才停下请用户决定。"
+            ),
+        }
+    if _turn_used_clarify(sid):
+        return {}
+    logger.warning(
+        "finish_guard: 真须用户决定的事项以纯文本停轮、未走 clarify 选项工具（attempt=%d），"
+        "强制改为 clarify 调用", attempt,
+    )
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 这项确实要用户决定，但你用的是纯文本停轮——用户得自己敲一段话"
+            "回复，没有可点选的选项。改为调用 clarify 工具：questions 里一题，"
+            "question 写现状与为什么要用户决定，choices 按你建议的方案排在前（第一个是你"
+            "推荐的），每个选项自带做法/代价/风险；header 留空，multi_select=false。"
+            "调用后停轮等用户选项，不要再写「必须先确认」长文本。"
         ),
     }
 
@@ -476,7 +644,9 @@ def _on_pre_tool_call(**kwargs) -> dict:
             "脚本）：可逆决定标注「假设：xxx」后直接连做，不要问。范围外动作"
             "（新能力面：新应用/新依赖/新开目录树、方向级动作），以及不可逆操作"
             "（删除/覆盖/发布/生产库）、凭据、付费："
-            "不得自行开工——以「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作。"
+            "不得自行开工——真须用户决定的事项（花钱/对外/不可逆/凭据）调用 clarify 工具："
+            "questions 一题，question 写现状与为什么要用户决定，choices 按你建议的方案排在前，"
+            "每个选项自带做法/代价/风险，不回复的默认动作写进 question。"
             "重新组织你的下一步行动，不要再问。" + stall_hint
         ),
     }
@@ -524,7 +694,9 @@ def _declared_continue_nudge(attempt: int) -> dict:
             "禁止以「单独立项/不列入本轮」外推（修复所需伴生文件——既有目录树内新增"
             "测试/配置/脚本——属当轮任务一部分）。分支二（超出范围：新能力面=新应用/"
             "新依赖/新开目录树，或方向级动作）：撤回该宣布，"
-            "改为「必须先确认：」列出该项（现状、为什么要用户决定、各方案怎么做/代价/风险）+你的建议与理由+不回复时的默认动作，不要执行它。"
+            "真须用户决定的事项（花钱/对外/不可逆/凭据）调用 clarify 工具：questions 一题，"
+            "question 写现状与为什么要用户决定，choices 按你建议的方案排在前，每个选项自带"
+            "做法/代价/风险，不回复的默认动作写进 question；不要执行它。"
             "不可逆操作、凭据、付费同样停下请示。"
         ),
     }
@@ -610,12 +782,17 @@ def _on_pre_verify(**kwargs) -> dict:
                     "中引用完成证据或用户原话说明后可以停轮。"
                 ),
             }
+        # 人在说话的回合：以拍板信号停轮 → 核停轮合法性（可自行决断的强制续跑；真须用户
+        # 决定的必须走 clarify 选项工具）。排在手上任务判定之后：先还任务债，再核停轮。
         # A zero-edit turn is a question/status/explanation answer.  Prose gates such
         # as “needs a decision” or “mentions root fix” must not hide and rewrite it;
         # execution debt is the only zero-edit continuation owned here.  The one
         # exception is the decision ask itself: asking before any edit is the common
         # form, and it has to carry the assistant's own advice.
-        return _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
+        advice = _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
+        if advice:
+            return advice
+        return _stop_legitimacy_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
     from . import ui_evidence
     l4 = ui_evidence.check(changed_paths, attempt, _MAX_PRE_VERIFY_NUDGES)
     if l4:
@@ -670,6 +847,9 @@ def _on_pre_verify(**kwargs) -> dict:
     nudge = _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
     if nudge:
         return nudge
+    stop_nudge = _stop_legitimacy_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
+    if stop_nudge:
+        return stop_nudge
     # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾
     if code_changed and not _has_commit_evidence(final_response):
         logger.warning(
@@ -735,7 +915,9 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("pre_verify", _on_pre_verify)
     ctx.register_hook("pre_llm_call", _note_turn)
+    ctx.register_hook("pre_llm_call", _reset_clarify_mark)
     ctx.register_hook("transform_llm_output", _transform_llm_output)
+    ctx.register_hook("post_tool_call", on_clarify_used)
     from . import todo_debt
     ctx.register_hook("post_tool_call", todo_debt.on_todo_write)
     ctx.register_hook("pre_llm_call", todo_debt.on_session_open)

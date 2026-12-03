@@ -31,6 +31,7 @@ from typing import Any, Optional
 
 from plugins._llm_judge import llm_judge_bool
 from plugins._shared_state import get_session_state
+from plugins.guards.tool_classification import FILE_WRITE_TOOLS as _SOFT_WRITE_TOOLS
 # 用户侧合并判定：challenge/decision 一次调用（唯一出入口收拢）。
 # 延迟导入：避免插件间循环依赖；yinyang 未启用时 judge_user_side 不可用，
 # 此时本插件回退独立判定（llm_judge_bool 原路径）。
@@ -513,6 +514,10 @@ def on_pre_llm_call(**kwargs) -> Optional[dict[str, Any]]:
         # 动作；重大但可回滚的决策降级为非阻断提醒——模型自行做结构性自审，
         # 子代理只在必要时用。判定通道故障（None）同样不冻结。
         if _is_irreversible(text) is not True:
+            # 可回滚的重大决策不冻结（1103 用户令），但提醒不能等于被忽略：置 soft_armed，
+            # 首次写操作拦一次，要求派审查或做结构性自审后才继续（只拦一次，不逼子代理）。
+            st["soft_armed"] = True
+            st["soft_nudged"] = False
             return {"context": _REMINDER}
         st["armed"] = True
         return {"context": _REMINDER}
@@ -617,6 +622,51 @@ def _disarm_on_review_dispatch(kwargs: dict) -> None:
         )
 
 
+_SOFT_BLOCK_MSG = (
+    "[DevilAdvocateAudit 提醒升级] 本会话有重大方案（{tool_name} 是其后第一次写操作），"
+    "尚未见反方视角。二选一后继续：①delegate_task 派一个只读反方审查子代理审该方案"
+    "（goal 含「反方审查/挑漏洞」语义）；②不派子代理——在动手前先输出一段结构性自审："
+    "结论、最主要的反对意见（谁会反对、为什么）、风险清单及应对，再继续执行。"
+    "本拦截只出现一次。"
+)
+
+
+def _soft_disarm_on_review_dispatch(kwargs: dict) -> None:
+    """审查委派派发即解除 soft_armed（与 armed 的正门回执同构）。
+
+    Contract:
+      Preconditions: kwargs 为 delegate_task 的 pre_tool_call 参数
+      Postconditions: 仅委派目标语义判定为反方审查时清 soft_armed；绝不 raise（调用方兜底）
+    """
+    sid = kwargs.get("session_id", "") or kwargs.get("task_id", "")
+    if not sid:
+        return
+    if _goal_has_review_marker(_extract_delegate_goals(kwargs.get("args"))):
+        st = get_session_state(sid, _NAMESPACE)
+        st["soft_armed"] = False
+        st["soft_nudged"] = True
+
+
+def _soft_nudge(tool_name: str, args: Any, kwargs: dict) -> Optional[dict[str, Any]]:
+    """soft_armed：可回滚重大决策的首次写操作拦一次（不逼子代理，自审亦可）。
+
+    Contract:
+      Preconditions: tool_name 为待执行工具名；kwargs 含 session_id/task_id
+      Postconditions: 非写工具或已拦过 → None；否则置 soft_nudged 并返回 block 指令，
+                     每会话至多返回一次；绝不 raise（调用方兜底）
+    """
+    if tool_name not in _SOFT_WRITE_TOOLS:
+        return None
+    sid = kwargs.get("session_id", "") or kwargs.get("task_id", "")
+    if not sid:
+        return None
+    st = get_session_state(sid, _NAMESPACE)
+    if not st.get("soft_armed") or st.get("soft_nudged"):
+        return None
+    st["soft_nudged"] = True
+    return {"action": "block", "message": _SOFT_BLOCK_MSG.format(tool_name=tool_name)}
+
+
 def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     """armed（重大决策未审）时对非 delegate 工具发 block 强制先过反方审查。
 
@@ -631,7 +681,17 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
     tool_name = str(kwargs.get("tool_name", ""))
     if tool_name in {"delegate_task", "delegate"}:
         _disarm_on_review_dispatch(kwargs)
+        try:
+            _soft_disarm_on_review_dispatch(kwargs)
+        except Exception:
+            logger.warning("devil-advocate-audit soft disarm failed", exc_info=True)
         return None  # 正门：反方审查委派本身放行（异常路径也保持可达）
+    try:
+        soft = _soft_nudge(tool_name, kwargs.get("args"), kwargs)
+        if soft:
+            return soft
+    except Exception as e:
+        logger.warning("devil-advocate-audit soft nudge failed: %s", e, exc_info=True)
     try:
         st = _armed_gate_state(kwargs)
         if st is None:
