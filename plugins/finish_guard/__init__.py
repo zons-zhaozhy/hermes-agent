@@ -584,6 +584,32 @@ def _on_pre_verify(**kwargs) -> dict:
                 attempt,
             )
             return _declared_continue_nudge(attempt)
+        # 人在说话的回合：插话提问得到回答后，若这个会话还有没做完的派活
+        # （standing_work_order），答完一句就停轮同样是放走的停轮——插话
+        # 不改变手上的任务。纯聊天会话没有派活记录，不受影响。
+        work_order = ""
+        if not turn_is_machine(
+            str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+        ):
+            from plugins import _message_intent as intent
+
+            work_order = intent.standing_work_order(
+                str(kwargs.get("session_id") or kwargs.get("task_id") or ""))
+        if work_order:
+            logger.warning(
+                "finish_guard: 用户插话得到回答后停轮，但会话尚有手上任务未完"
+                "（attempt=%d），强制续跑", attempt
+            )
+            return {
+                "action": "continue",
+                "message": (
+                    "[finish_guard] 用户中途插话的问题你已回答，但这个会话手上的"
+                    f"任务还没做完（任务原话：{work_order[:160]}）。回到该任务"
+                    "继续执行：先做与该插话相关的核验，再把任务往前推进，拿真实"
+                    "结果收尾。若该任务确实已经全部完成，或用户已明确叫停，在回复"
+                    "中引用完成证据或用户原话说明后可以停轮。"
+                ),
+            }
         # A zero-edit turn is a question/status/explanation answer.  Prose gates such
         # as “needs a decision” or “mentions root fix” must not hide and rewrite it;
         # execution debt is the only zero-edit continuation owned here.  The one

@@ -78,8 +78,11 @@ def record_turn_intent(session_id: str, message: str) -> None:
 
     Contract:
       Postconditions: writes ``turn_is_machine``; on a human turn also rewrites
-        ``standing_user_words`` and ``turn_is_engineering``; on failure the previous values
-        stay and the miss is logged as a warning.
+        ``standing_user_words`` and ``turn_is_engineering``; a human message carrying
+        engineering-action intent additionally rewrites ``standing_work_order`` (the
+        session's task on hand), while a bare question leaves it untouched — an
+        interjection must not erase what the session is working on; on failure the
+        previous values stay and the miss is logged as a warning.
     """
     try:
         state = _state(session_id)
@@ -89,7 +92,10 @@ def record_turn_intent(session_id: str, message: str) -> None:
             return
         state["turn_is_machine"] = False
         state["standing_user_words"] = text
-        state["turn_is_engineering"] = has_engineering_intent(text)
+        engineering = has_engineering_intent(text)
+        state["turn_is_engineering"] = engineering
+        if engineering:
+            state["standing_work_order"] = text
     except Exception:  # 状态写不进去时下游闸门按「工程话题」照常执法
         logger.warning("record_turn_intent: could not store turn intent", exc_info=True)
 
@@ -118,6 +124,23 @@ def standing_user_words(session_id: str) -> str:
         return str(_state(session_id).get("standing_user_words") or "")
     except Exception:
         logger.warning("standing_user_words: could not read turn intent", exc_info=True)
+        return ""
+
+
+def standing_work_order(session_id: str) -> str:
+    """The session's task on hand: the last human message that carried action intent.
+
+    Bare questions and machine payloads never overwrite it — an interjection in the
+    middle of a task must not erase what the session is working on.
+
+    Contract:
+      Postconditions: returns the stored work order, or "" when none was ever recorded
+        or the state is unreadable.
+    """
+    try:
+        return str(_state(session_id).get("standing_work_order") or "")
+    except Exception:
+        logger.warning("standing_work_order: could not read turn intent", exc_info=True)
         return ""
 
 
