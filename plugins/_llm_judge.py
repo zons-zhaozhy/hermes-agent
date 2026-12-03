@@ -414,6 +414,39 @@ def _hard_judge_failure(exc: BaseException) -> bool:
     ))
 
 
+def _credentials_unavailable(exc: BaseException) -> bool:
+    """凭据池此刻无可用凭据——不是判定端点故障，不计失败、不熔断。
+
+    实录（2026-12-03）：zai 五小时用量上限 429 → 池把唯一 GLM_API_KEY 标 exhausted →
+    辅助调用抛 AuxiliaryClientUnavailable。它被当普通失败累计，熔断退避到 1h 上限，
+    failure #22→#24；期间所有语义判定静默 fail-open。池里有凭据回来了就该立刻能判。
+
+    Contract:
+      Postconditions: 只看异常类型名，永不 raise 且无副作用。
+    """
+    return type(exc).__name__ == "AuxiliaryClientUnavailable"
+
+
+_CRED_UNAVAILABLE_LOG_EVERY_SECONDS = 60.0
+_CRED_UNAVAILABLE_LAST_LOG: dict[str, float] = {}
+
+
+def _note_credentials_unavailable(task: str, exc: BaseException) -> None:
+    """凭据不可用只记节流日志，不触碰熔断表。
+
+    Contract:
+      Postconditions: 每 task 至多每 60s 记一条 WARNING；绝不 raise。
+    """
+    now = time.monotonic()
+    if now - _CRED_UNAVAILABLE_LAST_LOG.get(task, 0.0) < _CRED_UNAVAILABLE_LOG_EVERY_SECONDS:
+        return
+    _CRED_UNAVAILABLE_LAST_LOG[task] = now
+    logger.warning(
+        "llm_judge(%s): 判定通道凭据此刻不可用（%s）——按判不出处理，不计熔断；凭据恢复后下一次判定即可运行",
+        task, exc,
+    )
+
+
 def _judge_circuit_open(task: str) -> bool:
     """Whether this task's judge endpoint (or the task itself) is cooling down."""
     key = _judge_circuit_key(task)
@@ -614,6 +647,9 @@ def _text_verdict(task: str, system: str, text: str, true_key: str,
         return TypedDecision(verdict=None, source="none", detail="文本通道未解析出判定")
     except Exception as e:
         logger.warning("llm_judge_text(%s) failed: %s", task, e, exc_info=True)
+        if _credentials_unavailable(e):
+            _note_credentials_unavailable(task, e)
+            return TypedDecision(verdict=None, source="none", detail=f"文本通道异常: {e}")
         _record_judge_failure(task, hard=_hard_judge_failure(e))
         return TypedDecision(verdict=None, source="none", detail=f"文本通道异常: {e}")
 
@@ -873,6 +909,9 @@ def _judge_multi_uncached(task: str, system: str, text: str, keys: list[str],
         return parsed
     except Exception as e:
         logger.warning("llm_judge_multi(%s) failed: %s", task, e, exc_info=True)
+        if _credentials_unavailable(e):
+            _note_credentials_unavailable(task, e)
+            return {k: None for k in keys}
         _record_judge_failure(task, hard=_hard_judge_failure(e))
         return fail
 
@@ -937,5 +976,8 @@ def llm_judge_json(task: str, system: str, text: str, keys: list[str],
         return out
     except Exception as e:
         logger.warning("llm_judge_json(%s) failed: %s", task, e, exc_info=True)
+        if _credentials_unavailable(e):
+            _note_credentials_unavailable(task, e)
+            return empty
         _record_judge_failure(task, hard=_hard_judge_failure(e))
         return empty
