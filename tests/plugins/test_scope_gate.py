@@ -260,3 +260,70 @@ def test_terminal_mkdir_temp_allowed(repo, monkeypatch):
         session_id="s-test",
     )
     assert verdict is None  # 期望: /tmp 前缀豁免
+
+
+def _clarify(result: object) -> None:
+    """模拟 clarify 工具返回（走真实 post_tool_call 入口）。"""
+    scope_gate.on_post_tool_call(tool_name="clarify", result=result, session_id="s-test")
+
+
+def _judge_by_answer(text: str) -> bool:
+    """只在话里出现「做吧」时判已授权——用来证明表单回答确实进了判定依据。"""
+    return "做吧" in text
+
+
+def test_clarify_answer_authorizes_immediately(repo, monkeypatch):
+    """表单里用户选了「做吧」→ 不等下一句话，下一次写新目录树就放行（事故形态：压缩后判定依据停在旧问题上）。"""
+    monkeypatch.setattr(scope_gate, "_judge_authorized", _judge_by_answer)
+    _user_says("kernel/backend/ 真的还需要带 backend 吗")
+    before = _write(repo / "ontox_schemas" / "__init__.py")
+    assert before is not None and before["action"] == "block"  # 期望: 旧问题上没有授权
+
+    _clarify({"responses": [{"status": "answered", "user_response": "包名就是目录名放仓库根，做吧"}]})
+
+    assert _write(repo / "ontox_schemas" / "__init__.py") is None  # 期望: 表单回答立刻生效
+
+
+def test_clarify_answer_survives_compaction_replay(repo, monkeypatch):
+    """表单回答之后，上下文压缩让判定依据仍是那句旧问题 → 授权不被冲掉。"""
+    monkeypatch.setattr(scope_gate, "_judge_authorized", _judge_by_answer)
+    _user_says("kernel/backend/ 真的还需要带 backend 吗")
+    _clarify({"responses": [{"status": "answered", "user_response": "做吧"}]})
+    _user_says("kernel/backend/ 真的还需要带 backend 吗")  # 压缩后重放同一句话
+
+    assert _write(repo / "ontox_schemas" / "__init__.py") is None  # 期望: 回答仍接在这句话后面
+
+
+def test_clarify_answer_expires_on_new_user_message(repo, monkeypatch):
+    """来了新的一句话 → 旧回答作废，不能让一次「做吧」一直授权下去。"""
+    monkeypatch.setattr(scope_gate, "_judge_authorized", _judge_by_answer)
+    _user_says("第一个问题")
+    _clarify({"responses": [{"status": "answered", "user_response": "做吧"}]})
+    _user_says("换个话题，再帮我新建一个目录")
+
+    verdict = _write(repo / "apps" / "other" / "app" / "main.py")
+    assert verdict is not None and verdict["action"] == "block"  # 期望: 旧回答不再生效
+
+
+def test_clarify_skipped_or_malformed_result_is_not_authorization(repo, monkeypatch):
+    """被跳过的回答、解析不了的结果 → 都不改动授权，也不抛异常。"""
+    _authorize(monkeypatch, False)
+    _user_says("看看")
+    _clarify({"responses": [{"status": "skipped", "user_response": "做吧"}]})
+    _clarify("不是合法的表单结果")
+    _clarify({"responses": "形状不对"})
+
+    verdict = _write(repo / "apps" / "humanmarket" / "app" / "main.py")
+    assert verdict is not None and verdict["action"] == "block"  # 期望: 仍未授权
+
+
+def test_post_tool_call_hook_is_registered():
+    """register() 必须把 post_tool_call 挂上，否则表单回答永远到不了闸门。"""
+    hooks: dict[str, object] = {}
+
+    class _Ctx:
+        def register_hook(self, name: str, handler: object) -> None:
+            hooks[name] = handler
+
+    scope_gate.register(_Ctx())
+    assert hooks["post_tool_call"] is scope_gate.on_post_tool_call  # 期望: 挂钩指向接收表单回答的函数

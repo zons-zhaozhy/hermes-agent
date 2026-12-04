@@ -48,6 +48,7 @@ Contract:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -332,6 +333,86 @@ def _judge_authorized(user_text: str) -> Optional[bool]:
     )
 
 
+_CLARIFY_MARK = "\n[clarify 表单回答] "
+
+
+def _clarify_answer_text(result: Any) -> str:
+    """从 clarify 表单的结果里取出用户亲自回答的内容；没有已回答的条目就返回空串。
+
+    Contract:
+      Preconditions: result 是 clarify 工具的返回值——字典，或其 JSON 文本
+      Postconditions: 只收 status == "answered" 的条目，文字与文字列表都收；
+                      其余条目、非字典、解析失败的文本一律返回空串，不抛异常
+    """
+    payload = result
+    if isinstance(result, str):
+        try:
+            payload = json.loads(result)
+        except ValueError:
+            return ""
+    if not isinstance(payload, dict):
+        return ""
+    texts: list[str] = []
+    for response in payload.get("responses") or []:
+        if not isinstance(response, dict) or response.get("status") != "answered":
+            continue
+        value = response.get("user_response")
+        if isinstance(value, list):
+            texts.extend(str(item) for item in value if str(item).strip())
+        elif isinstance(value, str) and value.strip():
+            texts.append(value)
+    return "；".join(texts)
+
+
+def _base_user_text(state: dict, base: str) -> str:
+    """把用户在 clarify 表单里亲自回答的内容，接到它所回答的那句话后面。
+
+    表单回答以工具结果的形式回来，不是「角色为用户」的消息。不接上的话，上下文压缩之后
+    这边读到的最新一句话还是更早的那句，用户刚刚给的授权等于没给。
+    回答只对它回答时所在的那句话有效：来了新的一句话就作废，免得旧回答一直授权下去。
+
+    Contract:
+      Preconditions: base 是当前读到的最新一条用户原话（可为空串）
+      Postconditions: 返回用于授权判定的话；base 为空返回空串；
+                      base 与回答所属的那句话不同时清掉旧回答并原样返回 base
+    """
+    if not base:
+        return ""
+    if state.get("clarify_base") == base:
+        answer = state.get("clarify_answer") or ""
+        return _CLARIFY_MARK.join((base, answer)) if answer else base
+    for key in ("clarify_base", "clarify_answer"):
+        state.pop(key, None)
+    return base
+
+
+def on_post_tool_call(tool_name: str = "", result: Any = None, session_id: str = "", **_kwargs: Any) -> None:
+    """post_tool_call：clarify 表单的回答是用户亲自做的选择，属授权级输入，收到即重判授权。
+
+    Contract:
+      Preconditions: 只有 tool_name == "clarify" 参与判定
+      Postconditions: 有已回答内容、且当前有判定依据时，刷新 user_text 与 authorized；
+                      其余情形与任何异常都是不操作（异常记日志），绝不向上抛
+    """
+    if tool_name != "clarify" or _disabled():
+        return
+    try:
+        answer = _clarify_answer_text(result)
+        state = get_session_state(str(session_id or ""), _NAMESPACE)
+        base = state.get("clarify_base") or state.get("user_text") or ""
+        if not answer or not base:
+            return
+        prior = state.get("clarify_answer") or ""
+        state["clarify_base"] = base
+        state["clarify_answer"] = "；".join(part for part in (prior, answer) if part)
+        text = _CLARIFY_MARK.join((base, state["clarify_answer"]))
+        state["user_text"] = text
+        state["authorized"] = _judge_authorized(text)
+        logger.info("scope_gate: 收到 clarify 表单回答，已按回答内容重判授权 authorized=%s", state["authorized"])
+    except Exception:
+        logger.warning("scope_gate: 接收 clarify 表单回答失败", exc_info=True)
+
+
 def _on_pre_llm_call(**kwargs: Any) -> None:
     """pre_llm_call：按当轮用户原话缓存一次授权判定（不注入任何内容）。
 
@@ -344,7 +425,10 @@ def _on_pre_llm_call(**kwargs: Any) -> None:
         sid = str(kwargs.get("session_id") or "")
         state = get_session_state(sid, _NAMESPACE)
         # 本轮没有人的话(后台通知触发的轮次)时,判定依据是本会话里用户最近的真实原话
-        text = _latest_user_text(kwargs.get("conversation_history")) or standing_user_words(sid)
+        text = _base_user_text(
+            state,
+            _latest_user_text(kwargs.get("conversation_history")) or standing_user_words(sid),
+        )
         if not text or state.get("user_text") == text:
             return
         state["user_text"] = text
@@ -481,6 +565,11 @@ def _on_pre_tool_call(**kwargs: Any) -> Optional[dict[str, Any]]:
 
 
 def register(ctx: Any) -> None:
-    """注册 pre_tool_call 与 pre_llm_call 两个钩子。"""
+    """注册 pre_tool_call、pre_llm_call 与 post_tool_call 三个钩子。
+
+    post_tool_call 只用来接收 clarify 表单的回答——那是用户亲自做的选择，必须立刻重判授权，
+    不能等到下一句话。
+    """
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("pre_llm_call", _on_pre_llm_call)
+    ctx.register_hook("post_tool_call", on_post_tool_call)
