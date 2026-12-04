@@ -8,6 +8,7 @@ duplicate-check / source_code_write_guard / coding-standards-guard)收拢为
                   codegraph 非 hermes 仓→gitnexus、memory 批量 op→逐条)
   four_axis       四轴闸门副防线(marker 与主闸门 ReadThinkGate 对齐)
   pre_write       先读后写门禁(write/patch/execute_code 前必须 read_file)
+  branch_gate     分支/工作树创建门禁(登记表 docs/BRANCH_REGISTRY.yaml 未启用则零行为)
   duplicate_check 新建文件前置查重
   source_write    terminal 绕过 patch 直写源码拦截(sed -i/cat >/python -c)
   patch_first     修改通道纪律拦截(terminal/execute_code 中的 sed 写与
@@ -47,7 +48,7 @@ _SUB_GUARD_NAMES = ("tool_blacklist", "four_axis", "pre_write", "duplicate_check
                     "patch_first", "coding_standards", "diff_debt", "casebook_gate", "batch_write",
                     "scope_gate", "groundbreaking_gate", "slow_search", "db_target_audit",
                     "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
-                    "scratch_value")
+                    "scratch_value", "branch_gate")
 _LOADED: list[tuple[str, Any]] = []
 for _name in _SUB_GUARD_NAMES:
     try:
