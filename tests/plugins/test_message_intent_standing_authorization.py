@@ -35,6 +35,8 @@ def test_every_machine_marker_is_recognised_and_human_words_are_not():
         "[ASYNC DELEGATION BATCH COMPLETE deleg_x]",
         "[Background process proc_9 heartbeat #2 — still running]",
         "[SYSTEM: subagent finished]",
+        # 定时任务的提示词由调度器拼出来, 不是人打的字
+        "[IMPORTANT: You are running as a scheduled cron job. DELIVERY: report only]",
     ):
         assert mi.is_machine_origin(machine) is True, machine  # 期望: 机器发的
     assert mi.is_machine_origin(_REAL) is False  # 期望: 人说的

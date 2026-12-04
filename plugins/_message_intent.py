@@ -35,6 +35,8 @@ MACHINE_ORIGIN_MARKERS = (
     "[ASYNC DELEGATION",
     "[Background process ",
     "[SYSTEM: ",
+    # cron/scheduler_prompt.py 拼进定时任务提示词的开头, 人不会打出这句
+    "[IMPORTANT: You are running as a scheduled cron job",
 )
 
 
