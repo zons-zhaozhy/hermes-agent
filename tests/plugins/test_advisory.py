@@ -371,3 +371,27 @@ def test_wording_without_a_veto_claim_passes_through_untouched() -> None:
     _advisory._park(_advisory._key("terminal", {}), "[守卫] 这条命令的路径不存在，请核对。")
     out = _advisory.append_notes(tool_name="terminal", args={}, result="ok")
     assert out is not None and "[守卫] 这条命令的路径不存在，请核对。" in out  # 期望: 无关文字原样送达
+
+
+# 2026-12-05 核对：21 个提醒类子检查里声称「没做成」的真实说法共 9 处，逐条过出口。
+_VETO_CLAIMS = (
+    "[四轴闸门 · 副防线] 这次没有执行：工具 'patch' 被拦下了。",
+    "[SourceCodeWriteGuard] 这条命令没有执行：它会在终端命令里直接改写源码文件。",
+    "[diff 欠账闸门] 工具 'patch' 这次没有执行。",
+    "[batch_write 闸门] 这次没有执行 execute_code：它一次要改 2 个已有文件。",
+    "[PreWriteGuard — 用户意图门禁] 这次没有写入：用户这次是来问的，没有让你改东西。",
+    "[PreWriteGuard — 调查门禁] 这次没有写入：动手前的调查还没做全。",
+    "[PreWriteGuard] 这次没有写入：改文件之前要先用 read_file 读过它。",
+    "[PlainVocab] 写入内容命中项目废弃术语词表,已拦截——白话化术语回潮。",
+    "[ReadThink Gate — 用户意图门禁] 这一步没有执行：工具 'patch' 被拦下了。",
+    "[ReadThink Gate — 停止自动重试] 这一步没有执行：工具 'patch' 再次被拦下了。",
+)
+_VETO_WORDS = ("没有执行", "没有写入", "被拦下", "已拦截")
+
+
+def test_every_advisory_guard_veto_claim_is_neutralised() -> None:
+    for claim in _VETO_CLAIMS:
+        out = _advisory._as_advisory(claim)
+        for word in _VETO_WORDS:
+            assert word not in out, (claim, word)  # 期望: 提醒模式下不声称没做成
+        assert len(out) >= len(claim) - 2  # 期望: 实质内容没有被删掉
