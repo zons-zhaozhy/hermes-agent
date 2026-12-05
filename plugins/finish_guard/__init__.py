@@ -97,6 +97,45 @@ def _is_false_continue(text: str) -> bool:
 _MAX_PRE_VERIFY_NUDGES = 3
 
 
+# ── 末屏结果：门禁要求的材料（证据/边界/五行/归约记录）排在结论之后，长回复的结论
+# 被顶出一屏，用户在终端最后一屏只看到边界清单（2026-12-05 用户原话「无法在最后
+# 一屏内看到之前处理任务的最终情况」；state.db 近两天 1111 条回合最终回复里末屏
+# 可见结论的仅 59 条）。一屏按非空行计，取保守值。──
+_LAST_SCREEN_LINES = 30
+_FINAL_RESULT_PREFIX = "最终结果"
+
+
+def _is_final_result_line(line: str) -> bool:
+    """Contract: Postconditions: 去掉行首的标题/加粗/列表符号后以「最终结果」开头即 True。"""
+    return line.lstrip(" \t#>*-").startswith(_FINAL_RESULT_PREFIX)
+
+
+def _last_screen_nudge(final_response: str, attempt: int) -> dict:
+    """Contract: Preconditions: final_response 为本回合完整回复文本；
+    Postconditions: 非空行数超过 _LAST_SCREEN_LINES 且末屏内无「最终结果」行时返回
+    强制续跑指令，否则返回 {}。只看末屏：结论写在开头、后面跟一屏门禁材料同样命中。"""
+    lines = [line for line in (final_response or "").splitlines() if line.strip()]
+    if len(lines) <= _LAST_SCREEN_LINES:
+        return {}
+    if any(_is_final_result_line(line) for line in lines[-_LAST_SCREEN_LINES:]):
+        return {}
+    logger.warning(
+        "finish_guard: 回复 %d 行而末屏无「最终结果」块（attempt=%d），强制在末尾补述",
+        len(lines), attempt,
+    )
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 这条回复超过一屏，而最后一屏里没有结果——用户在终端里只看到"
+            "边界/证据/检查条目，看不到事情到底办成没有。不用重写前面的内容，在回复"
+            "最末尾补一个以「最终结果」开头的块，不限行数，把结果和问题说清楚：做成了"
+            "什么、做到哪一步、交付物在哪（绝对路径或提交号）、哪些没做或没验证以及"
+            "为什么。以说清楚为准，不要为了短而省略。「归约记录」那一行保持原样，放在"
+            "这个块之前或之后都可以。"
+        ),
+    }
+
+
 # ── 第三类失效收尾：真推迟（1015 用户批评「总是单独立项不立即处理」）──
 # 与请示式（问句）/宣言式假继续（说要继续）不同：真推迟是陈述句明确宣布
 # 「不列入本轮/单独立项/留待后续」后停轮——旧判定矩阵（_is_pushback/
@@ -800,7 +839,9 @@ def _on_pre_verify(**kwargs) -> dict:
         advice = _no_advice_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
         if advice:
             return advice
-        return _stop_legitimacy_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
+        return _stop_legitimacy_nudge(
+            final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id")
+        ) or _last_screen_nudge(final_response, attempt)
     from . import ui_evidence
     l4 = ui_evidence.check(changed_paths, attempt, _MAX_PRE_VERIFY_NUDGES)
     if l4:
@@ -873,7 +914,7 @@ def _on_pre_verify(**kwargs) -> dict:
                 "再收尾。纯文档改动或确无改动则在回复中明确说明。"
             ),
         }
-    return {}
+    return _last_screen_nudge(final_response, attempt)
 
 
 # ------------------------------------------------- L3: output diagnostics（签名对齐核心）

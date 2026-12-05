@@ -317,7 +317,7 @@ def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_ve
     guards_pkg.register(ctx)
     unwrapped = [cb for cb in _pre_callbacks(ctx, "plugins.guards.") if not hasattr(cb, "__wrapped__")]
     unwrapped_modules = sorted({cb.__module__.rsplit(".", 1)[-1] for cb in unwrapped})
-    assert set(unwrapped_modules) == {"scope_gate", "db_target_audit"}  # 期望: 只有授权闸门与数据库目标审计保留否决
+    assert set(unwrapped_modules) == {"scope_gate", "db_target_audit", "branch_gate"}  # 期望: 授权闸门、数据库目标审计、分支/工作树创建门禁保留否决
     for cb in _pre_callbacks(ctx, "plugins.guards.patch_first") + _pre_callbacks(ctx, "plugins.guards.source_write"):
         out = cb(tool_name="terminal", args={"command": "sed -i 's/a/b/' plugins/guards/gate.py"}, session_id="s1")
         assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 经注册后不再否决
