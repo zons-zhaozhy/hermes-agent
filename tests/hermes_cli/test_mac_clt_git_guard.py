@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,25 @@ def _link_bash(bin_dir: Path) -> None:
     target = bin_dir / "bash"
     if not target.exists():
         target.symlink_to(bash)
+
+
+def _git_binary() -> str:
+    """A git that runs without a DEVELOPER_DIR. On macOS ``/usr/bin/git`` is Apple's shim: it
+    execs ``$DEVELOPER_DIR/usr/bin/xcrun git …`` and fails outright when that path is absent."""
+    git = shutil.which("git")
+    assert git is not None, "git is required for git-guard contract tests"
+    if sys.platform != "darwin" or git != "/usr/bin/git":
+        return git
+    found = subprocess.run(["/usr/bin/xcrun", "--find", "git"], capture_output=True, text=True, check=False)
+    return found.stdout.strip() or git
+
+
+def _make_fake_clt(dev_dir: Path, git: str) -> Path:
+    """A DEVELOPER_DIR the Apple shim can use: its ``xcrun`` forwards to its ``git``, which runs
+    the real one. Absolute interpreters keep both runnable under the stripped PATHs these
+    tests set (``env bash`` and its tools are not on them)."""
+    _make_exe(dev_dir / "usr" / "bin" / "xcrun", '#!/bin/sh\nshift\nexec "$DEVELOPER_DIR/usr/bin/git" "$@"\n')
+    return _make_exe(dev_dir / "usr" / "bin" / "git", f"#!/bin/sh\nexec {git!r} \"$@\"\n")
 
 
 def _init_repo(repo: Path, branch: str = "feature/clt-guard") -> Path:
@@ -498,7 +518,7 @@ def test_working_apple_git_returns_branch_and_ordered_safe_directories(tmp_path,
     from hermes_cli import doctor_tools
     from tui_gateway import git_probe
 
-    real_git = shutil.which("git")
+    real_git = _git_binary()
     assert real_git is not None
     repo = _init_repo(tmp_path / "repo", branch="feature/apple-clt-ok")
     system_cfg, global_cfg = _make_safe_directory_configs(tmp_path)
@@ -506,9 +526,10 @@ def test_working_apple_git_returns_branch_and_ordered_safe_directories(tmp_path,
     apple_bin = tmp_path / "apple_usr_bin"
     apple_bin.mkdir()
     apple_git = apple_bin / "git"
-    apple_git.symlink_to(real_git)
+    # The shim itself when this Mac's git is the shim; elsewhere any git plays the apple stub.
+    apple_git.symlink_to("/usr/bin/git" if sys.platform == "darwin" else real_git)
     dev_dir = tmp_path / "clt"
-    _make_exe(dev_dir / "usr" / "bin" / "git", f"#!/usr/bin/env bash\nexec {real_git!r} \"$@\"\n")
+    _make_fake_clt(dev_dir, real_git)
 
     env = {
         "PATH": str(apple_bin),
@@ -551,7 +572,7 @@ def test_custom_homebrew_git_with_clt_absent_works_normally(tmp_path, monkeypatc
     from hermes_cli import doctor_tools
     from tui_gateway import git_probe
 
-    real_git = shutil.which("git")
+    real_git = _git_binary()
     assert real_git is not None
     repo = _init_repo(tmp_path / "repo", branch="feature/homebrew-git")
     system_cfg, global_cfg = _make_safe_directory_configs(tmp_path)
