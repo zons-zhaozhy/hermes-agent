@@ -8,6 +8,7 @@ pre_llm_call 通道(agent/turn_context.py _collect_pre_llm_call_context,
 
 本模块重读规则文件并按版本注入其摘要:
   - 规则文件按序探测:cwd/.hermes-rules.md → git root/.hermes-rules.md
+    → 代码根/.hermes-rules.md(插件文件上三级;没有自带规则文件的项目回退到这里)
   - 首轮注入一次;文件内容变化后注入新版;版本未变不重复注入
   - 无规则文件=零开销 no-op;读失败=告警不拦
   - 注入体量硬上限,控制每轮 token 成本
@@ -33,7 +34,8 @@ _RULES_FILENAME = ".hermes-rules.md"
 # 实测口径:rule_reinjection._digest 逐行 +1 计数;追加规则前先实测 digest,
 # 余量 <150 字符即须压缩或扩容上限。2026-09-25 实测 4860→压缩后 4799。
 # 2026-10-23 新增思维方法位次节 4754→5014 超限,扩容至 5600。
-_MAX_DIGEST_CHARS = 5600
+# 2026-12-05 全文摘要实测 6169(此前已超限 5 行未注入),扩容至 6400,余量 231。
+_MAX_DIGEST_CHARS = 6400
 
 # 冲突消解头:不是简单重复注入,而是宣告本段为唯一权威版本。衰减残留
 # (压缩摘要弱化转述/memory 旧表述/历史轮次旧注入)仍躺在上下文里,
@@ -54,7 +56,11 @@ _WARNED_MISSING_CWD: set[str] = set()
 
 
 def _find_rules_file() -> Optional[Path]:
-    """按序探测规则文件:cwd → git root；不做代码根回退。"""
+    """按序探测规则文件:cwd → git root → 代码根(本文件上三级=仓库根)。
+
+    代码根回退覆盖没有自带规则文件的项目:这类会话此前永久零注入,
+    常驻纪律只靠记忆摘要,无重注入保护。项目自带文件始终优先。
+    """
     candidates = [Path.cwd() / _RULES_FILENAME]
     try:
         cwd = Path.cwd()
@@ -64,6 +70,12 @@ def _find_rules_file() -> Optional[Path]:
                 break
     except OSError:
         pass
+    try:
+        code_root = Path(__file__).resolve().parents[2]
+    except (OSError, IndexError) as exc:
+        logger.warning("rule-reinjection: 代码根规则文件不可定位，跳过该候选: %s", exc)
+    else:
+        candidates.append(code_root / _RULES_FILENAME)
     for candidate in candidates:
         try:
             if candidate.is_file():

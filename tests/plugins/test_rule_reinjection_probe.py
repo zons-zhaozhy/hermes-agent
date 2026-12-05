@@ -18,20 +18,41 @@ def test_probe_finds_rules_from_repo_cwd() -> None:
     assert result == repo_root / ".hermes-rules.md"
 
 
-def test_probe_does_not_fallback_to_hermes_code_root(
+def test_probe_falls_back_to_hermes_code_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """cwd 在仓库外(如 ~/.hermes):不得把 Hermes 仓库规则注入普通会话。
+    """cwd 在没有规则文件的项目里:回退到代码根规则文件(与运行中的插件同一仓库那份)。
 
     Contract:
       Preconditions: cwd 被切到无 .git、无 .hermes-rules.md 的临时目录。
-      Postconditions: 返回 None；规则只属于当前 cwd 或其 git root。
+      Postconditions: 返回插件文件上三级的 .hermes-rules.md。
     """
-    # 期望: 代码根候选必须移除,否则 OntoX/AML/普通网关会话都会收到 Hermes fork 规则
-    outside = tmp_path / "hermes-home-like"
+    # 期望: 没有项目自带规则文件的会话也要收到常驻规则,而不是永久零注入
+    repo_root = Path(__file__).resolve().parents[2]
+    outside = tmp_path / "project-without-rules"
     outside.mkdir()
     monkeypatch.chdir(outside)
-    assert _find_rules_file() is None
+    assert _find_rules_file() == repo_root / ".hermes-rules.md"
+
+
+def test_probe_prefers_project_rules_over_code_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """项目自带规则文件时,项目文件优先于代码根;子目录里也能经 git root 找到。
+
+    Contract:
+      Preconditions: 临时项目树含 .git、.hermes-rules.md 与子目录。
+      Postconditions: cwd 在子目录时返回项目根的规则文件,而非代码根那份。
+    """
+    # 期望: 项目规则优先——项目自己的约束覆盖通用规则
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    own = project / ".hermes-rules.md"
+    own.write_text("# 项目规则\n", encoding="utf-8")
+    sub = project / "a" / "b"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    assert _find_rules_file() == own
 
 
 def test_probe_returns_none_when_no_rules_anywhere(
