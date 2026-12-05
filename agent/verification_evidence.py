@@ -424,7 +424,34 @@ def _find_canonical_match(
                 candidate = _normalize_tokens(candidate)
                 if candidate_tokens[:len(candidate)] == candidate:
                     return canonical, candidate_tokens[len(candidate):], status
+            goals_anywhere = _goals_anywhere_match(canonical, needle, candidate_tokens)
+            if goals_anywhere is not None:
+                return canonical, goals_anywhere, status
     return None
+
+
+# Build tools whose goals may sit anywhere among the options (``mvn -o -q test -pl x``).
+_GOALS_ANYWHERE_TOOLS = frozenset({"mvn", "gradle", "gradlew"})
+
+
+def _goals_anywhere_match(
+    canonical: str, needle: list[str], candidate_tokens: list[str],
+) -> Optional[list[str]]:
+    """Trailing args when ``mvn test``/``gradle test`` is spelled with its goal among the
+    options, else ``None``. Every goal must be a standalone token, so a build that skips
+    tests (``mvn package -DskipTests``) or names a different goal never matches.
+
+    Contract:
+      Preconditions: needle and candidate_tokens are normalized token lists; needle[0] is the tool
+      Postconditions: result is None, or every needle[1:] goal is a token of candidate_tokens[1:]
+        and result == candidate_tokens[1:] minus one copy of each goal
+    """
+    if len(needle) < 2 or needle[0] not in _GOALS_ANYWHERE_TOOLS or not candidate_tokens:
+        return None
+    if candidate_tokens[0] != needle[0] or any(goal not in candidate_tokens[1:] for goal in needle[1:]):
+        return None
+    consumed = set(needle[1:])
+    return [token for index, token in enumerate(candidate_tokens[1:], start=1) if token not in consumed]
 
 
 def _kind_for_command(canonical: str) -> str:
@@ -437,6 +464,28 @@ def _looks_like_target(arg: str) -> bool:
     return bool(arg) and not arg.startswith("-") and "=" not in arg and (
         any(m in arg for m in ("/", "\\", "::")) or arg.endswith(_TARGET_EXTENSIONS) or arg.startswith(_TARGET_PREFIXES)
     )
+
+
+def _narrows_run(canonical: str, trailing_args: list[str]) -> bool:
+    """Whether a build tool's own options limit the run to part of the workspace.
+
+    ``mvn -pl module`` builds one module and ``-Dtest=`` / ``-Dtests=`` pick test classes;
+    either turns ``mvn test`` into a partial check however the module name is spelled.
+
+    Contract:
+      Preconditions: canonical is a canonical verify command; trailing_args are its extra tokens
+      Postconditions: result is False for every non-build-tool command, and True only when a
+        module selector or a test selector is among trailing_args
+    """
+    head = _canonical_tokens(canonical)[:1]
+    if head not in (["mvn"], ["gradle"], ["gradlew"]):
+        return False
+    for index, arg in enumerate(trailing_args):
+        if arg.startswith(("-Dtest=", "-Dtests=", "--tests", "-pl=", "-P")):
+            return True
+        if arg in {"-pl", "-p", "--project"} and index + 1 < len(trailing_args):
+            return True
+    return False
 
 
 def _is_under(token: str, base: str | Path | None) -> bool:
@@ -460,6 +509,23 @@ def _is_temp_script_path(token: str, root: str | Path | None) -> bool:
     except Exception:
         return False
     return name.startswith(_AD_HOC_SCRIPT_NAME_PREFIXES) and _is_under(token, tempfile.gettempdir()) and not _is_under(token, root)
+
+
+def is_verifier_artifact_path(raw: Any) -> bool:
+    """True for files that exist only to run a check, never as workspace output.
+
+    The stop nudge itself asks for an ad-hoc script under the temp dir, and one-off
+    probes live in the agent's scratch dir. Treating either as an edit made the nudge
+    invalidate the very evidence it was waiting for and return every turn.
+    """
+    try:
+        path = Path(str(raw)).expanduser()
+    except (OSError, ValueError):
+        return False
+    text = str(path)
+    return (
+        path.name.startswith(_AD_HOC_SCRIPT_NAME_PREFIXES) and _is_under(text, tempfile.gettempdir())
+    ) or _is_under(text, str(get_hermes_home() / "cache"))
 
 
 def _is_interpreter_token(token: str) -> bool:
@@ -494,13 +560,26 @@ def _ad_hoc_script_args(tokens: list[str], root: str | Path | None) -> Optional[
     return None
 
 
-def _find_ad_hoc_match(command: str, root: str | Path | None, exit_code: int = 0) -> Optional[list[str]]:
+def _find_ad_hoc_match(
+    command: str, root: str | Path | None, exit_code: int = 0, *, attributed: bool = True,
+) -> Optional[list[str]]:
+    """Trailing args of an ad-hoc verify script run, else ``None``.
+
+    ``attributed=False`` also matches a run whose own status the shell hid.
+
+    Contract:
+      Preconditions: command is the shell command line; root is the workspace root or None
+      Postconditions: result is None, or a token of the matched segment names an existing
+        hermes-verify-/hermes-ad-hoc- script under the temp dir outside root
+    """
     # posix=False is retried so Windows backslash script paths survive splitting.
     for posix in (True, False):
         segments = _split_shell_segments(command, posix=posix)
         for index, segment in enumerate(segments):
             trailing_args = _ad_hoc_script_args(segment.tokens, root)
-            if trailing_args is not None and _segment_status(segments, index, exit_code) is not None:
+            if trailing_args is None:
+                continue
+            if not attributed or _segment_status(segments, index, exit_code) is not None:
                 return trailing_args
     return None
 
@@ -605,7 +684,9 @@ def _classify_in_workspace(
     if match is not None and match[2] is not None:
         canonical, trailing_args, status = match
         kind = _kind_for_command(canonical)
-        scope = "targeted" if any(map(_looks_like_target, trailing_args)) else "full"
+        scope = "targeted" if any(map(_looks_like_target, trailing_args)) or _narrows_run(
+            canonical, trailing_args
+        ) else "full"
     else:
         if verify_commands or _find_ad_hoc_match(command, facts.get("root"), int(exit_code)) is None:
             return None
@@ -641,8 +722,13 @@ def record_terminal_result(
     )
     if evidence is not None:
         return _insert_evidence(evidence)
+    key = (str(session_id or "default"), _root_for(facts, cwd))
     verify_commands = list(facts.get("verifyCommands") or [])
-    if _find_canonical_match(command, verify_commands, int(exit_code), attributed=False):
+    masked = _find_canonical_match(command, verify_commands, int(exit_code), attributed=False)
+    if masked is None and not verify_commands:
+        # An ad-hoc script run has the same failure shapes as a canonical one.
+        masked = _find_ad_hoc_match(command, facts.get("root"), int(exit_code), attributed=False)
+    if masked is not None:
         _UNATTRIBUTED_RUNS.pop(key, None)
         _UNATTRIBUTED_RUNS[key] = (command, _utc_now())
         while len(_UNATTRIBUTED_RUNS) > _MAX_UNATTRIBUTED_RUNS:
@@ -739,8 +825,11 @@ def mark_workspace_edited(
 
     sid = str(session_id or "default")
     root = _root_for(facts, cwd)
-    # Prose-only edits (docs, ledgers, README...) never invalidate evidence.
-    changed_paths = sorted({str(p) for p in (paths or []) if p and not is_non_code_path(p)})
+    # Prose-only edits (docs, ledgers, README...) never invalidate evidence, and neither do
+    # the verification scripts and probes written only to produce it.
+    changed_paths = sorted(
+        {str(p) for p in (paths or []) if p and not is_non_code_path(p) and not is_verifier_artifact_path(p)}
+    )
     if not changed_paths:
         return None
     edited_at = _utc_now()

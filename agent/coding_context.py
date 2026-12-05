@@ -55,6 +55,7 @@ _JS_LOCKFILES = (
 )
 # package.json scripts / Makefile targets worth surfacing as verify commands.
 _VERIFY_TARGETS = ("test", "tests", "lint", "typecheck", "check", "build", "fmt", "format")
+_GRADLE_BUILD_FILES = ("build.gradle", "build.gradle.kts")
 _MAX_VERIFY_COMMANDS = 8
 _MAX_FACT_FILE_BYTES = 256 * 1024
 _GIT_TIMEOUT = 2.5
@@ -545,6 +546,11 @@ def detect_project_facts(root: Path) -> ProjectFacts:
         verify.extend(f"{js_pm} run {name}" for name in _VERIFY_TARGETS if name in scripts)
     if (root / "pytest.ini").is_file() or "[tool.pytest" in _read_small(root / "pyproject.toml"):
         verify.append("pytest")
+    if (root / "pom.xml").is_file():
+        verify.append("mvn test")
+    # Gradle: the wrapper is the reproducible entry point; the bare tool is the fallback.
+    if any((root / name).is_file() for name in _GRADLE_BUILD_FILES):
+        verify.append("./gradlew test" if (root / "gradlew").is_file() else "gradle test")
     makefile = _read_small(root / "Makefile")
     verify.extend(
         f"make {name}" for name in _VERIFY_TARGETS

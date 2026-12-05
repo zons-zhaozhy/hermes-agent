@@ -227,3 +227,54 @@ def test_mixed_doc_and_code_edit_still_nudges(tmp_path, monkeypatch):
     # The doc path is filtered out of the reported set; the code path remains.
     assert code in nudge
     assert doc not in nudge
+
+
+def test_nudge_for_maven_project_names_mvn_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    changed = tmp_path / "src" / "A.java"
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+
+    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
+    assert nudge is not None
+    assert "`mvn test`" in nudge
+    assert "没有自动识别出" not in nudge
+
+
+def test_nudge_leaves_out_ad_hoc_script_and_scratch_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _node_project(tmp_path)
+    code = str(tmp_path / "src" / "app.ts")
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[code])
+    script = Path(tempfile.gettempdir()) / f"hermes-verify-stop-{tmp_path.name}.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    scratch = str(tmp_path / ".hermes" / "cache" / "scratch" / "probe.py")
+    try:
+        nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[code, str(script), scratch])
+    finally:
+        script.unlink(missing_ok=True)
+
+    assert nudge is not None
+    assert code in nudge
+    assert str(script) not in nudge
+    assert scratch not in nudge
+
+
+def test_nudge_explains_masked_ad_hoc_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    changed = str(tmp_path / "src" / "app.ts")
+    script = Path(tempfile.gettempdir()) / f"hermes-ad-hoc-why-{tmp_path.name}.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    try:
+        record_terminal_result(
+            command=f"python {script} 2>&1 | grep -v noise; echo done",
+            cwd=tmp_path, session_id="s1", exit_code=0,
+        )
+        nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
+    finally:
+        script.unlink(missing_ok=True)
+
+    assert nudge is not None
+    assert "没有算数" in nudge
+    assert "单独跑" in nudge

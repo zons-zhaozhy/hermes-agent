@@ -157,6 +157,21 @@ class TestProjectFacts:
         assert facts.verify_commands == ["pnpm run test"]  # dev excluded
         assert facts.context_files == []
 
+    def test_detect_project_facts_jvm_build_tools(self, tmp_path):
+        (tmp_path / "pom.xml").write_text("<project/>")
+        assert cc.detect_project_facts(tmp_path).verify_commands == ["mvn test"]
+
+        plain = tmp_path / "gradle-plain"
+        plain.mkdir()
+        (plain / "build.gradle.kts").write_text("")
+        assert cc.detect_project_facts(plain).verify_commands == ["gradle test"]
+
+        wrapped = tmp_path / "gradle-wrapped"
+        wrapped.mkdir()
+        (wrapped / "build.gradle").write_text("")
+        (wrapped / "gradlew").write_text("")
+        assert cc.detect_project_facts(wrapped).verify_commands == ["./gradlew test"]
+
     def test_project_facts_for_matches_prompt_block(self, tmp_path):
         # Invariant: the structured facts the UI consumes must not drift from the
         # commands the prompt snapshot renders — one detector feeds both.

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agent.compression_marker import elide
-from agent.verification_evidence import is_non_code_path, last_unattributed_run
+from agent.verification_evidence import is_non_code_path, is_verifier_artifact_path, last_unattributed_run
 
 
 _MAX_CHANGED_PATHS_IN_NUDGE = 8
@@ -22,9 +22,10 @@ _MAX_UNATTRIBUTED_COMMAND_CHARS = 200
 _is_non_code_path = is_non_code_path
 
 _UNATTRIBUTED_RUN_WARNING = (
-    " 你刚才那次检查（`{command}`）没有算数：这条命令后面还接着别的命令，"
-    "shell 分不清检查本身的退出状态。把检查单独跑；一定要接管道的话，"
-    "让检查排在管道第一位。过长的输出终端会自己截断并把全文存到文件，不用再接 tail。"
+    " 你刚才那次检查（`{command}`）没有算数：shell 拿不到这条检查自己的退出状态"
+    "（它排在管道里却不是最后一段，或者后面还接着别的命令）。把检查单独跑："
+    "一次终端调用里只有这一条，不接管道，后面不要再接 `; echo …`。"
+    "输出不用过滤，过长的输出终端会自己截断并把全文存到文件。"
 )
 
 _FALSY_TOKENS = {"0", "false", "no", "off"}
@@ -153,8 +154,11 @@ def build_verify_on_stop_nudge(
     *, session_id: str | None, changed_paths: Iterable[str], attempts: int=0, max_attempts: int=2,
 ) -> str | None:
     """Return a synthetic follow-up when edited code lacks fresh verification."""
-    # Prose-only turns (markdown, skills, README, LICENSE, ...) have nothing to verify.
-    paths = sorted({str(p) for p in changed_paths if p and not _is_non_code_path(p)})
+    # Prose-only turns (markdown, skills, README, LICENSE, ...) have nothing to verify; the
+    # verification scripts and probes written to produce evidence are not edits either.
+    paths = sorted(
+        {str(p) for p in changed_paths if p and not _is_non_code_path(p) and not is_verifier_artifact_path(p)}
+    )
     if not paths or attempts >= max_attempts:
         return None
 
@@ -206,7 +210,8 @@ def build_verify_on_stop_nudge(
             "没有自动识别出该跑哪条测试或构建命令。"
             f"在 `{temp_dir}` 下写一个只针对这次改动的小验证脚本"
             "（用 `tempfile` 取路径，文件名以 `hermes-verify-` 开头），"
-            "跑一遍看结果，能删就删掉；"
+            "跑一遍看结果，能删就删掉：单独跑，一次终端调用里只有 `解释器 脚本` 这一条，"
+            "不接管道、后面不要再接 `; echo …`，否则这次运行不算数；"
             "汇报时明确写「临时验证脚本通过」，不要写成「整套测试通过」。"
         )
 

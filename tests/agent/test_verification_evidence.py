@@ -12,6 +12,7 @@ from agent.verification_evidence import (
     record_terminal_result,
     record_verify_run,
     verification_status,
+    last_unattributed_run,
 )
 
 @pytest.fixture(autouse=True)
@@ -629,3 +630,80 @@ def test_windows_backslash_ad_hoc_script_path_is_matched(tmp_path, monkeypatch):
     assert result is not None, (
         "Windows backslash path should be matched via posix=False fallback"
     )
+
+
+def _maven_project(root: Path) -> None:
+    (root / "pom.xml").write_text("<project/>", encoding="utf-8")
+
+
+def test_maven_test_run_is_verification_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _maven_project(tmp_path)
+
+    plain = classify_verification_command("mvn test", cwd=tmp_path, session_id="s1", exit_code=0)
+    assert plain is not None
+    assert (plain.kind, plain.scope, plain.status) == ("test", "full", "passed")
+
+    # Maven accepts its goals anywhere among the options; -pl / -Dtest narrow the run.
+    module = classify_verification_command(
+        "mvn -o -q test -pl ibp-framework -Dtest=SqlConditionReaderTest",
+        cwd=tmp_path, session_id="s1", exit_code=0,
+    )
+    assert module is not None
+    assert (module.canonical_command, module.kind, module.scope, module.status) == (
+        "mvn test", "test", "targeted", "passed",
+    )
+
+    failing = classify_verification_command(
+        "mvn -o test -pl ibp-framework", cwd=tmp_path, session_id="s1", exit_code=1
+    )
+    assert failing is not None
+    assert failing.status == "failed"
+
+    # A package build that skips tests proves nothing about the code.
+    assert classify_verification_command(
+        "mvn -o -q clean package -DskipTests", cwd=tmp_path, session_id="s1", exit_code=0
+    ) is None
+
+
+def test_ad_hoc_script_and_scratch_writes_do_not_stale_evidence(tmp_path, monkeypatch):
+    """Writing the verification script the stop nudge asks for, or a probe in the agent's
+    scratch dir, is not a workspace edit: neither may invalidate the evidence it precedes."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    _maven_project(tmp_path)
+    record_terminal_result(command="mvn test", cwd=tmp_path, session_id="s1", exit_code=0, output="green")
+
+    script = Path(tempfile.gettempdir()) / f"hermes-verify-{tmp_path.name}.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    scratch = tmp_path / ".hermes" / "cache" / "scratch" / "probe.py"
+    scratch.parent.mkdir(parents=True)
+    scratch.write_text("print('probe')\n", encoding="utf-8")
+    try:
+        assert mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[str(script)]) is None
+        assert mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[str(scratch)]) is None
+        assert verification_status(session_id="s1", cwd=tmp_path)["status"] == "passed"
+
+        code = tmp_path / "src" / "A.java"
+        code.parent.mkdir()
+        code.write_text("class A {}\n", encoding="utf-8")
+        marked = mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[str(code), str(script)])
+    finally:
+        script.unlink(missing_ok=True)
+
+    assert marked["changed_paths"] == [str(code)]
+    assert verification_status(session_id="s1", cwd=tmp_path)["status"] == "stale"
+
+
+def test_masked_ad_hoc_run_is_remembered_for_the_nudge(tmp_path, monkeypatch):
+    """A script run whose own status the shell hid (a trailing `; echo` after the pipeline)
+    records no evidence, but is remembered so the nudge can say why it did not count."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    script = Path(tempfile.gettempdir()) / f"hermes-ad-hoc-masked-{tmp_path.name}.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    try:
+        masked = f"python {script} 2>&1 | grep -v noise; echo done"
+        assert record_terminal_result(command=masked, cwd=tmp_path, session_id="s1", exit_code=0) is None
+        assert last_unattributed_run(session_id="s1", root=str(tmp_path.resolve())) == masked
+    finally:
+        script.unlink(missing_ok=True)
