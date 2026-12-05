@@ -89,6 +89,42 @@ def test_explicit_prohibition_still_revokes_authorization(monkeypatch) -> None:
     assert instance._intent == gate_mod.INTENT_READ_ONLY, instance._intent
 
 
+def test_ambiguous_message_keeps_session_authorization(monkeypatch) -> None:
+    """已授权会话里一条判不明的消息（贴日志、短句、模型拿不准）不清零授权。
+
+    事故形态（2026-12-05）：用户说「这个问题要狠狠地治」后，一轮判定返回 ambiguous，
+    授权被兜底分支清空；用户接着问「你现在这样的改动，稳妥吗？」被判只读，门禁按
+    「从没授权过」拒绝，话术还写「用户没有让你改东西」。
+    """
+    gate_mod, instance = _make_gate(monkeypatch, "ambiguous")
+    instance._session_modification_authorized = True
+    instance._authorized_user_message = "这个问题要狠狠地治"
+    instance.reset_for_turn("[贴了一段日志]", internal=False)
+    assert instance._session_modification_authorized is True  # 期望: 判不明不等于撤销
+    assert instance._modification_authorized is False  # 期望: 本轮写仍走调查契约
+    assert instance._intent == gate_mod.INTENT_AMBIGUOUS, instance._intent
+
+
+def test_question_after_ambiguous_turn_is_not_a_fresh_refusal(monkeypatch) -> None:
+    """授权 → 判不明 → 追问：追问不得按「用户没让改」拒绝，授权仍在。"""
+    gate_mod, instance = _make_gate(monkeypatch, "modify")
+    instance.reset_for_turn("这个问题要狠狠地治", internal=False)
+    monkeypatch.setattr(gate_mod, "_detect_user_intent", lambda *a, **k: "ambiguous")
+    instance.reset_for_turn("[贴了一段日志]", internal=False)
+    monkeypatch.setattr(gate_mod, "_detect_user_intent", lambda *a, **k: "read_only")
+    instance.reset_for_turn("你现在这样的改动，稳妥吗？", internal=False)
+    assert instance._session_modification_authorized is True  # 期望: 授权延续到追问
+    assert instance._intent == gate_mod.INTENT_AMBIGUOUS, instance._intent  # 期望: 降级而非拒绝
+
+
+def test_ambiguous_first_message_stays_unauthorized(monkeypatch) -> None:
+    """没有既有授权时，判不明的开场白不凭空授予任何东西。"""
+    _gate_mod, instance = _make_gate(monkeypatch, "ambiguous")
+    instance.reset_for_turn("在吗", internal=False)
+    assert instance._session_modification_authorized is False  # 期望: 无授权不凭空产生
+    assert instance._modification_authorized is False  # 期望: 本轮未授权
+
+
 def test_first_read_only_refusal_directs_clarify(monkeypatch) -> None:
     """首轮只读拒绝必须引导 clarify 表单，砍掉多轮文字空转。"""
     gate_mod, instance = _make_gate(monkeypatch, "read_only")

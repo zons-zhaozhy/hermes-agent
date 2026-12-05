@@ -1223,18 +1223,20 @@ class ReadThinkGate:
                 ).strip()
             elif (
                 self._session_modification_authorized
-                and self._intent == INTENT_READ_ONLY
+                and self._intent in (INTENT_READ_ONLY, INTENT_AMBIGUOUS)
                 and not any(
                     term in (user_message or "").lower()
                     for term in _EXPLICIT_NO_MODIFY_TERMS
                 )
             ):
-                # 已授权会话里的只读追问不清零授权：此前明确授权的任务不因
-                # 一条追问被锁死。降级 ambiguous——本 turn 写仍需调查契约解锁，
-                # 显式禁止（_EXPLICIT_NO_MODIFY_TERMS）仍当场收回授权。
+                # 已授权会话里的只读追问或判不明的消息都不清零授权：此前明确授权的
+                # 任务不因一条追问、一段粘贴或一次判不出来而被锁死。降级 ambiguous——
+                # 本 turn 写仍需调查契约解锁，显式禁止（_EXPLICIT_NO_MODIFY_TERMS）
+                # 仍当场收回授权。此前 ambiguous 落入兜底分支清空授权，下一条只读
+                # 追问就被按「从未授权」拒绝。
                 logger.info(
                     "read-think gate: session authorization kept; "
-                    "read-only followup downgraded to ambiguous"
+                    "%s message downgraded to ambiguous", self._intent,
                 )
                 self._intent = INTENT_AMBIGUOUS
             else:

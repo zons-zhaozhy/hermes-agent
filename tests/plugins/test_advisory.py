@@ -344,3 +344,30 @@ def test_discipline_suite_marks_only_the_four_habit_checks_advisory() -> None:
         out = cb(tool_name="terminal", args={"command": "pytest tests/x.py"}, session_id="s1")
         assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 裸跑测试只提醒
     importlib.reload(discipline_pkg)
+
+
+def test_veto_mode_wording_is_rewritten_to_what_actually_happened() -> None:
+    """提醒通道送达的守卫原文若写「没有执行/被拦下/等用户新消息」，与首尾两句「已照常执行」自相矛盾。
+
+    事故形态（2026-12-05）：操作已执行，提醒里却写「这一步没有执行…只有用户的新消息能让你继续」，
+    模型读到后停轮等用户。出口处统一改成事实说法。
+    """
+    _clear()
+    _advisory._park(_advisory._key("write_file", {}), (
+        "[ReadThink Gate — 停止自动重试] 这一步没有执行：工具 'patch' 再次被拦下了。\n"
+        "现在停止自动修改，只有用户的新消息能让你继续。\n"
+        "[PreWriteGuard] 这次没有写入：调查没做全。"
+    ))
+    out = _advisory.append_notes(tool_name="write_file", args={}, result="ok")
+    assert out is not None
+    assert "没有执行" not in out and "没有写入" not in out and "被拦下" not in out  # 期望: 不再声称未执行
+    assert "只有用户的新消息能让你继续" not in out and "停止自动修改" not in out  # 期望: 不再要求停轮等人
+    assert "这一步已经执行了" in out and "这次已经写入了" in out  # 期望: 换成事实说法
+    assert "调查没做全" in out  # 期望: 守卫的实质内容保留
+
+
+def test_wording_without_a_veto_claim_passes_through_untouched() -> None:
+    _clear()
+    _advisory._park(_advisory._key("terminal", {}), "[守卫] 这条命令的路径不存在，请核对。")
+    out = _advisory.append_notes(tool_name="terminal", args={}, result="ok")
+    assert out is not None and "[守卫] 这条命令的路径不存在，请核对。" in out  # 期望: 无关文字原样送达

@@ -30,6 +30,27 @@ _FINGERPRINT_CHARS = 4096
 _HEAD = "\n\n[提醒 · 下面的检查本来会拦下这次操作，现在只提醒、不拦截。操作已经照常执行。]\n"
 _TAIL = "\n（这些提醒不影响刚才的执行。说的属实，下一步就改正；不属实可以忽略。）"
 _BROADCAST = "session:"
+# 守卫的话术按拦截模式写（「没有执行」「被拦下」「只有用户的新消息能让你继续」）。提醒
+# 模式下操作已经执行，这些说法与首尾两句自相矛盾，模型读到会停轮等用户。长句在前，
+# 避免被短句的替换拆坏。只换说法，守卫的实质内容原样保留。
+_VETO_WORDING = (
+    ("只有用户的新消息能让你继续", "讲清楚这三件事以后继续手上的任务"),
+    ("现在停止自动修改，向用户讲清楚", "现在向用户讲清楚"),
+    ("现在停止自动修改，", "现在先"),
+    ("本回合不要再重试任何写文件的工具", "本回合不要再重复同类的写操作"),
+    ("不要创建或修改任何文件", "不要再新增修改"),
+    ("这一步没有执行：", "这一步已经执行了："),
+    ("这次没有写入：", "这次已经写入了："),
+    ("再次被拦下了", "再次触发了这项检查"),
+    ("被拦下了", "触发了这项检查"),
+)
+
+
+def _as_advisory(message: str) -> str:
+    """Contract: Postconditions: 逐条替换 _VETO_WORDING 后的文本；无命中时与入参相等。"""
+    for veto_mode, advisory_mode in _VETO_WORDING:
+        message = message.replace(veto_mode, advisory_mode)
+    return message
 
 
 def _key(tool_name: Any, args: Any, call_id: Any = None, session_id: Any = None) -> tuple[str, str]:
@@ -194,7 +215,7 @@ def append_notes(tool_name: str = "", args: Any = None, result: Any = None,
         _PENDING[(_BROADCAST + str(session_id or ""), "")] = broadcast
     if not queue:
         return None
-    note = _HEAD + "\n\n".join(dict.fromkeys(queue)) + _TAIL
+    note = _HEAD + "\n\n".join(dict.fromkeys(_as_advisory(item) for item in queue)) + _TAIL
     payload = _object_payload(result)
     if payload is not None:
         # The terminal result always carries an ``error`` key (null on success): judge by value.
