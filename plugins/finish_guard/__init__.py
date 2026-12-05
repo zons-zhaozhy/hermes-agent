@@ -761,19 +761,25 @@ def _on_pre_verify(**kwargs) -> dict:
         # 人在说话的回合：插话提问得到回答后，若这个会话还有没做完的派活
         # （standing_work_order），答完一句就停轮同样是放走的停轮——插话
         # 不改变手上的任务。纯聊天会话没有派活记录，不受影响。
-        work_order = ""
-        if not turn_is_machine(
-            str(kwargs.get("session_id") or kwargs.get("task_id") or "")
-        ):
-            from plugins import _message_intent as intent
+        from plugins import _message_intent as intent
 
-            work_order = intent.standing_work_order(
-                str(kwargs.get("session_id") or kwargs.get("task_id") or ""))
+        sid_text = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+        work_order = ""
+        if not turn_is_machine(sid_text):
+            work_order = intent.standing_work_order(sid_text)
+            if work_order and intent.work_order_nudge_delivered(sid_text):
+                # 派活记录完成后不会被清除；同一条任务的续跑提醒只送达一次，
+                # 否则此后每个零写入的人回合都会被重复拦下（2026-12-05 实测同一条出现 5 次）
+                logger.info(
+                    "finish_guard: 该任务的续跑提醒已送达过，不再重复（attempt=%d）", attempt
+                )
+                work_order = ""
         if work_order:
             logger.warning(
                 "finish_guard: 用户插话得到回答后停轮，但会话尚有手上任务未完"
                 "（attempt=%d），强制续跑", attempt
             )
+            intent.mark_work_order_nudged(sid_text)
             return {
                 "action": "continue",
                 "message": (

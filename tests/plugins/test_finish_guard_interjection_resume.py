@@ -96,3 +96,27 @@ def test_pending_todo_path_takes_precedence_message_unchanged():
     finally:
         td.own_pending_items = original
     assert out.get("action") == "continue" and "todo 尚有" in out.get("message", "")  # 期望: 原 todo 分支文案
+
+
+def test_same_work_order_nudges_only_once():
+    # 事故形态（2026-12-05 实测，同一条提醒原样出现 5 次）：派活记录只写不清，用户贴进来的
+    # 终端记录因含动作词被当成派活；此后每个零写入的人回合都被再拦一次，门禁写的
+    # 「引用完成证据后可停轮」只是文字、程序不认证据。
+    sid = _sid()
+    mi.record_turn_intent(sid, _ORDER)
+    mi.record_turn_intent(sid, _QUESTION)
+    first = fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    assert first.get("action") == "continue"  # 期望: 第一次照常提醒
+    again = fg._on_pre_verify(attempt=1, session_id=sid, final_response="已重新核验：提交 4ea21517 在远端，任务完成。", changed_paths=[])
+    assert again == {}  # 期望: 同一条任务不重复提醒
+
+
+def test_new_work_order_rearms_the_nudge():
+    sid = _sid()
+    mi.record_turn_intent(sid, _ORDER)
+    mi.record_turn_intent(sid, _QUESTION)
+    fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    mi.record_turn_intent(sid, _ORDER_2)
+    mi.record_turn_intent(sid, _QUESTION)
+    out = fg._on_pre_verify(attempt=1, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    assert out.get("action") == "continue" and _ORDER_2[:10] in out.get("message", "")  # 期望: 新派活重新提醒

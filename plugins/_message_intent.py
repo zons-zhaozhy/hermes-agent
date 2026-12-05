@@ -146,6 +146,40 @@ def standing_work_order(session_id: str) -> str:
         return ""
 
 
+def work_order_nudge_delivered(session_id: str) -> bool:
+    """Whether the resume nudge for the *current* work order has already been delivered.
+
+    The work order is never cleared on completion, so without this mark every later
+    zero-edit human turn would be told to resume the same finished task again.
+
+    Contract:
+      Postconditions: True only when the delivered-on record equals the current
+        standing work order (a new work order therefore re-arms the nudge); an
+        unreadable state counts as not delivered.
+    """
+    try:
+        order = standing_work_order(session_id)
+        return bool(order) and _state(session_id).get("work_order_nudged") == order
+    except Exception:
+        logger.warning("work_order_nudge_delivered: could not read turn intent", exc_info=True)
+        return False
+
+
+def mark_work_order_nudged(session_id: str) -> None:
+    """Record that the resume nudge for the current work order has been delivered.
+
+    Contract:
+      Postconditions: stores the current standing work order as the delivered one;
+        on failure nothing is written and the miss is logged as a warning.
+    """
+    try:
+        order = standing_work_order(session_id)
+        if order:
+            _state(session_id)["work_order_nudged"] = order
+    except Exception:
+        logger.warning("mark_work_order_nudged: could not store turn intent", exc_info=True)
+
+
 def turn_is_machine(session_id: str) -> bool:
     """Whether the current turn was triggered by a machine payload rather than the human.
 
