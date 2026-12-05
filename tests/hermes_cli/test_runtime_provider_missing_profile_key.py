@@ -97,3 +97,28 @@ def test_only_a_synthesized_placeholder_for_the_selected_entry_is_refused(tmp_pa
         return
     runtime = resolve_runtime_provider(**kwargs)
     assert (runtime["provider"], runtime["api_mode"]) == ("custom", expect)
+
+
+@pytest.mark.parametrize("wait,code,retryable", [
+    (42.5, "credential_pool_cooldown", True),  # every pooled key is cooling after a rate limit
+    (None, "missing_api_key", None),  # nothing to wait for: no credential was ever configured
+], ids=["pool-cooling", "no-credential"])
+def test_pool_cooldown_is_reported_as_a_bounded_wait_not_a_missing_key(monkeypatch, wait, code, retryable):
+    """A rate-limited credential pool leaves the keys valid: the turn must learn how long to wait
+    instead of a terminal "no API key" verdict that holds the session."""
+    from hermes_cli import runtime_provider_custom as rpc
+
+    config = {"custom_providers": [{"name": "FakeUp", "base_url": "https://fake.example.com/v1"}]}
+    monkeypatch.setattr(rpc._rp(), "_try_resolve_from_custom_pool", lambda *a, **k: None)
+    monkeypatch.setattr(rpc, "_named_entry_key", lambda *a, **k: None)
+    monkeypatch.setattr(rpc, "_custom_pool_wait_seconds", lambda *a, **k: wait)
+
+    with pytest.raises(rpc._rp().AuthError) as excinfo:
+        rpc._resolve_named_custom_runtime(requested_provider="custom:FakeUp", config=config)
+    error = excinfo.value
+    assert error.code == code
+    assert error.retryable is retryable
+    assert error.retry_after == wait
+    assert "FakeUp" in str(error)
+    if wait is not None:
+        assert "cooling" in str(error) and f"about {int(wait) + 1} seconds" in str(error)

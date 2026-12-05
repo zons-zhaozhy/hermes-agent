@@ -220,6 +220,11 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Quota cap with valid credentials: /login cannot help; name the reset window (#89401).
         from gateway.run import _gateway_provider_error_reply
         return _gateway_provider_error_reply(str(exc)), auth_permanent, False
+    if isinstance(exc, AuthError) and exc.retryable is True and exc.retry_after:
+        # The credential pool is cooling down after a rate limit: the keys are valid and the wait is
+        # bounded. A terminal auth verdict would hold the session (bot_loop_guard) and send the
+        # operator after a working key; this is a rate limit with a known recovery time.
+        return f"⚠️ {exc}", FailoverReason.rate_limit.value, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.

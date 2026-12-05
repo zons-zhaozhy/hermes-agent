@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug
@@ -661,11 +662,15 @@ def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     return next((c for c in candidates if rp.has_usable_secret(c)), "")
 
 
-def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False) -> Optional[tuple[str, Any, str]]:
-    """``(pool_key, pool, key)`` from the first credential pool that owns this custom endpoint, else
-    None. A pool the owning entry shares with a same-named built-in yields only the entry's rows,
-    and only those bound to this endpoint's origin (entry_scoped_pool). ``probe`` takes the row the
-    pool's strategy would select (``choose``) without counting it or rotating the pool."""
+def _custom_pool_candidates(rp, base_url: str, provider_name: Any):
+    """Yield ``(pool_key, pool)`` for every credential pool that owns this custom endpoint, in
+    preference order. A pool the owning entry shares with a same-named built-in yields only the
+    entry's rows, and only those bound to this endpoint's origin (entry_scoped_pool).
+
+    Contract:
+        Preconditions: rp 为运行时解析模块；base_url 为规范化的接口地址。
+        Postconditions: 按优先顺序产出拥有该接口的凭据池；配置或存储不可读时不产出。
+    """
     try:
         # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
         frozen = rp._FROZEN_RUNTIME_CONFIG.get()
@@ -674,21 +679,58 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         owner = _owning_entry(rp, base_url, provider_name)
     except Exception:  # an unreadable config or auth store leaves the route to its config credential
         logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
-        raw_keys, owner = [], None
+        return
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
     for pool_key in candidates:
         try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)) is None:
-                continue
-            entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
-            pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
-            if pool_api_key:
-                return pool_key, pool, pool_api_key
+            pool = entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)
         except Exception:  # one unreadable pool must not hide the next candidate's
             logger.debug("Custom pool %s unreadable", pool_key, exc_info=True)
             continue
+        if pool is not None:
+            yield pool_key, pool
+
+
+def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False) -> Optional[tuple[str, Any, str]]:
+    """``(pool_key, pool, key)`` from the first credential pool that owns this custom endpoint, else
+    None. ``probe`` takes the row the pool's strategy would select (``choose``) without counting it
+    or rotating the pool.
+
+    Contract:
+        Preconditions: rp 为运行时解析模块；base_url 为规范化的接口地址。
+        Postconditions: 返回首个可选出密钥的 (池键, 池, 密钥)；都选不出或没有池时返回 None。
+    """
+    for pool_key, pool in _custom_pool_candidates(rp, base_url, provider_name):
+        entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
+        pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
+        if pool_api_key:
+            return pool_key, pool, pool_api_key
     return None
+
+
+def _custom_pool_wait_seconds(base_url: str, provider_name: Any, model: Optional[str] = None) -> Optional[float]:
+    """Seconds until the earliest pooled credential for this endpoint leaves its cooldown, else
+    None. ``None`` covers "no pool owns the endpoint", "the pool holds no credential" and "no
+    exhausted entry carries a usable recovery time": callers report a missing key, not a wait.
+
+    Contract:
+        Preconditions: base_url 为规范化的接口地址；model 为目标模型名或 None。
+        Postconditions: 返回最早的恢复剩余秒数（不小于 0）；没有可等待的恢复时间时返回 None。
+    """
+    rp = _rp()
+    waits = []
+    for _pool_key, pool in _custom_pool_candidates(rp, base_url, provider_name):
+        if not pool.has_credentials():
+            continue
+        try:
+            at = pool.next_available_at(model=model)
+        except Exception:  # a pool that cannot answer leaves the route to its config credential
+            logger.warning("Custom pool cooldown lookup for %s failed", base_url, exc_info=True)
+            continue
+        if at is not None:
+            waits.append(max(float(at) - time.time(), 0.0))
+    return min(waits) if waits else None
 
 
 def _named_entry_key(rp, entry: dict[str, Any], base_url: str, name: str) -> Any:
@@ -714,7 +756,7 @@ def _try_resolve_from_custom_pool(
         # has_usable_secret's 4-char floor rejects them. Every other resolution path substitutes
         # "no-key-required" for a loopback endpoint with no usable secret; this pool path was the
         # one gap (issue #86864).
-        pool_api_key = "no-key-required"
+        pool_api_key = NO_KEY_PLACEHOLDER
     return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
                        base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
 
@@ -916,6 +958,17 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     name = str(custom_provider.get("name") or requested_provider or "custom")
     from agent.model_metadata import is_local_endpoint
     if result.get("api_key") == NO_KEY_PLACEHOLDER and not is_local_endpoint(base_url):
+        wait = _custom_pool_wait_seconds(base_url, custom_provider.get("provider_key") or custom_provider.get("name"),
+                                         target_model)
+        if wait is not None:
+            # The keys exist and are valid: a rate limit parked every one of them. That is a bounded
+            # wait, not a credential verdict — say when the next attempt can succeed.
+            raise rp.AuthError(
+                f"named custom provider '{name}' has credentials for {base_url}, but every one is cooling "
+                f"down after a rate limit; the earliest recovers in about {int(wait) + 1} seconds. "
+                f"`hermes auth list {name}` shows each key's recovery time.",
+                provider=name, code="credential_pool_cooldown", retryable=True, retry_after=wait,
+            )
         raise rp.AuthError(
             f"named custom provider '{name}' has no selectable API key for {base_url}; its credential "
             f"pool may be cooling down after a rate limit. Check `hermes auth list {name}` or configure "
