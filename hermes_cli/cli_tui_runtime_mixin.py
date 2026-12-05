@@ -223,7 +223,10 @@ class CLITuiRuntimeMixin:
             try:
                 hook()
             except Exception as _exc:
-                logging.debug("%s hook failed: %s", what, _exc)
+                # A hook that raises leaves an active goal or loop with no driver, and the turn is
+                # already over: say so on screen and in the error log, where the user is looking.
+                logging.error("%s hook failed after the turn: %s", what, _exc, exc_info=True)
+                _cprint(f"\n{_DIM}{t('cli.goal.continuation_hook_failed', what=what, error=_exc)}{_RST}")
 
         # Continuous voice: restart recording off-thread (beep + recorder start would block process_loop).
         if self._voice_mode and self._voice_continuous and not self._voice_recording:

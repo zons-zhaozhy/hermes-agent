@@ -158,3 +158,98 @@ def test_mirror_resyncs_when_another_surface_resumes(cli, monkeypatch):
     goals.save_goal('sid-1', state)
     mgr.refresh()
     assert mgr.is_active()  # 期望: 镜像看到恢复后的 active，dock 行重现
+
+
+def _turn_ended(cli, history):
+    """The state ``_tui_after_turn`` hands the goal hook when a gateway turn just returned."""
+    import queue
+    cli.cli._pending_input = queue.Queue()
+    cli.cli._last_turn_interrupted = False
+    cli.cli._last_turn_failed = False
+    cli.cli.conversation_history = history
+
+
+def test_post_turn_hook_judges_through_the_gateway(cli, monkeypatch):
+    """The classic CLI's post-turn hook on a gateway session must reach the gateway's judge and
+    queue the continuation. The hook passes main's full ``evaluate_after_turn`` signature; a proxy
+    that accepts less raised ``TypeError`` on every turn, and the hook's caller swallowed it — an
+    active goal then had no driver at all (every goal set between 2026-11-18 and 2026-12-05 ended
+    at 0 turns used)."""
+    from hermes_cli import goals
+    seen = {}
+
+    def judge(*args, **kwargs):
+        seen.update(kwargs)
+        return ('continue', 'the report is half written', False, None, False)
+
+    monkeypatch.setattr(goals, 'judge_goal', judge)
+    mgr = cli.cli._get_goal_manager()
+    mgr.set('write the report')
+    history = [{'role': 'user', 'content': 'write it'},
+               {'role': 'assistant', 'content': 'half of the report is written'}]
+    _turn_ended(cli, history)
+
+    cli.cli._maybe_continue_goal_after_turn()
+
+    assert ('goal', 'evaluate_after_turn') in cli.conn.calls
+    assert [m['content'] for m in seen['recent_history']] == ['write it', 'half of the report is written']
+    assert seen['failed_processes'] == []  # read from the gateway's process registry, not the viewer's
+    assert mgr.state.status == 'active' and mgr.state.turns_used == 1
+    queued = list(cli.cli._pending_input.queue)
+    assert len(queued) == 1 and 'write the report' in queued[0]
+
+
+def test_post_turn_hook_sends_only_the_judges_history_window(cli, monkeypatch):
+    """``conversation_history`` is the whole session; the wire carries the tail the judge reads."""
+    from hermes_cli import goals
+    from hermes_cli.goals import _JUDGE_HISTORY_MAX_MESSAGES
+    seen = {}
+
+    def judge(*args, **kwargs):
+        seen.update(kwargs)
+        return ('continue', 'unfinished', False, None, False)
+
+    monkeypatch.setattr(goals, 'judge_goal', judge)
+    mgr = cli.cli._get_goal_manager()
+    mgr.set('write the report')
+    n = _JUDGE_HISTORY_MAX_MESSAGES
+    history = [{'role': 'assistant', 'content': f'reply {i}'} for i in range(n + 15)]
+    _turn_ended(cli, history)
+
+    cli.cli._maybe_continue_goal_after_turn()
+
+    sent = seen['recent_history']
+    assert len(sent) == n
+    assert sent[-1]['content'] == f'reply {n + 14}' and sent[0]['content'] == 'reply 15'
+
+
+def test_history_tail_is_json_shaped_for_the_judge(cli, monkeypatch):
+    """Multimodal parts and tool calls cross the wire as what the judge's digest reads:
+    text, an image marker and tool names — never a live message object."""
+    from hermes_cli import goals
+    seen = {}
+
+    def judge(*args, **kwargs):
+        seen.update(kwargs)
+        return ('continue', 'unfinished', False, None, False)
+
+    monkeypatch.setattr(goals, 'judge_goal', judge)
+    mgr = cli.cli._get_goal_manager()
+    mgr.set('ship it')
+    _turn_ended(cli, [{
+        'role': 'user',
+        'content': [{'type': 'text', 'text': 'what does this screenshot show'},
+                    {'type': 'image_url', 'image_url': {'url': 'data:...'}}],
+    }, {
+        'role': 'assistant', 'content': 'reading the file you asked about',
+        'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}},
+                       {'id': 'c2', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}}],
+    }])
+
+    cli.cli._maybe_continue_goal_after_turn()
+
+    user, assistant = seen['recent_history']
+    assert user['content'] == 'what does this screenshot show [image]'
+    assert assistant['content'] == 'reading the file you asked about'
+    assert [tc['function']['name'] for tc in assistant['tool_calls']] == ['read_file']
+    json.dumps(seen['recent_history'])

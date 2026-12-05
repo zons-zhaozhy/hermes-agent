@@ -73,6 +73,39 @@ class _Remote:
         self._rpc("state")
 
 
+def _history_tail(recent_history, limit: int) -> list[dict]:
+    """The newest ``limit`` conversation messages as JSON data the judge's digest reads.
+
+    Each message keeps its role, its text (multimodal parts flattened, an image as ``[image]``) and
+    the names of the tools it called — the three things ``goals._render_history_digest`` looks at —
+    so a live message object never reaches the wire.
+
+    Contract:
+      Preconditions: recent_history is None or a sequence of mappings; limit >= 0
+      Postconditions: len(result) <= limit; result holds only str/list/dict values
+                      (json.dumps succeeds); result keeps the source order
+    """
+    tail: list[dict] = []
+    for msg in (recent_history or [])[-limit:]:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                part.get("text", "") if part.get("type") == "text" else "[image]"
+                for part in content if isinstance(part, dict)
+            )
+        names: list[str] = []
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if isinstance(name, str) and name not in names:
+                names.append(name)
+        tail.append({"role": str(msg.get("role") or ""), "content": "" if content is None else str(content),
+                     "tool_calls": [{"function": {"name": name}} for name in names]})
+    return tail
+
+
 class GatewayGoalManager(_Remote):
     """``hermes_cli.goals.GoalManager`` over the gateway (same method names and returns)."""
 
@@ -175,10 +208,16 @@ class GatewayGoalManager(_Remote):
         return GoalCommandResult(**{k: v for k, v in result.items() if k in GoalCommandResult.__dataclass_fields__})
 
     def evaluate_after_turn(self, last_response, *, user_initiated=True, background_processes=None,
-                            active_delegations=0):
-        """The judge runs in the gateway (``auxiliary.goal_judge``), with the gateway's background
-        processes and delegations; the decision dict is main's."""
-        decision = self._rpc("evaluate_after_turn", last_response or "")
+                            active_delegations=0, recent_history=None, failed_exits=None):
+        """The judge runs in the gateway (``auxiliary.goal_judge``); the decision dict is main's.
+
+        Main's hook calls this with its full signature. Processes, delegations and failed exits are
+        read on the gateway side (they live in that process); only the conversation tail the judge
+        reads crosses the wire (``_history_tail``).
+        """
+        from hermes_cli.goals import _JUDGE_HISTORY_MAX_MESSAGES
+        decision = self._rpc("evaluate_after_turn", last_response or "",
+                             recent_history=_history_tail(recent_history, _JUDGE_HISTORY_MAX_MESSAGES))
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}

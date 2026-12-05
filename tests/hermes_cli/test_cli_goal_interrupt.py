@@ -252,3 +252,62 @@ class TestMirrorResyncOnExternalWrite:
             cli._maybe_continue_goal_after_turn()
         assert judge.called  # 期望: 恢复 active 后继续评估
         assert mgr.is_active()  # 期望: 镜像看到恢复后的 active，dock 行重现
+
+
+class TestPostTurnHookFailureIsVisible:
+    """A continuation hook that raises leaves an active goal with no driver. The failure must reach
+    the error log and the screen, not a debug line: one swallowed ``TypeError`` kept every gateway
+    session's goal loop dead for seventeen days with nothing on screen."""
+
+    @staticmethod
+    def _cli_whose_goal_hook_raises():
+        from cli import HermesCLI
+
+        cli = HermesCLI.__new__(HermesCLI)
+        def _noop(*_args, **_kwargs):
+            return None
+
+        for name in (
+            "_sync_program_status", "_sync_program_resume", "_pet_react_turn_end", "_turn_summary_emit",
+            "_drain_interrupt_queue_to_pending_input", "_maybe_complete_loop_tick_after_turn",
+            "_drain_process_notifications",
+        ):
+            setattr(cli, name, _noop)
+        cli._app = MagicMock()
+        cli._pending_tool_info = {}
+        cli._agent_running = cli._pet_reasoning = False
+        cli._spinner_text = cli._last_scrollback_tool = ""
+        cli._tool_start_time = 0.0
+        cli._interactive_turn = False
+        cli._last_turn_interrupted = False
+        cli._voice_mode = False
+
+        def broken_hook():
+            raise TypeError("GatewayGoalManager.evaluate_after_turn() got an unexpected keyword argument")
+
+        cli._maybe_continue_goal_after_turn = broken_hook
+        return cli
+
+    def test_error_log_and_screen_line(self, caplog):
+        import logging as _logging
+        cli = self._cli_whose_goal_hook_raises()
+        with patch("cli._cprint") as cprint, caplog.at_level(_logging.ERROR):
+            cli._tui_after_turn()
+
+        errors = [r for r in caplog.records if r.levelno >= _logging.ERROR and "goal continuation" in r.getMessage()]
+        assert errors, [r.getMessage() for r in caplog.records]
+        assert "unexpected keyword argument" in str(errors[0].exc_info[1])
+        shown = " ".join(str(call.args[0]) for call in cprint.call_args_list)
+        assert "goal continuation" in shown and "unexpected keyword argument" in shown
+
+    def test_a_healthy_hook_prints_no_failure(self, caplog):
+        import logging as _logging
+        cli = self._cli_whose_goal_hook_raises()
+        calls = []
+        cli._maybe_continue_goal_after_turn = lambda: calls.append(1)
+        with patch("cli._cprint") as cprint, caplog.at_level(_logging.ERROR):
+            cli._tui_after_turn()
+
+        assert calls == [1]
+        assert not [r for r in caplog.records if r.levelno >= _logging.ERROR]
+        assert not any("goal continuation" in str(call.args[0]) for call in cprint.call_args_list)
