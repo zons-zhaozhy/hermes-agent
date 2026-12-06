@@ -308,7 +308,8 @@ def _load_asset_refs(ui_file: Path) -> tuple[set[str], float] | None:
                 continue
             try:
                 text = idx_html.read_text(encoding="utf-8-sig", errors="ignore")
-            except OSError:
+            except OSError as exc:
+                logger.warning("ui_journey: 构建产物 %s 读取失败: %s", idx_html, exc)
                 continue
             refs = set()
             for seg in text.split('src="')[1:]:
@@ -386,18 +387,129 @@ def _validate_dom_assets(idx: int, w: dict,
             "证明走查发生在当前构建版本上")
 
 
-def _build_asset_refs(ui_files: list[str]) -> list:
-    """Contract: Preconditions: ui_files 为本回合 UI 源文件路径列表;
+def _strip_source_comments(text: str) -> str:
+    """剥掉界面源码里的注释（`<!-- -->` 块、`/* */` 块、整行 `//`），返回剩余代码。
+
+    Contract:
+      Preconditions: text 为单文件源码文本
+      Postconditions: 返回去掉三类注释、去首尾空白、去空行后的文本；
+                      行尾 `//` 不剥离（保守：算作改动——字符串里的 `//` 无法不解析地辨别）；
+                      未闭合的块注释剥到文件尾。
+    """
+    out: list[str] = []
+    in_block = ""
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if in_block:
+            end = line.find(in_block)
+            if end < 0:
+                continue
+            line = line[end + len(in_block):].strip()
+            in_block = ""
+        if not line:
+            continue
+        if line.startswith("<!--"):
+            if "-->" not in line[4:]:
+                in_block = "-->"
+                continue
+            line = line.split("-->", 1)[1].strip()
+        elif line.startswith("/*"):
+            if "*/" not in line[2:]:
+                in_block = "*/"
+                continue
+            line = line.split("*/", 1)[1].strip()
+        elif line.startswith("//"):
+            continue
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _git_text(args: list[str], cwd: Path) -> str | None:
+    """Contract: Preconditions: args 为 git 子命令参数, cwd 为仓库根;
+    Postconditions: 命令成功返回标准输出文本, 失败或 git 不可用返回 None。"""
+    import subprocess
+    try:
+        proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("ui_journey: git 不可用或超时, 回落到文件修改时间: %s", exc)
+        return None
+    if proc.returncode != 0:
+        logger.warning("ui_journey: git %s 返回 %d, 回落到文件修改时间", args[0], proc.returncode)
+        return None
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        logger.warning("ui_journey: git 输出非 UTF-8, 回落到文件修改时间: %s", exc)
+        return None
+
+
+def _last_content_change_time(path: Path, root: Path) -> float:
+    """界面文件「非注释内容最后一次变化」的时间。
+
+    Contract:
+      Preconditions: path 存在; root 为其仓库根
+      Postconditions: 工作区与 HEAD 的非注释内容不同 → 返回文件 mtime（未提交的真实改动）；
+                      相同 → 沿该文件提交历史回溯，返回最近一次使非注释内容变化的提交时间
+                      （只改注释的提交被跳过；提交不能让既有走查证据过期）；
+                      未纳入版本管理 / git 不可用 / 历史取不到 → 返回文件 mtime（与改前行为一致）。
+    """
+    mtime = path.stat().st_mtime
+    try:
+        rel = path.relative_to(root).as_posix()
+    except ValueError as exc:
+        logger.warning("ui_journey: %s 不在仓库根 %s 之下, 回落到文件修改时间: %s", path, root, exc)
+        return mtime
+    head = _git_text(["show", f"HEAD:{rel}"], root)
+    if head is None:
+        return mtime
+    try:
+        current = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as exc:
+        logger.warning("ui_journey: %s 读取失败, 回落到文件修改时间: %s", path, exc)
+        return mtime
+    if _strip_source_comments(current) != _strip_source_comments(head):
+        return mtime
+    log = _git_text(["log", "-n", "30", "--format=%H %ct", "--", rel], root)
+    if not log:
+        return mtime
+    entries: list[tuple[str, int]] = []
+    for row in log.splitlines():
+        parts = row.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            entries.append((parts[0], int(parts[1])))
+    if not entries:
+        return mtime
+    versions = [head]
+    for commit, _ in entries[1:]:
+        versions.append(_git_text(["show", f"{commit}:{rel}"], root))
+    for idx, (_, committed_at) in enumerate(entries):
+        this = versions[idx]
+        older = versions[idx + 1] if idx + 1 < len(versions) else None
+        if this is None or older is None or _strip_source_comments(this) != _strip_source_comments(older):
+            return float(committed_at)
+    return float(entries[-1][1])
+
+
+def _build_asset_refs(ui_files: list[str],
+                      src_times: dict[str, float] | None = None) -> list:
+    """Contract: Preconditions: ui_files 为本回合 UI 源文件路径列表, src_times 为
+    {路径: 非注释内容最后变化时间}（缺省用文件 mtime）;
     Postconditions: 返回各文件探测到的 (产物引用集, 产物是否早于该源文件
-    mtime 即 stale) 列表; 无产物的文件跳过(降级——与无构建产物语义一致)。
+    即 stale) 列表; 无产物的文件跳过(降级——与无构建产物语义一致)。
     """
     refs_list: list = []
     for f in ui_files:
+        try:
+            src_mtime = (src_times or {}).get(f) or Path(f).stat().st_mtime
+        except OSError as exc:
+            logger.warning("ui_journey: %s 已不可读, 跳过产物探测: %s", f, exc)
+            continue  # 登记后文件被删除（建前先删等合法序列）——跳过, 与无产物降级同语义
         refs = _load_asset_refs(Path(f))
         if refs is None:
             continue
         asset_names, bundle_mtime = refs
-        stale = bundle_mtime < Path(f).stat().st_mtime - _TIME_TOLERANCE_S
+        stale = bundle_mtime < src_mtime - _TIME_TOLERANCE_S
         refs_list.append((asset_names, stale))
     return refs_list
 
@@ -438,16 +550,16 @@ def _check_evidence(ui_files: list[str]) -> str | None:
     evidence = root / ".hermes" / _EVIDENCE_NAME
     if not evidence.exists():
         return "缺失"
-    min_checked_at = max(
-        (Path(f).stat().st_mtime for f in ui_files if Path(f).exists()), default=0
-    )
+    src_times = {f: _last_content_change_time(Path(f), root)
+                 for f in ui_files if Path(f).exists()}
+    min_checked_at = max(src_times.values(), default=0)
     try:
         data = json.loads(evidence.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as e:
         logger.warning("ui_journey 证据文件读取失败: %s", e)
         return f"证据文件不可读/非 JSON: {e}"
     return _validate_evidence(data, min_checked_at, root,
-                              _build_asset_refs(ui_files))
+                              _build_asset_refs(ui_files, src_times))
 
 
 def nudge_message(ui_files: list[str], defect: str) -> str:

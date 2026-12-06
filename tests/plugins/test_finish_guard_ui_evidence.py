@@ -373,3 +373,110 @@ class TestDesignCriteria:
         r = ui_evidence.check([str(src)], 0, 3)
         # 期望: 声明项目走查证据缺参考图锚 → 整体被拦强制续跑（新锚纳入 check 链）
         assert r.get("action") == "continue" and "reference_images" in r["message"]
+
+
+def _strip(text: str) -> str:
+    return ui_evidence._strip_source_comments(text)
+
+
+class TestStripSourceComments:
+    def test_html_block_and_js_line_comments_removed(self):
+        a = "<template>\n  <!-- 说明 -->\n  <div class=\"a\">x</div>\n</template>\n<script>\n// 行注释\nconst n = 1;\n</script>\n"
+        b = a.replace("说明", "改过的说明").replace("// 行注释", "// 另一条行注释")
+        # 期望: 只改注释的两版剥掉注释后一致
+        assert _strip(a) == _strip(b)
+
+    def test_code_change_survives(self):
+        a = "<template>\n  <div class=\"a\">x</div>\n</template>\n"
+        # 期望: 模板代码变化不会被当成注释
+        assert _strip(a) != _strip(a.replace(">x<", ">y<"))
+
+    def test_code_after_double_slash_in_string_not_swallowed(self):
+        # 行尾 // 不当注释起点剥离——否则字符串里的 // 之后发生的代码改动会被漏拦
+        a = "const u = 'http://x';\n"
+        assert _strip(a) != _strip("const u = 'http://y';\n")
+
+    def test_css_block_comment_removed(self):
+        a = ".a {\n  /* 说明 */\n  color: red;\n}\n"
+        assert _strip(a) == _strip(a.replace("说明", "改过"))
+
+
+def _git(repo: Path, *args: str, env_extra: dict | None = None) -> None:
+    import subprocess
+    env = dict(os.environ, **(env_extra or {}))
+    proc = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                           *args], capture_output=True, env=env, check=False)
+    assert proc.returncode == 0, f"git {' '.join(args)} 失败: {proc.stderr.decode(errors='replace')[:400]}"
+
+
+def _real_repo(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "real"
+    (repo / "src").mkdir(parents=True)
+    (repo / ".hermes").mkdir()
+    (repo / "dist").mkdir()
+    _git(repo, "init", "-q")
+    src = repo / "src" / "App.vue"
+    src.write_text("<template>\n  <div class=\"a\">x</div>\n</template>\n", encoding="utf-8")
+    return repo, src
+
+
+class TestCommentOnlyChangeExempt:
+    def test_committed_code_then_comment_only_edit_is_exempt(self, tmp_path):
+        now = time.time()
+        t0 = int(now - 5000)
+        repo, src = _real_repo(tmp_path)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "code", env_extra={
+            "GIT_AUTHOR_DATE": f"{t0} +0000", "GIT_COMMITTER_DATE": f"{t0} +0000"})
+        os.utime(src, (t0, t0))
+        (repo / "dist" / "index.html").write_text(
+            '<script type="module" src="/assets/index-test123.js"></script>', encoding="utf-8")
+        checked = int(now - 3000)
+        _write_evidence(repo, checked, shot=_mk_shot(tmp_path, mtime=checked),
+                        assets=["index-test123.js"])
+        # 代码定稿、走查取证之后，只改了一行注释并提交
+        src.write_text("<template>\n  <!-- 说明 -->\n  <div class=\"a\">x</div>\n</template>\n", encoding="utf-8")
+        os.utime(src, (now - 100, now - 100))
+        _git(repo, "commit", "-q", "-am", "comment only")
+        # 期望: 页面内容没变，既有走查证据仍有效，放行
+        assert ui_evidence.check([str(src)], 0, 3) == {}
+
+    def test_uncommitted_comment_only_edit_is_exempt(self, tmp_path):
+        now = time.time()
+        t0 = int(now - 5000)
+        repo, src = _real_repo(tmp_path)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "code", env_extra={
+            "GIT_AUTHOR_DATE": f"{t0} +0000", "GIT_COMMITTER_DATE": f"{t0} +0000"})
+        os.utime(src, (t0, t0))
+        (repo / "dist" / "index.html").write_text(
+            '<script type="module" src="/assets/index-test123.js"></script>', encoding="utf-8")
+        checked = int(now - 3000)
+        _write_evidence(repo, checked, shot=_mk_shot(tmp_path, mtime=checked),
+                        assets=["index-test123.js"])
+        src.write_text("<template>\n  <!-- 说明 -->\n  <div class=\"a\">x</div>\n</template>\n",
+                       encoding="utf-8")
+        os.utime(src, (now - 100, now - 100))
+        # 期望: 未提交但只改注释，同样放行
+        assert ui_evidence.check([str(src)], 0, 3) == {}
+
+    def test_real_code_change_still_blocked(self, tmp_path):
+        now = time.time()
+        t0 = int(now - 5000)
+        repo, src = _real_repo(tmp_path)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "code", env_extra={
+            "GIT_AUTHOR_DATE": f"{t0} +0000", "GIT_COMMITTER_DATE": f"{t0} +0000"})
+        os.utime(src, (t0, t0))
+        (repo / "dist" / "index.html").write_text(
+            '<script type="module" src="/assets/index-test123.js"></script>', encoding="utf-8")
+        checked = int(now - 3000)
+        _write_evidence(repo, checked, shot=_mk_shot(tmp_path, mtime=checked),
+                        assets=["index-test123.js"])
+        src.write_text("<template>\n  <div class=\"a\">y</div>\n</template>\n", encoding="utf-8")
+        os.utime(src, (now - 100, now - 100))
+        _git(repo, "commit", "-q", "-am", "real change")
+        # 期望: 模板代码变了，即使已提交也照样拦
+        r = ui_evidence.check([str(src)], 0, 3)
+        assert r.get("action") == "continue"
