@@ -104,6 +104,9 @@ _HOOK_TURN_BUDGET_FACTOR = 1.5
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
+# The back-off is keyed per session (one process serves many; a callback that timed out in one
+# session is no evidence it would in the others) and ends as soon as no worker of that callback
+# is outstanding — the callback is responsive again then, whatever is left of the window.
 _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
 _HOOK_MAX_ABANDONED_WORKERS = 3
@@ -317,6 +320,17 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
     return None
 
 
+def _hook_backoff_scope(kwargs: dict[str, Any]) -> str:
+    """Session whose calls a timeout back-off applies to.
+
+    One process serves many sessions, and a callback that timed out in one of them is
+    no evidence that it would time out in the others, so the back-off is keyed per
+    session instead of freezing every session's calls. Events that carry no session
+    share one process-wide scope.
+    """
+    return str(kwargs.get("session_id") or "")
+
+
 def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
     """Whether *hook_name* should run under the non-blocking timeout path."""
     if timeout <= 0 or hook_name in _HOOK_CALLER_THREAD_HOOKS:
@@ -510,8 +524,9 @@ class PluginDispatchMixin:
         (retry vs wait), and the callback name alone never told the user which it was."""
         suppression_key = (hook_name, id(cb))
         gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
+        backoff_key = (*suppression_key, _hook_backoff_scope(kwargs))
         with self._hook_timeout_lock:
-            suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)
+            suppressed_until = self._hook_timeout_suppressed_until.get(backoff_key)
             now = time.monotonic()
             if gate_key in self._hook_running_callbacks:
                 return max(0.0, (suppressed_until or now) - now)
@@ -694,14 +709,17 @@ class PluginDispatchMixin:
         keeps a permanently hung guard from leaking a thread per turn."""
         callback_name = getattr(cb, "__name__", repr(cb))
         # Suppression is a fact about the CALLBACK — a hung one must keep its back-off —
-        # so that key stays coarse. The gate must instead tell CONCURRENT CALLS apart.
+        # so that key stays coarse. The gate must instead tell CONCURRENT CALLS apart, and
+        # the back-off must tell SESSIONS apart: one process serves many, and a callback
+        # that timed out in one is no evidence it would in the others.
         suppression_key = (hook_name, id(cb))
         gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
+        backoff_key = (*suppression_key, _hook_backoff_scope(kwargs))
         if retry_attempt:
             gate_key = (*gate_key, "retry")
         token = object()
         with self._hook_timeout_lock:
-            suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)
+            suppressed_until = self._hook_timeout_suppressed_until.get(backoff_key)
             if not retry_attempt and (
                     gate_key in self._hook_running_callbacks
                     or (suppressed_until is not None and suppressed_until > time.monotonic())):
@@ -723,7 +741,7 @@ class PluginDispatchMixin:
                     hook_name, callback_name, getattr(cb, "__module__", "unknown plugin"), len(abandoned))
                 return _HOOK_SKIPPED_UNSTARTED
             if suppressed_until is not None:
-                self._hook_timeout_suppressed_until.pop(suppression_key, None)
+                self._hook_timeout_suppressed_until.pop(backoff_key, None)
             self._hook_running_callbacks[gate_key] = token
 
         context = contextvars.copy_context()
@@ -740,6 +758,11 @@ class PluginDispatchMixin:
                         abandoned.discard(gate_key)
                         if not abandoned:
                             self._hook_abandoned.pop(suppression_key, None)
+                            # No worker of this callback is outstanding any more: it is responsive
+                            # again, so no session keeps waiting out the rest of its back-off.
+                            for key in [k for k in self._hook_timeout_suppressed_until
+                                        if k[:2] == suppression_key]:
+                                self._hook_timeout_suppressed_until.pop(key, None)
 
         def _runner() -> None:
             try:
@@ -762,7 +785,7 @@ class PluginDispatchMixin:
         if not done.wait(timeout=timeout):  # do not join — that would reintroduce the hang
             with self._hook_timeout_lock:
                 # See #6622.
-                self._hook_timeout_suppressed_until[suppression_key] = (
+                self._hook_timeout_suppressed_until[backoff_key] = (
                     time.monotonic() + self._hook_timeout_suppression_seconds)
                 # The worker may have finished (and released its token) between the wait
                 # expiring and this lock; recording it as abandoned then would block the
