@@ -79,3 +79,51 @@ def test_remove_file_marker():
     args = {"action": "remove_file", "name": "s1", "file_path": "references/old.md"}
     out = transform_tool_result("skill_manage", args, _ok_result())
     assert out is not None and "file removed" in out  # 期望: 删除操作有标注
+
+
+def _batch_args(n: int, prefix: str = "skill-") -> dict:
+    return {"operations": [
+        {"action": "patch", "name": f"{prefix}{i}", "old_string": "a", "new_string": "b"}
+        for i in range(n)]}
+
+
+def test_batch_ops_snapshot_with_one_walk_of_skill_roots(tmp_path):
+    _snapshots.clear()
+    root = tmp_path / "cat"
+    for i in range(13):
+        skill = root / f"skill-{i}"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"body {i}\n", encoding="utf-8")
+    args = _batch_args(13)
+    with mock.patch("plugins.skill_diff_echo._skill_roots", return_value=[root]) as roots, \
+            mock.patch("tools.skill_manager_tool._find_skill",
+                       side_effect=AssertionError("per-name tree walk")) as single:
+        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+        assert roots.call_count == 1  # 期望: 整批只取一次技能根、只遍历一遍
+        assert single.call_count == 0  # 期望: 目录名对得上的名字不逐名重走整棵树
+        for i in range(13):
+            assert _snapshots[(i, str(root / f"skill-{i}" / "SKILL.md"))] == f"body {i}\n"  # 期望: 逐操作快照落位
+        (root / "skill-7" / "SKILL.md").write_text("changed\n", encoding="utf-8")  # 模拟工具已写入
+        out = transform_tool_result("skill_manage", args, _ok_result())
+    assert out is not None and "[skill_diff] 13 op(s):" in out  # 期望: 结果回显逐操作对照
+    assert "-body 7" in out and "+changed" in out  # 期望: 被改的那份对照正确
+    assert single.call_count == 0  # 期望: 回显阶段同样不逐名重走
+    assert all((i, str(root / f"skill-{i}" / "SKILL.md")) not in _snapshots for i in range(13))  # 期望: 快照消费完
+
+
+def test_batch_ops_fall_back_to_single_lookup_only_for_unmatched_names(tmp_path):
+    _snapshots.clear()
+    root = tmp_path / "cat"
+    (root / "dir-name").mkdir(parents=True)
+    (root / "dir-name" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    args = {"operations": [
+        {"action": "patch", "name": "dir-name", "old_string": "x", "new_string": "y"},
+        {"action": "patch", "name": "display-name-only", "old_string": "x", "new_string": "y"},
+    ]}
+    with mock.patch("plugins.skill_diff_echo._skill_roots", return_value=[root]), \
+            mock.patch("tools.skill_manager_tool._find_skill",
+                       return_value={"path": root / "dir-name"}) as single:
+        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+    assert [c.args[0] for c in single.call_args_list] == ["display-name-only"]  # 期望: 只对遍历答不出的名字查一次
+    assert (0, str(root / "dir-name" / "SKILL.md")) in _snapshots  # 期望: 遍历命中的快照落位
+    assert (1, str(root / "dir-name" / "SKILL.md")) in _snapshots  # 期望: 退回查到的快照落位

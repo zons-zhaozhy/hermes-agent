@@ -42,12 +42,7 @@ def on_pre_tool_call(**kwargs: Any) -> None:
         if kwargs.get("tool_name") != "skill_manage":
             return
         ops = _collect_ops(kwargs.get("args") or {})
-        for idx, op in enumerate(ops):
-            if op.get("action") not in _WRITE_ACTIONS:
-                continue
-            target = _target_path(op)
-            if target is None:
-                continue
+        for idx, target in _targets(ops).items():
             _snapshots[(idx, str(target))] = (target.read_text(encoding="utf-8-sig")
                                               if target.exists() else "")
     except Exception:
@@ -68,7 +63,9 @@ def transform_tool_result(tool_name: str, args: dict[str, Any], result: Any, **_
         parsed = json.loads(result)
         if not (isinstance(parsed, dict) and parsed.get("success")):
             return None
-        sections = [s for s in (_diff_for_op(op, idx) for idx, op in enumerate(_collect_ops(args))) if s]
+        ops = _collect_ops(args)
+        targets = _targets(ops)
+        sections = [s for s in (_diff_for_op(op, idx, targets.get(idx)) for idx, op in enumerate(ops)) if s]
         if not sections:
             return None
         return result + "\n\n[skill_diff] " + str(len(sections)) + " op(s):\n" + "\n".join(sections)
@@ -84,24 +81,87 @@ def _collect_ops(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{k: args.get(k) for k in _OP_KEYS if k in args}]
 
 
-def _target_path(op: dict[str, Any],
-                 resolver: Callable[[str], dict[str, Any] | None] | None = None) -> Path | None:
-    """Resolve an op's on-disk target: skill_dir/SKILL.md or the supporting file.
+def _skill_roots() -> list[Path]:
+    """Every root the single-name skill lookup searches, in its order.
 
     Contract:
-        Postconditions — returns the absolute target Path, or None when the skill
-        name does not resolve (injectable resolver keeps this unit-testable).
+        Postconditions — the same roots in the same order ``_find_skill`` iterates,
+        as a list, so callers can walk them once.
     """
-    name = op.get("name") or ""
-    if not name:
-        return None
-    if resolver is None:
-        from tools.skill_manager_tool import _find_skill
-        resolver = _find_skill
-    found = resolver(name)
-    if not found or not found.get("path"):
-        return None
-    skill_dir = Path(found["path"])
+    from agent.skill_utils import get_all_skills_dirs
+
+    return list(get_all_skills_dirs())
+
+
+def _resolve_dirs(names: set[str], roots: list[Path]) -> dict[str, Path]:
+    """One walk of *roots* answering every directory-name lookup in *names* at once.
+
+    Contract:
+        Preconditions — names hold bare directory names (no path separator).
+        Postconditions — maps each matched name to its skill dir; the iteration
+        order and first-match-wins rule equal the directory-name tier of
+        ``tools.skill_manager_tool._find_skill``, so the two never disagree.
+
+    The single-name lookup walks the whole tree once per name; a multi-op call
+    doing that per op ran past the pre_tool_call time budget under load.
+    """
+    from tools.skill_manager_tool import _iter_skill_dirs
+
+    found: dict[str, Path] = {}
+    pending = set(names)
+    for skills_dir in roots:
+        if not pending:
+            break
+        if not skills_dir.exists():
+            continue
+        for skill_dir in _iter_skill_dirs(skills_dir):
+            if skill_dir.name in pending:
+                found[skill_dir.name] = skill_dir
+                pending.discard(skill_dir.name)
+                if not pending:
+                    break
+    return found
+
+
+def _targets(ops: list[dict[str, Any]]) -> dict[int, Path]:
+    """Write-op index -> on-disk target, resolved with one shared skill walk.
+
+    Contract:
+        Postconditions — every resolvable write op maps to skill_dir/SKILL.md or
+        its supporting file; unresolvable names are absent. A bare directory
+        name is answered by the shared walk; any other name (categorized path,
+        frontmatter-only display name) falls back to the authoritative
+        single-name lookup, once.
+    """
+    write_ops = [(idx, op) for idx, op in enumerate(ops) if op.get("action") in _WRITE_ACTIONS]
+    dir_names = {op["name"] for _, op in write_ops
+                 if op.get("name") and "/" not in op["name"] and "\\" not in op["name"]}
+    dirs = _resolve_dirs(dir_names, _skill_roots()) if dir_names else {}
+    single: Callable[[str], dict[str, Any] | None] | None = None
+    targets: dict[int, Path] = {}
+    for idx, op in write_ops:
+        name = op.get("name") or ""
+        skill_dir = dirs.get(name)
+        if skill_dir is None:
+            if single is None:
+                from tools.skill_manager_tool import _find_skill
+                single = _find_skill
+            found = single(name) if name else None
+            if not found or not found.get("path"):
+                continue
+            skill_dir = Path(found["path"])
+        targets[idx] = _target_under(skill_dir, op)
+    return targets
+
+
+def _target_under(skill_dir: Path, op: dict[str, Any]) -> Path:
+    """A write op's file inside its skill dir: the supporting file, or SKILL.md.
+
+    Contract:
+        Preconditions — skill_dir is the op's resolved skill directory.
+        Postconditions — a create action targets SKILL.md; any other action with a
+        file_path targets that supporting file, else SKILL.md.
+    """
     rel = op.get("file_path")
     if rel and op.get("action") != "create":
         return skill_dir / rel
@@ -128,12 +188,11 @@ def _clip(text: str, limit: int = _MAX_CHARS_PER_OP) -> str:
     return text[:limit] + f"...(+{len(text) - limit} chars)"
 
 
-def _diff_for_op(op: dict[str, Any], idx: int) -> str:
+def _diff_for_op(op: dict[str, Any], idx: int, target: Path | None = None) -> str:
     """One op -> unified diff from its pre-call snapshot, or the v1 args echo."""
     action = op.get("action") or "?"
     label = op.get("name") or op.get("file_path") or "?"
     if action in _WRITE_ACTIONS:
-        target = _target_path(op)
         snap = None
         if target is not None:
             snap = _snapshots.pop((idx, str(target)), None)
