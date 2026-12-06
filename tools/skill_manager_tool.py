@@ -28,6 +28,8 @@ from agent.skill_utils import (
     is_skill_description_truncated_for_prompt,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
+# The module, not the name: tests repoint get_all_skills_dirs on it, and the lookup must see that.
+from agent import skill_utils as _skill_utils
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
@@ -263,10 +265,34 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     directory/categorized match, so one skill's frontmatter cannot shadow another
     skill's directory. A display name held by two or more distinct skills resolves to
     nothing: like skill_view's same-tier collision refusal, refusing to guess beats
-    silently mutating the wrong skill; the directory name still resolves."""
-    from agent.skill_utils import get_all_skills_dirs
+    silently mutating the wrong skill; the directory name still resolves.
+
+    Single-name form of ``_find_skills``, which holds the lookup rules; pass several
+    names there to resolve them in one walk.
+    """
+    return _find_skills([name])[name]
+
+
+def _find_skills(names: list[str]) -> dict[str, Optional[dict[str, Any]]]:
+    """Resolve several skill names in one walk -> ``{name: {"path": Path} | None}``.
+
+    Every name gets exactly what ``_find_skill`` returns for it alone, under the rules in
+    that docstring: the first directory-name or categorized match in walk order, else the
+    one skill whose frontmatter claims the name, else ``None``. One walk answers them all;
+    a walk per name is what pushed a multi-op ``skill_manage`` call past the
+    pre_tool_call time budget under load. No frontmatter is read until the walk ends
+    with names that only a frontmatter can answer.
+
+    Contract:
+        Preconditions — every entry of *names* is in a form ``_find_skill`` accepts.
+        Postconditions — one entry per distinct name, in the order given; no name, no
+        skill dir and no frontmatter is examined twice.
+    """
+    wanted = list(dict.fromkeys(names))
+    pending = set(wanted)
+    found: dict[str, dict[str, Any]] = {}
     local_root = None
-    if "/" in name or "\\" in name:
+    if any("/" in name or "\\" in name for name in wanted):
         try:
             local_root = _skills_dir().resolve()
         except OSError:
@@ -274,34 +300,49 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
                 "skills dir resolve failed; categorized lookups fall back to the unresolved path",
                 exc_info=True)
             local_root = _skills_dir()
-    display_matches: list[Path] = []
-    seen_display: set = set()
-    for skills_dir in get_all_skills_dirs():
+    unchecked: list[Path] = []
+    for skills_dir in _skill_utils.get_all_skills_dirs():
+        if not pending:
+            break
         if not skills_dir.exists():
             continue
         for skill_dir in _iter_skill_dirs(skills_dir):
-            if skill_dir.name == name:
-                return {"path": skill_dir}
+            # The two name forms are checked apart: one dir may answer a bare name by its
+            # own name and a categorized one by its relative path, for two different names.
+            if skill_dir.name in pending:
+                found[skill_dir.name] = {"path": skill_dir}
+                pending.discard(skill_dir.name)
             if local_root is not None:
                 resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
-                    return {"path": skill_dir}
-            if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
+                if resolved.is_relative_to(local_root):
+                    relative = resolved.relative_to(local_root).as_posix()  # POSIX form
+                    if relative in pending:
+                        found[relative] = {"path": skill_dir}
+                        pending.discard(relative)
+            # Kept for the frontmatter pass: a dir that answered one name by its own name
+            # may still be the only skill whose frontmatter claims another.
+            unchecked.append(skill_dir)
+    if pending:
+        # A full pass: a second skill claiming the same display name anywhere makes it
+        # ambiguous, so stopping early would guess.
+        claimed: dict[str, dict[Path, Path]] = {}
+        for skill_dir in unchecked:
+            display = _read_frontmatter_name(skill_dir / "SKILL.md")
+            if display in pending:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):
                     key = key.resolve()
-                if key not in seen_display:
-                    seen_display.add(key)
-                    display_matches.append(skill_dir)
-    if len(display_matches) == 1:
-        return {"path": display_matches[0]}
-    if display_matches:
-        logger.warning(
-            "Skill display name '%s' is ambiguous (%d skills claim it: %s) — refusing to guess; "
-            "resolve it by directory name instead",
-            name, len(display_matches), "; ".join(str(p) for p in display_matches))
-    return None
+                claimed.setdefault(display, {})[key] = skill_dir
+        for name in pending:
+            matches = claimed.get(name, {})
+            if len(matches) == 1:
+                found[name] = {"path": next(iter(matches.values()))}
+            elif matches:
+                logger.warning(
+                    "Skill display name '%s' is ambiguous (%d skills claim it: %s) — refusing to guess; "
+                    "resolve it by directory name instead",
+                    name, len(matches), "; ".join(str(p) for p in matches.values()))
+    return {name: found.get(name) for name in wanted}
 
 
 def _find_skill_in_other_profiles(name: str) -> list[tuple[str, Path]]:

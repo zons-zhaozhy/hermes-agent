@@ -71,6 +71,8 @@ f799fd8578 在官方 Linux CI "Python tests / Run tests" = success。
 | agent/auxiliary_client.py | 13 行新增(ef562cb74a): judge 超时后 _mark_provider_unhealthy 短TTL隔离(慢端点暂离池, 同429隔离类) | 中（官方改 aux 降级/健康逻辑时撞） | 等官方 aux 侧等价机制后清零; 曾漏记账本, 0924补 |
 | hermes_cli/plugins.py | VALID_HOOKS + pre_tool_batch 注释更新为 policy/fail-closed 契约 | 低（hook 名单追加式） | 等 upstream 化 |
 | hermes_cli/plugins_dispatch.py | pre_tool_batch 加入 _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS + _hook_timeout_block_message 泛化 | 低（分类集追加式） | 与 pre_tool_call 同机制 |
+| hermes_cli/plugins_dispatch.py | 回调超时后的跳过登记按会话记(_hook_backoff_scope 取 session_id) + 被放弃线程跑完即清该回调全部登记；_hook_cooldown_remaining 同口径；tests/hermes_cli/test_plugins_timeout_backoff_scope.py 两条不变量测试（独立文件：test_plugins.py 已超体积上限只许降）+ website/docs/user-guide/features/hooks.md 同步 | 中（官方改 _run_hook_callback_bounded 超时分支/_release_token 时撞） | 值得提 upstream PR：一个进程服务多会话时，一次超时让全部会话的工具调用被挡 60s；上游采纳后清零 |
+| tools/skill_manager_tool.py | 新增 _find_skills(多个名字一次遍历, 查找规则的唯一实现) + _find_skill 委托给它；tests/tools/test_skill_manager_tool.py 一条不变量测试 | 中（官方改 _find_skill 的匹配层时撞；冲突时以官方的层为准并入 _find_skills，不在别处再抄一份） | 值得提 upstream PR：单名查找每找一个名字遍历整棵技能树且无批量形态，多操作 skill_manage 在负载下超 pre_tool_call 预算；上游采纳后清零 |
 | agent/turn_facade_lease.py | 4 行: 等待上限 1800s→300s | 低 | 上游改同参数时让位 |
 | agent/error_classifier.py | 16 行: reasoning 词形拒绝(422 自愈, 76d800c136) + 中文配额 429→billing 长隔离(cd46e86651) | 低 | 2026-10-30 补记(1030 报告漏记项) |
 | gateway/run_inbound.py | 9f21fa12a8 定制行 | 低 | 2026-10-30 补记(1030 报告漏记项) |
@@ -583,6 +585,7 @@ official_paths:
 - tests/tools/test_mcp_tool.py
 - tests/tools/test_mcp_tool_session_expired.py
 - tests/tools/test_process_registry.py
+- tests/tools/test_skill_manager_tool.py
 - tests/tools/test_skills_tool.py
 - tests/tools/test_terminal_pipeline_status.py
 - tests/tools/test_tool_result_storage.py
@@ -614,6 +617,7 @@ official_paths:
 - tools/process_registry.py
 - tools/process_registry_checkpoint.py
 - tools/skill_manager_batch.py
+- tools/skill_manager_tool.py
 - tools/skills_tool.py
 - tools/terminal_tool.py
 - tools/terminal_tool_guards.py

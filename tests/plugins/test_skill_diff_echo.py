@@ -95,11 +95,15 @@ def test_batch_ops_snapshot_with_one_walk_of_skill_roots(tmp_path):
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(f"body {i}\n", encoding="utf-8")
     args = _batch_args(13)
-    with mock.patch("plugins.skill_diff_echo._skill_roots", return_value=[root]) as roots, \
+    from tools import skill_manager_tool as smt
+
+    real_iter = smt._iter_skill_dirs
+    with mock.patch("agent.skill_utils.get_all_skills_dirs", return_value=[root]), \
+            mock.patch("tools.skill_manager_tool._iter_skill_dirs", wraps=real_iter) as walks, \
             mock.patch("tools.skill_manager_tool._find_skill",
                        side_effect=AssertionError("per-name tree walk")) as single:
         on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
-        assert roots.call_count == 1  # 期望: 整批只取一次技能根、只遍历一遍
+        assert walks.call_count == 1  # 期望: 整批只遍历一遍技能树
         assert single.call_count == 0  # 期望: 目录名对得上的名字不逐名重走整棵树
         for i in range(13):
             assert _snapshots[(i, str(root / f"skill-{i}" / "SKILL.md"))] == f"body {i}\n"  # 期望: 逐操作快照落位
@@ -107,23 +111,46 @@ def test_batch_ops_snapshot_with_one_walk_of_skill_roots(tmp_path):
         out = transform_tool_result("skill_manage", args, _ok_result())
     assert out is not None and "[skill_diff] 13 op(s):" in out  # 期望: 结果回显逐操作对照
     assert "-body 7" in out and "+changed" in out  # 期望: 被改的那份对照正确
-    assert single.call_count == 0  # 期望: 回显阶段同样不逐名重走
+    assert single.call_count == 0 and walks.call_count == 2  # 期望: 回显阶段再走一遍, 同样不逐名重走
     assert all((i, str(root / f"skill-{i}" / "SKILL.md")) not in _snapshots for i in range(13))  # 期望: 快照消费完
 
 
-def test_batch_ops_fall_back_to_single_lookup_only_for_unmatched_names(tmp_path):
+def test_batch_ops_do_not_relookup_names_the_walk_could_not_answer(tmp_path):
     _snapshots.clear()
     root = tmp_path / "cat"
     (root / "dir-name").mkdir(parents=True)
     (root / "dir-name" / "SKILL.md").write_text("x\n", encoding="utf-8")
     args = {"operations": [
         {"action": "patch", "name": "dir-name", "old_string": "x", "new_string": "y"},
-        {"action": "patch", "name": "display-name-only", "old_string": "x", "new_string": "y"},
+        {"action": "patch", "name": "no-such-skill", "old_string": "x", "new_string": "y"},
     ]}
-    with mock.patch("plugins.skill_diff_echo._skill_roots", return_value=[root]), \
+    with mock.patch("agent.skill_utils.get_all_skills_dirs", return_value=[root]), \
             mock.patch("tools.skill_manager_tool._find_skill",
-                       return_value={"path": root / "dir-name"}) as single:
+                       side_effect=AssertionError("second walk for an unanswered name")) as single:
         on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
-    assert [c.args[0] for c in single.call_args_list] == ["display-name-only"]  # 期望: 只对遍历答不出的名字查一次
-    assert (0, str(root / "dir-name" / "SKILL.md")) in _snapshots  # 期望: 遍历命中的快照落位
-    assert (1, str(root / "dir-name" / "SKILL.md")) in _snapshots  # 期望: 退回查到的快照落位
+    assert single.call_count == 0  # 期望: 遍历答不出的名字不再逐名重走
+    assert [idx for idx, _ in _snapshots] == [0]  # 期望: 只有对得上的操作落快照
+    assert _snapshots[(0, str(root / "dir-name" / "SKILL.md"))] == "x\n"
+
+
+def test_batch_ops_resolve_frontmatter_names_in_the_shared_walk(tmp_path):
+    _snapshots.clear()
+    root = tmp_path / "cat"
+    for dir_name, display in (("dir-one", "display-one"), ("dir-two", "display-two"),
+                              ("dup-a", "dup"), ("dup-b", "dup")):
+        (root / dir_name).mkdir(parents=True)
+        (root / dir_name / "SKILL.md").write_text(
+            f"---\nname: {display}\n---\nbody {dir_name}\n", encoding="utf-8")
+    args = {"operations": [
+        {"action": "patch", "name": "display-one", "old_string": "x", "new_string": "y"},
+        {"action": "patch", "name": "display-two", "old_string": "x", "new_string": "y"},
+        {"action": "patch", "name": "dir-one", "old_string": "x", "new_string": "y"},
+        {"action": "patch", "name": "dup", "old_string": "x", "new_string": "y"},
+    ]}
+    with mock.patch("agent.skill_utils.get_all_skills_dirs", return_value=[root]), \
+            mock.patch("tools.skill_manager_tool._find_skill",
+                       side_effect=AssertionError("per-name tree walk")) as single:
+        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+    assert single.call_count == 0  # 期望: 头部名字与歧义判定都在同一次遍历里完成
+    assert sorted(idx for idx, _ in _snapshots) == [0, 1, 2]  # 期望: 头部名字唯一对上的都落了快照, 歧义的不落
+    assert _snapshots[(1, str(root / "dir-two" / "SKILL.md"))] == "---\nname: display-two\n---\nbody dir-two\n"

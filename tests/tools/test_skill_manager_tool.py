@@ -335,6 +335,48 @@ class TestEditSkill:
         assert found is not None
         assert found["path"] == tmp_path / "mlops" / "my-skill"
 
+    def test_find_skills_answers_a_batch_in_one_walk(self, tmp_path):
+        """``_find_skills`` gives every name what ``_find_skill`` gives it alone, for one
+        walk of the skill dirs instead of one per name (a per-name walk pushed a
+        multi-op skill_manage call past the pre_tool_call time budget under load)."""
+        from tools import skill_manager_tool as smt
+        from tools.skill_manager_tool import _find_skills
+
+        def _named(dir_name, display_name):
+            (tmp_path / dir_name).mkdir(parents=True, exist_ok=True)
+            (tmp_path / dir_name / "SKILL.md").write_text(
+                f"---\nname: {display_name}\ndescription: d.\n---\nbody\n", encoding="utf-8")
+
+        with _skill_dir(tmp_path):
+            for i in range(13):
+                _create_skill(f"skill-{i}", VALID_SKILL_CONTENT, category="cat")
+            _named("shown-dir", "shown-name")
+            _named("dup-a", "dup")
+            _named("dup-b", "dup")
+            _named("shadow", "skill-0")  # another skill's directory name must win over this
+            _named("alpha", "beta-display")  # a dir answering one name still claims another
+            names = [f"skill-{i}" for i in range(13)] + [
+                "shown-name", "dup", "cat/skill-3", "missing", "alpha", "beta-display"]
+            walks = []
+            real_iter = smt._iter_skill_dirs
+
+            def counting_iter(root):
+                walks.append(root)
+                return real_iter(root)
+
+            with patch("tools.skill_manager_tool._iter_skill_dirs", counting_iter):
+                found = _find_skills(names)
+            singles = {name: _find_skill(name) for name in names}
+
+        assert len(walks) == 1  # the whole batch costs one walk
+        assert {name: found[name] for name in names} == singles  # same answer as one at a time
+        assert found["skill-7"]["path"] == tmp_path / "cat" / "skill-7"
+        assert found["shown-name"]["path"] == tmp_path / "shown-dir"
+        assert found["skill-0"]["path"] == tmp_path / "cat" / "skill-0"
+        assert found["cat/skill-3"]["path"] == tmp_path / "cat" / "skill-3"
+        assert found["beta-display"]["path"] == tmp_path / "alpha"
+        assert found["dup"] is None and found["missing"] is None
+
     def test_find_skill_bare_name_still_resolves_nested_skill(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT, category="mlops")

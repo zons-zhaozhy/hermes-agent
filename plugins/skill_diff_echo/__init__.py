@@ -16,7 +16,7 @@ import difflib
 import json
 import logging
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger("plugins.skill_diff_echo")
 
@@ -81,76 +81,33 @@ def _collect_ops(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{k: args.get(k) for k in _OP_KEYS if k in args}]
 
 
-def _skill_roots() -> list[Path]:
-    """Every root the single-name skill lookup searches, in its order.
-
-    Contract:
-        Postconditions — the same roots in the same order ``_find_skill`` iterates,
-        as a list, so callers can walk them once.
-    """
-    from agent.skill_utils import get_all_skills_dirs
-
-    return list(get_all_skills_dirs())
-
-
-def _resolve_dirs(names: set[str], roots: list[Path]) -> dict[str, Path]:
-    """One walk of *roots* answering every directory-name lookup in *names* at once.
-
-    Contract:
-        Preconditions — names hold bare directory names (no path separator).
-        Postconditions — maps each matched name to its skill dir; the iteration
-        order and first-match-wins rule equal the directory-name tier of
-        ``tools.skill_manager_tool._find_skill``, so the two never disagree.
-
-    The single-name lookup walks the whole tree once per name; a multi-op call
-    doing that per op ran past the pre_tool_call time budget under load.
-    """
-    from tools.skill_manager_tool import _iter_skill_dirs
-
-    found: dict[str, Path] = {}
-    pending = set(names)
-    for skills_dir in roots:
-        if not pending:
-            break
-        if not skills_dir.exists():
-            continue
-        for skill_dir in _iter_skill_dirs(skills_dir):
-            if skill_dir.name in pending:
-                found[skill_dir.name] = skill_dir
-                pending.discard(skill_dir.name)
-                if not pending:
-                    break
-    return found
-
-
 def _targets(ops: list[dict[str, Any]]) -> dict[int, Path]:
-    """Write-op index -> on-disk target, resolved with one shared skill walk.
+    """Write-op index -> on-disk target, resolved through the skill lookup's batch form.
 
     Contract:
-        Postconditions — every resolvable write op maps to skill_dir/SKILL.md or
-        its supporting file; unresolvable names are absent. A bare directory
-        name is answered by the shared walk; any other name (categorized path,
-        frontmatter-only display name) falls back to the authoritative
-        single-name lookup, once.
+        Postconditions — every resolvable write op maps to skill_dir/SKILL.md or its
+        supporting file; unresolvable names are absent. The bare names of a batch are
+        answered by one walk of the skill dirs (``_find_skills``); a lone name and a
+        categorized path each go to the single-name lookup they always used.
+
+    The lookup rules live in ``tools.skill_manager_tool`` only — a copy here would
+    silently stop covering a tier added there.
     """
+    from tools.skill_manager_tool import _find_skill, _find_skills
+
     write_ops = [(idx, op) for idx, op in enumerate(ops) if op.get("action") in _WRITE_ACTIONS]
-    dir_names = {op["name"] for _, op in write_ops
-                 if op.get("name") and "/" not in op["name"] and "\\" not in op["name"]}
-    dirs = _resolve_dirs(dir_names, _skill_roots()) if dir_names else {}
-    single: Callable[[str], dict[str, Any] | None] | None = None
+    bare = {op["name"] for _, op in write_ops
+            if op.get("name") and "/" not in op["name"] and "\\" not in op["name"]}
+    # A lone name pays exactly the single lookup it always did; one walk answers a batch.
+    found = _find_skills(sorted(bare)) if len(bare) > 1 else {}
     targets: dict[int, Path] = {}
     for idx, op in write_ops:
         name = op.get("name") or ""
-        skill_dir = dirs.get(name)
-        if skill_dir is None:
-            if single is None:
-                from tools.skill_manager_tool import _find_skill
-                single = _find_skill
-            found = single(name) if name else None
-            if not found or not found.get("path"):
-                continue
-            skill_dir = Path(found["path"])
-        targets[idx] = _target_under(skill_dir, op)
+        hit = found.get(name)
+        if hit is None and name not in found:
+            hit = _find_skill(name) if name else None
+        if hit and hit.get("path"):
+            targets[idx] = _target_under(Path(hit["path"]), op)
     return targets
 
 
