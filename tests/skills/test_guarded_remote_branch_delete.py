@@ -186,6 +186,66 @@ def test_exact_pr_confirmation_allows_confirmed_head():
     ]
 
 
+def test_cnb_remote_lists_open_prs_once_and_normalises_records(capsys):
+    module = _load_helper()
+
+    def run(command, *, check, text, capture_output):
+        calls.append({"command": command})
+        result = MagicMock(returncode=0)
+        if command[:2] == ["git", "remote"]:
+            result.stdout = "https://cnb.cool/z.ai/ontoX.git\n"
+        elif command[0] == "cnb":
+            result.stdout = json.dumps(
+                {
+                    "data": [
+                        {
+                            "number": "14",
+                            "head": {"ref": "refs/heads/codex/open-pr"},
+                        },
+                        {
+                            "number": "15",
+                            "head": {"ref": "refs/heads/codex/other"},
+                        },
+                    ],
+                    "totalPages": 1,
+                }
+            )
+        return result
+
+    calls: list = []
+    exit_code = module.main(
+        [
+            "--branch-remote",
+            "origin",
+            "--pr-remote",
+            "origin",
+            "codex/open-pr",
+            "codex/safe",
+        ],
+        run=run,
+    )
+
+    assert exit_code == 0
+    assert [call["command"][0] for call in calls] == ["git", "cnb", "git"]
+    assert calls[1]["command"] == [
+        "cnb",
+        "pulls",
+        "list-pulls",
+        "--repo",
+        "z.ai/ontoX",
+        "--state",
+        "open",
+        "--page",
+        "1",
+        "--page-size",
+        "100",
+        "--verbose",
+    ]
+    assert calls[-1]["command"] == ["git", "push", "origin", "--delete", "codex/safe"]
+    output = capsys.readouterr().out
+    assert "SKIPPED codex/open-pr: open PR #14 https://cnb.cool/z.ai/ontoX/-/pulls/14" in output
+
+
 def test_gh_failure_never_reaches_git_push():
     module = _load_helper()
 

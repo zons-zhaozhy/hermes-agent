@@ -22,21 +22,81 @@ _SCP_REMOTE_RE = re.compile(r"^[^/@\s]+@([^:/\s]+):([^/\s]+/[^/\s]+?)(?:\.git)?$
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def _github_repo(url: str) -> str | None:
-    """Return ``owner/repo`` for a GitHub HTTPS or SCP-style remote URL."""
+def _remote_parts(url: str) -> tuple[str, list[str]] | None:
+    """Return ``(host, path parts)`` for an HTTPS or SCP-style remote URL, ``.git`` stripped."""
     if url.startswith("https://") or url.startswith("ssh://"):
         parsed = urlparse(url)
-        if (parsed.hostname or "").lower() != "github.com":
-            return None
+        host = (parsed.hostname or "").lower()
         parts = [part for part in parsed.path.split("/") if part]
     else:
         match = _SCP_REMOTE_RE.match(url)
-        if match is None or match.group(1).lower() != "github.com":
+        if match is None:
             return None
+        host = match.group(1).lower()
         parts = [part for part in match.group(2).split("/") if part]
-    if len(parts) < 2:
+    if not parts:
         return None
-    return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    return host, [parts[0]] + [part.removesuffix(".git") for part in parts[1:]]
+
+
+def _github_repo(url: str) -> str | None:
+    """Return ``owner/repo`` for a GitHub HTTPS or SCP-style remote URL."""
+    parts = _remote_parts(url)
+    if parts is None or parts[0] != "github.com" or len(parts[1]) < 2:
+        return None
+    return "/".join(parts[1][:2])
+
+
+def _cnb_repo(url: str) -> str | None:
+    """Return the full ``path/to/repo`` for a CNB remote URL; CNB repos nest under groups."""
+    parts = _remote_parts(url)
+    if parts is None or parts[0] != "cnb.cool" or len(parts[1]) < 2:
+        return None
+    return "/".join(parts[1])
+
+
+def _cnb_open_prs(
+    repo: str, runner: Runner
+) -> list[dict[str, Any]]:
+    """List every open pull request once, normalised to the ``gh`` record shape."""
+    pulls: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        result = _run_checked(
+            [
+                "cnb",
+                "pulls",
+                "list-pulls",
+                "--repo",
+                repo,
+                "--state",
+                "open",
+                "--page",
+                str(page),
+                "--page-size",
+                "100",
+                "--verbose",
+            ],
+            runner,
+        )
+        try:
+            parsed = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"cnb returned invalid JSON: {error}") from error
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("data"), list):
+            raise ValueError("cnb returned an unexpected pull-request list")
+        for pull in parsed["data"]:
+            head = pull.get("head", {}).get("ref", "") if isinstance(pull, dict) else ""
+            pulls.append(
+                {
+                    "number": pull.get("number") if isinstance(pull, dict) else None,
+                    "headRefName": head.removeprefix("refs/heads/"),
+                    "url": f"https://cnb.cool/{repo}/-/pulls/{pull.get('number')}",
+                }
+            )
+        if page >= int(parsed.get("totalPages") or 1):
+            return pulls
+        page += 1
 
 
 def _parse_confirmations(values: Iterable[str], branches: set[str]) -> dict[str, set[int]]:
@@ -62,9 +122,13 @@ def _open_prs(
     pr_remote: str, branches: Iterable[str], runner: Runner
 ) -> list[dict[str, Any]]:
     remote_result = _run_checked(["git", "remote", "get-url", pr_remote], runner)
-    repo = _github_repo(remote_result.stdout.strip())
+    remote_url = remote_result.stdout.strip()
+    repo = _github_repo(remote_url)
     if repo is None:
-        raise ValueError(f"remote {pr_remote!r} is not a GitHub repository")
+        cnb = _cnb_repo(remote_url)
+        if cnb is None:
+            raise ValueError(f"remote {pr_remote!r} is not a GitHub or CNB repository")
+        return _cnb_open_prs(cnb, runner)
     pulls: list[dict[str, Any]] = []
     for branch in branches:
         result = _run_checked(
@@ -140,7 +204,11 @@ def _select_deletions(
 def main(argv: list[str] | None = None, *, run: Runner = subprocess.run) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch-remote", required=True, help="remote containing branches to delete")
-    parser.add_argument("--pr-remote", required=True, help="GitHub remote whose open PRs are checked")
+    parser.add_argument(
+        "--pr-remote",
+        required=True,
+        help="GitHub or CNB remote whose open PRs are checked (CNB needs the `cnb` CLI)",
+    )
     parser.add_argument("branches", nargs="+", metavar="BRANCH")
     parser.add_argument(
         "--confirm-pr",
