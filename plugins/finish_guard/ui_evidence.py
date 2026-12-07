@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger("hermes.plugins.finish_guard.ui_evidence")
 
@@ -224,10 +224,12 @@ def _validate_time_bounds(idx: int, w: Any,
 
 def _validate_walkthrough(idx: int, w: Any, min_checked_at: float,
                           root: Path | None = None,
-                          asset_refs: list | None = None) -> str | None:
+                          asset_refs: list | None = None,
+                          other_app_refs_for: Callable[[set[str]], list] | None = None) -> str | None:
     """Contract: Preconditions: w 为 walkthroughs[idx], min_checked_at 为 epoch 秒,
         root 为仓库根(可空——空则跳过 dom_assets 锚), asset_refs 为各应用
-        (产物引用集, stale) 列表(可空——空则跳过 dom 锚);
+        (产物引用集, stale) 列表(可空——空则跳过 dom 锚), other_app_refs_for 为
+        「按走查声明的脚本名集合查仓库内其他应用产物」的查找函数(可空);
     Postconditions: 结构/时间上下界/截图锚/dom 锚全过返回 None, 否则返回缺陷说明。
     """
     if not isinstance(w, dict) or not w.get("url"):
@@ -246,7 +248,7 @@ def _validate_walkthrough(idx: int, w: Any, min_checked_at: float,
         design_defect = _design_criteria_defect(idx, w, root)
         if design_defect:
             return design_defect
-        dom_defect = _validate_dom_assets(idx, w, asset_refs or [])
+        dom_defect = _validate_dom_assets(idx, w, asset_refs or [], other_app_refs_for)
         if dom_defect:
             return dom_defect
     return _validate_assertions(idx, w)
@@ -290,6 +292,46 @@ def _validate_screenshots(idx: int, w: dict, checked_at: float) -> str | None:
     return None
 
 
+def _script_refs(index_html_text: str) -> set[str]:
+    """Contract: Preconditions: index_html_text 为构建产物 index.html 的文本;
+    Postconditions: 返回其中 script 引用的 JS 文件名集合(仅文件名, 不含路径)。
+    """
+    refs = set()
+    for seg in index_html_text.split('src="')[1:]:
+        name = seg.split('"', 1)[0]
+        if name.endswith((".js", ".mjs")):
+            refs.add(name.rsplit("/", 1)[-1])
+    return refs
+
+
+def _other_app_asset_refs(root: Path, declared_set: set[str]) -> list[tuple[set[str], bool]]:
+    """Contract: Preconditions: root 为仓库根, declared_set 为一条走查声明的脚本文件名集合;
+    Postconditions: 返回仓库内引用了这些脚本的其他应用构建产物
+    (引用集, 产物是否早于该应用界面源码) 列表, 无命中返回空列表。
+    只探测仓库根及其下两层的 dist*/build 产物, 不遍历依赖目录。
+    """
+    candidates = [*root.glob("dist*/index.html"), *root.glob("*/*/dist*/index.html"),
+                  *root.glob("*/*/dist*/*/index.html"), *root.glob("build/index.html"),
+                  *root.glob("*/*/build/index.html"), *root.glob("*/*/build/*/index.html")]
+    refs_list: list = []
+    for idx_html in candidates:
+        try:
+            refs = _script_refs(idx_html.read_text(encoding="utf-8-sig", errors="ignore"))
+            bundle_mtime = idx_html.stat().st_mtime
+        except OSError as exc:
+            logger.warning("ui_journey: 构建产物 %s 读取失败: %s", idx_html, exc)
+            continue
+        if not refs & declared_set:
+            continue
+        app_dir = idx_html.parent.parent
+        src_times = [p.stat().st_mtime
+                     for src in (app_dir / "src", app_dir / "frontend" / "src") if src.is_dir()
+                     for p in src.rglob("*") if p.is_file() and _is_ui_source(str(p))]
+        stale = bool(src_times) and bundle_mtime < max(src_times) - _TIME_TOLERANCE_S
+        refs_list.append((refs, stale))
+    return refs_list
+
+
 def _load_asset_refs(ui_file: Path) -> tuple[set[str], float] | None:
     """Contract: Preconditions: ui_file 为 UI 源文件路径(其祖先链含仓库根);
     Postconditions: 由近及远在每级祖先探测 dist*/build 下的 index.html,
@@ -311,11 +353,7 @@ def _load_asset_refs(ui_file: Path) -> tuple[set[str], float] | None:
             except OSError as exc:
                 logger.warning("ui_journey: 构建产物 %s 读取失败: %s", idx_html, exc)
                 continue
-            refs = set()
-            for seg in text.split('src="')[1:]:
-                name = seg.split('"', 1)[0]
-                if name.endswith((".js", ".mjs")):
-                    refs.add(name.rsplit("/", 1)[-1])
+            refs = _script_refs(text)
             if refs:
                 return refs, idx_html.stat().st_mtime
         if (base / ".git").exists():
@@ -353,15 +391,20 @@ def _dom_hit_status(asset_refs: list[tuple[set[str], bool]],
 
 
 def _validate_dom_assets(idx: int, w: dict,
-                         asset_refs: list[tuple[set[str], bool]]) -> str | None:
+                         asset_refs: list[tuple[set[str], bool]],
+                         other_app_refs_for: Callable[[set[str]], list] | None = None) -> str | None:
     """Contract: Preconditions: asset_refs 为各 UI 源文件探测到的
-        (产物引用文件名集合, 产物是否早于源码即 stale) 列表, 可为空;
+        (产物引用文件名集合, 产物是否早于源码即 stale) 列表, 可为空,
+        other_app_refs_for 为按脚本名集合查其他应用产物的查找函数, 可为空;
     Postconditions: 存在至少一个非 stale 产物与 dom_assets 有交集返回 None,
         否则返回缺陷说明; asset_refs 为空(无构建产物)返回 None(降级)。
     多应用语义: monorepo 一回合可改多个应用的 UI, 各应用产物独立探测——
         记录 dom_assets 命中任一应用的产物即认可(页面只属于一个应用),
         但命中的应用产物 stale 则挂(改码必须重建该应用)。单文件时行为
         与「仅 ui_files[0] 产物」的历史版本一致。
+    跨回合语义: 本回合只改应用 b 时, 证据里应用 a 的走查不与 b 的产物对账,
+        改为核对 a 自己的当前产物(产物须不早于 a 的源码); 时间锚仍按本回合
+        改动时间逐条执法。
     """
     if not asset_refs:
         return None
@@ -378,6 +421,13 @@ def _validate_dom_assets(idx: int, w: dict,
     status = _dom_hit_status(asset_refs, declared_set)
     if status == "fresh":
         return None
+    if status == "none" and other_app_refs_for is not None:
+        status = _dom_hit_status(other_app_refs_for(declared_set), declared_set)
+        if status == "fresh":
+            return None
+        if status == "stale":
+            return (f"walkthroughs[{idx}].dom_assets 命中的其他应用构建产物 mtime 早于该应用 UI 源文件"
+                    "——改码后未重建, 页面跑的是旧产物")
     if status == "stale":
         return (f"walkthroughs[{idx}].dom_assets 命中的构建产物 mtime 早于该应用 UI 源文件"
                 "——改码后未重建, 页面跑的是旧产物")
@@ -529,8 +579,21 @@ def _validate_evidence(data: Any, min_checked_at: float,
         return "缺 walkthroughs 数组（至少 1 条走查记录）"
     first_defect = None
     valid: list = []
+    other_refs_cache: dict[frozenset[str], list] = {}
+
+    def other_app_refs_for(declared: set[str]) -> list:
+        """Contract: Preconditions: declared 为一条走查声明的脚本文件名集合;
+        Postconditions: 返回引用了这些脚本的其他应用产物 (引用集, stale) 列表,
+        同一集合只探测一次; 无仓库根返回空列表。
+        """
+        assert isinstance(declared, set), "declared 须为脚本文件名集合"
+        key = frozenset(declared)
+        if key not in other_refs_cache:
+            other_refs_cache[key] = _other_app_asset_refs(root, declared) if root is not None else []
+        return other_refs_cache[key]
+
     for idx, w in enumerate(walkthroughs):
-        defect = _validate_walkthrough(idx, w, min_checked_at, root, asset_refs)
+        defect = _validate_walkthrough(idx, w, min_checked_at, root, asset_refs, other_app_refs_for)
         if defect:
             first_defect = first_defect or defect
         else:

@@ -8,6 +8,7 @@ Regression for skb 2026-10-26: 用户指令「全站所有功能可达性多角�
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -162,3 +163,56 @@ def test_dom_anchor_skipped_for_local_file_page() -> None:
     assert ue._validate_dom_assets(0, missing_url, refs) is not None  # 期望: 应用页面仍须带脚本列表
     local_with_assets = {"url": "file:///repo/dist/index.html", "dom_assets": ["index-zzz.js"]}
     assert ue._validate_dom_assets(0, local_with_assets, refs) is not None  # 期望: 填了脚本列表就照常对账
+
+
+def _make_two_app_repo(root: Path, a_src_time: float, a_bundle_time: float) -> tuple[Path, Path]:
+    """Contract: 建两个前端应用 a/b, 各有源码与 dist/index.html; a 的源码与产物时间由调用方给定。"""
+    base = time.time() - 100
+    for app, bundle in (("a", "index-A.js"), ("b", "index-B.js")):
+        src = root / "apps" / app / "frontend" / "src" / "App.vue"
+        src.parent.mkdir(parents=True)
+        src.write_text("<template/>", encoding="utf-8")
+        dist = root / "apps" / app / "dist" / "index.html"
+        dist.parent.mkdir(parents=True)
+        dist.write_text(f'<script type="module" src="/assets/{bundle}"></script>', encoding="utf-8")
+        t = a_src_time if app == "a" else base + 20
+        os.utime(src, (t, t))
+        t = a_bundle_time if app == "a" else base + 30
+        os.utime(dist, (t, t))
+    return root / "apps" / "b" / "frontend" / "src" / "App.vue", root
+
+
+def _evidence_for_app_a(root: Path) -> Path:
+    now = time.time()
+    shot = root / "walk_a.png"
+    shot.write_bytes(b"\x89PNG")
+    os.utime(shot, (now, now))
+    ev = root / ".hermes" / "ui_walkthrough.json"
+    ev.parent.mkdir(exist_ok=True)
+    ev.write_text(json.dumps({
+        "roles": ["public"],
+        "walkthroughs": [{"url": "http://x/a", "role": "public", "checked_at": int(now),
+                          "screenshots": [str(shot)], "dom_assets": ["index-A.js"],
+                          "assertions": [{"claim": "全部导航可达", "result": "pass",
+                                          "evidence": "CDP 实访导航栏 6 项"}]}],
+    }), encoding="utf-8")
+    return ev
+
+
+def test_other_app_walkthrough_accepted_when_its_bundle_is_current(tmp_path: Path) -> None:
+    """Contract: 多应用仓库只改了应用 b 时, 应用 a 的走查(加载 a 的当前产物)仍是有效证据。"""
+    root = _make_repo(tmp_path)
+    base = time.time() - 100
+    b_ui, _ = _make_two_app_repo(root, base + 10, base + 50)
+    _evidence_for_app_a(root)
+    assert ue._check_evidence([str(b_ui)]) is None  # 期望: a 的产物新于 a 的源码, 走查有效
+
+
+def test_other_app_walkthrough_blocked_when_its_bundle_is_stale(tmp_path: Path) -> None:
+    """Contract: 应用 a 的产物早于 a 自己的源码时, a 的走查不算「发生在当前构建上」。"""
+    root = _make_repo(tmp_path)
+    base = time.time() - 100
+    b_ui, _ = _make_two_app_repo(root, base + 60, base + 40)
+    _evidence_for_app_a(root)
+    defect = ue._check_evidence([str(b_ui)])
+    assert defect is not None and "早于" in defect  # 期望: 旧产物不得蒙混过其他应用的角色
