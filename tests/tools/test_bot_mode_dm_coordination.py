@@ -1,13 +1,13 @@
 """``message_agent`` coordination: fan-out with one combined reply, notify-only, cancel, live
-teammate state, and the single reply path (tools/bot_mode_dm.py + tools/bot_mode_dm_coordination.py)."""
+teammate state, and the single reply path (bots/dm_delivery.py + bots/dm_coordination.py)."""
 
 import json
 import os
 import shlex
 import sys
 
-from tools import bot_live_delivery as live
-from tools import bot_mode_dm, bot_mode_dm_coordination as coordination
+from bots import live_delivery as live
+from bots import dm_delivery as bot_mode_dm, dm_coordination as coordination
 from tools.message_agent_tool import message_agent_tool
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
@@ -176,6 +176,21 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
     assert "disk full" in ack["fan_out"][1]["error"] and not ack["fan_out"][0].get("error")
 
 
+def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
+    from types import SimpleNamespace
+
+    from bots import roster_probe as probe
+
+    home = _managed_home(tmp_path, teammates=("qa",), peers=("mini",))
+    (home / "profiles" / "qa" / "profile.yaml").write_text("display_name: Mini\n", encoding="utf-8")
+    sender = SimpleNamespace(root=home, roster_homes=dict(probe._roster(home)), peers=probe._peers(home))
+
+    # 'mini' goes to the peer (dispatch checks peers first); 'qa' is the local bot named Mini.
+    assert coordination.split_targets("mini, qa", sender) == ["mini", "qa"]
+    assert coordination.split_targets("qa, Mini, mini/default", sender) == ["qa", "Mini", "mini/default"]
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     from types import SimpleNamespace
 

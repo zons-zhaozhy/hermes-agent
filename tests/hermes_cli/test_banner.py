@@ -5,8 +5,8 @@ from unittest.mock import patch
 from rich.console import Console
 
 from hermes_cli import banner
-import model_tools
-import tools.mcp.discovery
+from tools import schemas as tool_schemas
+import tools.mcp.manager
 
 def test_banner_snapshot_accepts_bom_without_weakening_freshness(tmp_path, monkeypatch):
     import json
@@ -26,7 +26,64 @@ def test_banner_snapshot_accepts_bom_without_weakening_freshness(tmp_path, monke
     (tmp_path / "config.yaml").write_text("display: {skin: mono}", encoding="utf-8")
     assert banner.load_banner_snapshot(["file"]) is None
 
+def test_cprint_falls_back_to_plain_print_when_prompt_toolkit_has_no_console(capsys):
+    with patch(
+        "prompt_toolkit.print_formatted_text",
+        side_effect=RuntimeError("no console screen buffer"),
+    ):
+        banner.cprint("fallback text")
 
+    assert capsys.readouterr().out == "fallback text\n"
+
+def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
+    """The banner prints before credentials resolve; with no model it says so rather than guessing."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir()
+    with (
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
+        patch.object(banner, "get_available_skills", return_value={}),
+        patch.object(banner, "get_update_result", return_value=None),
+        patch.object(tools.mcp.manager, "get_mcp_status", return_value=[]),
+    ):
+        console = Console(record=True, force_terminal=False, color_system=None, width=160)
+        banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
+                                    enabled_toolsets=[], provider="auto")
+    assert "no model configured" in console.export_text()
+
+
+def test_build_welcome_banner_does_not_center_pad_hero_art():
+    """A braille hero relies on its own U+2800 padding for symmetry; Rich centering inserts
+    ASCII spaces around the left column and distorts the silhouette (#9879). The hero line
+    must start flush at the column start."""
+    import io
+    from types import SimpleNamespace
+
+    skin = SimpleNamespace(banner_hero="[green]\u2800X[/]", banner_logo="")
+    buf = io.StringIO()
+    with (
+        patch.object(tool_schemas, "check_tool_availability", return_value=([], [])),
+        patch.object(banner, "get_available_skills", return_value={}),
+        patch.object(banner, "get_update_result", return_value=None),
+        patch.object(banner, "get_latest_release_tag", return_value=None),
+        patch.object(tools.mcp.manager, "get_mcp_status", return_value=[]),
+        patch.object(banner, "_active_skin", return_value=skin),
+    ):
+        console = Console(file=buf, force_terminal=False, color_system=None, width=80)
+        banner.build_welcome_banner(console=console, model="m", cwd="/tmp", tools=[],
+                                    get_toolset_for_tool=lambda _: None)
+
+    hero_line = next(line for line in buf.getvalue().splitlines() if "\u2800X" in line)
+    assert hero_line.startswith("\u2502  \u2800X"), repr(hero_line)
+
+
+def test_baked_banner_uses_live_identity(monkeypatch):
+    from hermes_cli import banner, version_info
+
+    monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
+    assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 def test_git_banner_reads_both_revisions_in_one_rev_parse(tmp_path, monkeypatch):
     """The startup banner must not spend three Git spawns when one rev-parse answers both SHAs."""
     stdout_calls: list[list[str]] = []
@@ -46,16 +103,6 @@ def test_git_banner_reads_both_revisions_in_one_rev_parse(tmp_path, monkeypatch)
     }
     assert stdout_calls == [["rev-parse", "origin/main", "HEAD"]]
 
-
-def test_cprint_falls_back_to_plain_print_when_prompt_toolkit_has_no_console(capsys):
-    with patch(
-        "prompt_toolkit.print_formatted_text",
-        side_effect=RuntimeError("no console screen buffer"),
-    ):
-        banner.cprint("fallback text")
-
-    assert capsys.readouterr().out == "fallback text\n"
-
 def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
     """The banner prints before credentials resolve; with no model it says so rather than guessing."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
@@ -70,7 +117,6 @@ def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
         banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
                                     enabled_toolsets=[], provider="auto")
     assert "no model configured" in console.export_text()
-
 
 def test_build_welcome_banner_does_not_center_pad_hero_art():
     """A braille hero relies on its own U+2800 padding for symmetry; Rich centering inserts
@@ -95,10 +141,3 @@ def test_build_welcome_banner_does_not_center_pad_hero_art():
 
     hero_line = next(line for line in buf.getvalue().splitlines() if "\u2800X" in line)
     assert hero_line.startswith("\u2502  \u2800X"), repr(hero_line)
-
-
-def test_baked_banner_uses_live_identity(monkeypatch):
-    from hermes_cli import banner, version_info
-
-    monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
-    assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}

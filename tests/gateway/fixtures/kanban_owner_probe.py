@@ -81,10 +81,7 @@ def main():
     cfg = {'gateway': {'multiplex_profiles': False}, 'model': {'provider': 'custom', 'default': 'loop-model', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}}, 'updates': {'check': False},
         'platform_toolsets': {'cli': ['terminal', 'file']},
-        # api_max_retries spent must end the turn at once: the auto-recovery ladder (minutes of
-        # backoff) would keep the worker alive past this probe's exit deadline.
-        'terminal': {'backend': 'local'},
-        'agent': {'api_max_retries': 1, 'auto_recovery_cycles': 0}, 'kanban': {'dispatch_in_gateway': False},
+        'terminal': {'backend': 'local'}, 'agent': {'api_max_retries': 1}, 'kanban': {'dispatch_in_gateway': False},
         'hooks': {'post_tool_call': [{'command': f'{sys.executable} {hook}'}]}}
     (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
     from hermes_cli import kanban_db as kb

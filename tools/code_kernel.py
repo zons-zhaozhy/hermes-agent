@@ -35,12 +35,20 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
+from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
+
+
+class _IdentityKwargs(TypedDict, total=False):
+    session_id: str
+    turn_id: str
+    conversation_id: str
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -103,8 +111,17 @@ def _scan_edited_modules(report):
         return []
 
 
+def _starting_directory():
+    """Where this cell's relative paths resolve: an earlier cell may have moved or removed it."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
+    started_in = _starting_directory()
     out, err = io.StringIO(), io.StringIO()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
@@ -125,7 +142,7 @@ def run_cell(request, execution_count):
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
-        "traceback": trace, "execution_count": execution_count,
+        "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
 
@@ -298,8 +315,6 @@ class CellAuthority:
         return self.ctx.run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from model_tools import handle_function_call
-        from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:
             try:
@@ -309,15 +324,14 @@ class CellAuthority:
             except Exception:
                 previous = None
         try:
-            identity = {}
+            identity: _IdentityKwargs = {}
             if self.session_id is not None:
                 identity["session_id"] = self.session_id
             if self.turn_id is not None:
                 identity["turn_id"] = self.turn_id
             if self.conversation_id is not None:
                 identity["conversation_id"] = self.conversation_id
-            with programmatic_file_read():
-                return handle_function_call(tool_name, tool_args, task_id=self.task_id, **identity)
+            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
         finally:
             if previous is not None:
                 try:
@@ -481,12 +495,12 @@ def _resolve_owner(task_id: str) -> str:
     (verified live, both directions). Children get their own kernels keyed by delegation session id.
     """
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
     owner = session_key or (task_id or "")
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
@@ -512,14 +526,14 @@ def session_close_owner(owner: str) -> str:
     key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
     another agent's identically-keyed session. Locally there is no sandbox key and the bare
     session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         owner = f"{sandbox}:{owner}"
     return owner
 
 
 def shutdown_kernels_for_owner(owner: str) -> None:
-    """Dispose every kernel a session owns — wired into ``tools.approval.clear_session``
+    """Dispose every kernel a session owns — wired into ``approval.gate.clear_session``
     so kernels die at the same boundary that clears approval/yolo state (/new, session close).
 
     See #88637.
@@ -564,8 +578,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         if authority is None:
             return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
         return authority.dispatch(tool_name, tool_args)
+    sock = kernel.server_sock
+    if sock is None:
+        return
     while not kernel.stop_event.is_set():
-        _rpc_server_loop(kernel.server_sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+        _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
                          dispatch=_dispatch)
 
@@ -575,6 +592,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
+    read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
         kernel.raw.append(data, MAX_STDOUT_BYTES)
@@ -582,7 +600,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
         # blocks until n bytes or EOF and would sit on a complete small frame forever.
-        chunk = stream.read1(4096)
+        chunk = read1(4096)
         if not chunk:
             if buf:
                 raw(buf)
@@ -614,7 +632,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
                 continue
             body = rest[newline + 1:]
             while len(body) < length:
-                more = stream.read1(length - len(body))
+                more = read1(length - len(body))
                 if not more:
                     kernel.response_q.put({"status": "kernel-eof"})
                     return
@@ -629,7 +647,8 @@ def _stdout_reader(kernel: SessionKernel) -> None:
 def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
-    while chunk := kernel.proc.stderr.read1(4096):
+    read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    while chunk := read1(4096):
         kernel.stderr.append(chunk, MAX_STDERR_BYTES)
 
 
@@ -656,6 +675,8 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
 def _parent_process_handle(child_env: dict[str, str]):
     """Windows: open an inheritable SYNCHRONIZE handle to this process for the kernel's parent-death
     watchdog. Returns (handle, CloseHandle, startupinfo) or (None, None, None); fails open."""
+    if sys.platform != "win32":
+        return None, None, None
     handle = close = startupinfo = None
     try:
         import ctypes
@@ -1016,6 +1037,386 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     return result
 
 
+def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
+    """The terminal tool's ``cwd_fallback`` notice for a cell whose expected directory is gone:
+    without it a script's relative paths silently read and write somewhere else. It names the
+    first known directory of *ran_in*: the one the runner reported for this cell (a session
+    kernel keeps an earlier cell's ``os.chdir``), else where the kernel was started."""
+    if not missing_cwd:
+        return {}
+    used = next((str(directory) for directory in ran_in if directory), "")
+    note = _cwd_fallback_note({"requested": missing_cwd, "used": used}, ran="script")
+    return {"cwd_fallback": note} if note else {}
+
+
+def execute_in_session_kernel(
+    code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
+    sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
+    session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
+    missing_cwd: str = "",
+) -> str:
+    """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
+    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
+    key = (_resolve_owner(task_id) or "", mode, child_python, child_cwd, tuple(sorted(sandbox_tools)))
+    exec_start = time.monotonic()
+    from agent.delegation_context import is_delegated_child_context
+    kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
+    try:
+        return _run_cell(kernel, key, code, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
+                         sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
+                         is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
+                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                         missing_cwd=missing_cwd)
+    finally:
+        with _REGISTRY.lock:
+            kernel.attached -= 1
+            kernel.last_used = time.monotonic()
+            # Dropped from the registry (reset/dead/reaped) while cells were still attached:
+            # the last one out owns the teardown.
+            orphaned = kernel.attached == 0 and _KERNELS.get(key) is not kernel
+        if orphaned:
+            kernel.teardown()
+
+
+def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, child_python: str,
+              child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
+              is_interrupted, exec_start: float, state_reset: bool,
+              session_id: str | None = None, turn_id: str | None = None,
+              conversation_id: str | None = None, missing_cwd: str = "") -> str:
+    reused = kernel.proc is not None
+    # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
+    # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
+    authority = CellAuthority(task_id, session_id, turn_id, conversation_id)
+    with kernel.lock:
+        try:
+            if kernel.proc is None:
+                _spawn(kernel, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
+                       sandbox_tools=sandbox_tools, max_tool_calls=max_tool_calls)
+            assert kernel.proc is not None and kernel.proc.stdin is not None
+            staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
+            # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.
+            kernel.tool_call_counter[0] = 0
+            kernel.cell_log_start = len(kernel.tool_call_log)
+            kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
+            kernel.cell_authority = authority
+            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code}) + "\n").encode("utf-8"))
+            kernel.proc.stdin.flush()
+            status, payload = _await_cell(kernel, timeout, is_interrupted)
+            result = _cell_result(
+                kernel, key, status, payload,
+                timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,
+                state_reset=state_reset, exec_start=exec_start,
+            )
+            result.update(_cwd_fallback_fields(missing_cwd, payload.get("cwd"), child_cwd, staging_dir))
+            return json.dumps(result, ensure_ascii=False)
+        except Exception as exc:  # pragma: no cover - defensive parity with per-call
+            from tools.code_execution_tool import _error_result
+            logger.error("session kernel failed: %s: %s", type(exc).__name__, exc, exc_info=True)
+            _REGISTRY.discard(key, kernel)
+            return _error_result(str(exc), tool_calls_made=kernel.tool_call_counter[0],
+                                 duration=round(time.monotonic() - exec_start, 2))
+        finally:
+            # The cell has settled on every path: its tool authority retires with it, so
+            # nothing the cell left running can dispatch under it.
+            authority.retire()
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+RUNNER_CELL_SOURCE = '''\
+GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
+
+
+def _clip(text):
+    return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
+
+
+_MODULE_RECORDS = {}
+_STDLIB_PREFIX = os.path.dirname(os.__file__) + os.sep
+_INSTALLED_MARKERS = (os.sep + "site-packages" + os.sep, os.sep + "dist-packages" + os.sep)
+
+
+def _edited_modules(report):
+    """Record the source mtime and import spec of every imported project module; with
+    *report*, name those whose file changed while the same import stayed loaded (a reload or
+    re-import installs a new spec, so it is not named). Each change is named once."""
+    edited = []
+    for name, module in list(sys.modules.items()):
+        try:
+            # Read the module dict directly: attribute access would trigger lazy loaders.
+            fields = object.__getattribute__(module, "__dict__")
+            path, spec = fields.get("__file__"), fields.get("__spec__")
+            if (not isinstance(name, str) or not isinstance(path, str) or not path.endswith(".py")
+                    or path.startswith(_STDLIB_PREFIX) or any(marker in path for marker in _INSTALLED_MARKERS)):
+                continue
+            mtime = os.stat(path).st_mtime_ns
+        except Exception:  # anything may sit in sys.modules
+            continue
+        seen = _MODULE_RECORDS.get(name)
+        if report and seen is not None and seen[0] != mtime and seen[1] is spec:
+            edited.append(name)
+        if report or seen is None or seen[1] is not spec:
+            _MODULE_RECORDS[name] = (mtime, spec)
+    return sorted(edited)
+
+
+def _scan_edited_modules(report):
+    """The scan reads state a cell may have left in any shape; it must never fail a cell."""
+    try:
+        return _edited_modules(report)
+    except Exception:
+        return []
+
+
+def run_cell(request, execution_count):
+    """Exec one cell; returns (response payload, FULL stdout text)."""
+    out, err = io.StringIO(), io.StringIO()
+    status, trace = "ok", ""
+    # An imported module keeps the code it was loaded with: name the ones edited on disk since
+    # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
+    stale_modules = _scan_edited_modules(True)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
+    except SystemExit as exc:
+        status, trace = "exit", "SystemExit: " + repr(exc.code)
+    except BaseException:
+        status, trace = "error", traceback.format_exc()
+    _scan_edited_modules(False)  # modules this cell imported are watched from now on
+    stdout_text, stdout_clipped = _clip(out.getvalue())
+    stderr_text, stderr_clipped = _clip(err.getvalue())
+    return {
+        "stale_modules": stale_modules,
+        "id": request.get("id", ""), "status": status,
+        "stdout": stdout_text, "stderr": stderr_text,
+        "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
+        "traceback": trace, "execution_count": execution_count,
+    }, out.getvalue()
+'''
+
+class CellAuthority:
+    """The approval/context identity of exactly one execute_code cell.
+
+    Interpreter state persists across cells; RPC authority must not. Each cell installs a
+    fresh authority captured from the CALLING thread at cell start (what
+    ``propagate_context_to_thread`` captures for a per-call RPC thread) and retires it when
+    the cell settles, so a late tool call (leaked background thread, raced client write) is
+    refused instead of running under a stale approval/session/turn identity.
+    """
+
+    def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
+                 conversation_id: str | None = None):
+        import contextvars
+        self.task_id = task_id
+        self.session_id = session_id
+        self.turn_id = turn_id
+        self.conversation_id = conversation_id
+        self.ctx = contextvars.copy_context()
+        self.active = True
+        # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
+        self._callbacks: list = []
+        try:
+            self._callbacks = [(pair, pair[0]()) for pair in prompt_callback_accessors()]
+        except Exception:
+            # Fail-closed like propagate_context_to_thread: no callbacks → dangerous approvals deny.
+            self._callbacks = []
+
+    def retire(self) -> None:
+        self.active = False
+
+    def dispatch(self, tool_name: str, tool_args: dict) -> str:
+        """Run one tool call under THIS cell's context and callbacks."""
+        from tools.registry import tool_error
+        if not self.active:
+            return tool_error("No active execute_code cell: the cell this kernel call "
+                              "belonged to has settled, so its tool authority is retired.")
+        return self.ctx.run(self._invoke, tool_name, tool_args)
+
+    def _invoke(self, tool_name: str, tool_args: dict) -> str:
+        from model_tools import handle_function_call
+        from tools.file_tools_read_tracking import programmatic_file_read
+        previous = None
+        if self._callbacks:
+            try:
+                previous = [(setter, getter()) for (getter, setter), _cb in self._callbacks]
+                for (_getter, setter), cb in self._callbacks:
+                    setter(cb)
+            except Exception:
+                previous = None
+        try:
+            identity = {}
+            if self.session_id is not None:
+                identity["session_id"] = self.session_id
+            if self.turn_id is not None:
+                identity["turn_id"] = self.turn_id
+            if self.conversation_id is not None:
+                identity["conversation_id"] = self.conversation_id
+            with programmatic_file_read():
+                return handle_function_call(tool_name, tool_args, task_id=self.task_id, **identity)
+        finally:
+            if previous is not None:
+                try:
+                    for setter, cb in previous:
+                        setter(cb)
+                except Exception:
+                    pass
+
+def _resolve_owner(task_id: str) -> str:
+    """The stable identity a session kernel belongs to: the conversation's approval session key
+    (context-propagated, stable across turns, distinct per session). ``run_agent`` mints a fresh
+    task id per turn, so a task-keyed kernel would neither survive the next turn nor be torn down
+    with anything; the task id is only the last-resort owner (embeds/tests without a session).
+
+    Delegated children INHERIT the parent's approval session key — without the ``::child::``
+    qualifier a child's execute_code would attach to the parent's kernel and read its state
+    (verified live, both directions). Children get their own kernels keyed by delegation session id.
+    """
+    try:
+        from tools.approval_context import get_current_session_key
+        session_key = get_current_session_key(default="")
+    except Exception:
+        session_key = ""
+    owner = session_key or (task_id or "")
+    from tools.environments.sandbox_scope import current_sandbox_key
+    if sandbox := current_sandbox_key():
+        # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
+        owner = f"{sandbox}:{owner}"
+    try:
+        from agent.delegation_context import is_delegated_child_context
+        if is_delegated_child_context():
+            from gateway.session_context import get_session_env
+            child_id = get_session_env("HERMES_SESSION_ID", "") or (task_id or "")
+            owner = f"{owner}{_CHILD_OWNER_QUALIFIER}{child_id}"
+    except Exception:
+        pass
+    return owner
+
+def session_close_owner(owner: str) -> str:
+    """The exact owner a session boundary disposes in the CURRENT scope. Session keys are not
+    unique across hosted agents, so inside a hosted scope the owner carries the bound sandbox
+    key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
+    another agent's identically-keyed session. Locally there is no sandbox key and the bare
+    session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
+    from tools.environments.sandbox_scope import current_sandbox_key
+    if sandbox := current_sandbox_key():
+        owner = f"{sandbox}:{owner}"
+    return owner
+
+def shutdown_kernels_for_owner(owner: str) -> None:
+    """Dispose every kernel a session owns — wired into ``tools.approval.clear_session``
+    so kernels die at the same boundary that clears approval/yolo state (/new, session close).
+
+    See #88637.
+    """
+    if owner:
+        _REGISTRY.shutdown(session_close_owner(owner))
+
+def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
+                 sandbox_tools: frozenset) -> None:
+    """Serve tool RPC for the kernel's whole life: ``_rpc_server_loop`` returns on disconnect or
+    its 300s idle timeout, and a kernel idles longer between cells, so re-accept until teardown
+    (the client stub reconnects: HERMES_RPC_PERSISTENT). The serving thread carries NO frozen
+    authority — every dispatch routes through the CURRENT cell's ``CellAuthority``."""
+    from tools.code_execution_rpc import _rpc_server_loop
+    from tools.registry import tool_error
+    def _dispatch(tool_name: str, tool_args: dict) -> str:
+        authority = kernel.cell_authority
+        if authority is None:
+            return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
+        return authority.dispatch(tool_name, tool_args)
+    while not kernel.stop_event.is_set():
+        _rpc_server_loop(kernel.server_sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+                         max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
+                         dispatch=_dispatch)
+
+def _stdout_reader(kernel: SessionKernel) -> None:
+    """Split the child's stdout into protocol frames and raw passthrough."""
+    from tools.code_execution_tool import MAX_STDOUT_BYTES
+    assert kernel.proc is not None and kernel.proc.stdout is not None
+    stream = kernel.proc.stdout
+    marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
+    def raw(data: bytes) -> None:
+        kernel.raw.append(data, MAX_STDOUT_BYTES)
+    buf = b""
+    while True:
+        # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
+        # blocks until n bytes or EOF and would sit on a complete small frame forever.
+        chunk = stream.read1(4096)
+        if not chunk:
+            if buf:
+                raw(buf)
+            kernel.response_q.put({"status": "kernel-eof"})
+            return
+        buf += chunk
+        while True:
+            index = buf.find(marker)
+            if index < 0:
+                # Keep a marker-sized tail (marker may be split across reads); the rest is raw.
+                spill = buf[: -len(marker)] if len(buf) > len(marker) else b""
+                if spill:
+                    raw(spill)
+                    buf = buf[len(spill):]
+                break
+            if index:
+                raw(buf[:index])
+            rest = buf[index + len(marker):]
+            newline = rest.find(b"\n")
+            if newline < 0:
+                buf = buf[index:]
+                break
+            try:
+                length = int(rest[:newline])
+            except ValueError:
+                # Not a real frame header (user output containing the marker bytes): raw.
+                raw(marker)
+                buf = rest
+                continue
+            body = rest[newline + 1:]
+            while len(body) < length:
+                more = stream.read1(length - len(body))
+                if not more:
+                    kernel.response_q.put({"status": "kernel-eof"})
+                    return
+                body += more
+            try:
+                kernel.response_q.put(json.loads(body[:length].decode("utf-8", errors="replace")))
+            except ValueError:
+                kernel.response_q.put({"status": "protocol-error"})
+            buf = body[length:]
+
+def _stderr_reader(kernel: SessionKernel) -> None:
+    from tools.code_execution_tool import MAX_STDERR_BYTES
+    assert kernel.proc is not None and kernel.proc.stderr is not None
+    while chunk := kernel.proc.stderr.read1(4096):
+        kernel.stderr.append(chunk, MAX_STDERR_BYTES)
+
+def _parent_process_handle(child_env: dict[str, str]):
+    """Windows: open an inheritable SYNCHRONIZE handle to this process for the kernel's parent-death
+    watchdog. Returns (handle, CloseHandle, startupinfo) or (None, None, None); fails open."""
+    handle = close = startupinfo = None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcessId.argtypes = []
+        kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        close = kernel32.CloseHandle
+        # SYNCHRONIZE; inherited only by the explicitly allow-listed child.
+        handle = kernel32.OpenProcess(0x00100000, True, kernel32.GetCurrentProcessId())
+        if handle:
+            child_env["HERMES_KERNEL_PARENT_PROCESS_HANDLE"] = str(int(handle))
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.lpAttributeList = {"handle_list": [int(handle)]}
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        if handle and close is not None:
+            close(handle)
+        child_env.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", None)
+        handle = close = startupinfo = None
+    return handle, close, startupinfo
+
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
@@ -1041,7 +1442,6 @@ def execute_in_session_kernel(
             orphaned = kernel.attached == 0 and _KERNELS.get(key) is not kernel
         if orphaned:
             kernel.teardown()
-
 
 def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, child_python: str,
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,

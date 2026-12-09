@@ -30,6 +30,8 @@
  * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
+import type { Page } from '@playwright/test'
+
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
@@ -321,7 +323,7 @@ async function waitForActiveTranscriptWithoutText(
 
 /** Stack an empty tab while leaving the current transcript mounted and warm. */
 async function openNewSessionTab(page: Page, priorText: string): Promise<void> {
-  await page.locator('[data-slot="sidebar"] button[aria-label="New session"]').first().click()
+  await page.locator('[data-slot="sidebar"] button[aria-label="New chat"]').first().click()
   await waitForActiveTranscriptWithoutText(page, priorText)
 }
 

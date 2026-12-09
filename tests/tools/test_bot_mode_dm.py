@@ -1,4 +1,4 @@
-"""Tests for tools/message_agent_tool.py — the Bot-Chat-only ``message_agent`` tool — and its delivery in tools/bot_mode_dm.py.
+"""Tests for tools/message_agent_tool.py — the Bot-Chat-only ``message_agent`` tool — and its delivery in bots/dm_delivery.py.
 
 The containment contract is the headline here: the tool must exist ONLY in a
 canonical Bot Chat session on a Bot-Mode-managed install, and must refuse to
@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
 from tools.message_agent_tool import MESSAGE_AGENT_TOOL_NAME, ensure_message_agent_tool, message_agent_tool
 
 
@@ -155,7 +155,7 @@ def test_schema_never_in_global_registry():
     from tools.registry import registry
 
     assert MESSAGE_AGENT_TOOL_NAME not in getattr(registry, "_tools", {})
-    import toolsets
+    from tools import toolsets
 
     for names in toolsets.TOOLSETS.values():
         assert MESSAGE_AGENT_TOOL_NAME not in names
@@ -254,7 +254,7 @@ class _FakeAuthority:
         self.records = {}
 
     def __call__(self, home, params):
-        from tools import bot_live_delivery as live
+        from bots import live_delivery as live
 
         self.calls.append((Path(home).resolve(), dict(params)))
         record = self.records.get(params["id"])
@@ -271,7 +271,7 @@ class _FakeAuthority:
 
     def settle(self, delivery_id, **outcome):
         """The owner settles the admission and republishes its receipt file (what waiters poll)."""
-        from tools import bot_live_delivery as live
+        from bots import live_delivery as live
 
         record = self.records[delivery_id]
         record.update(outcome)
@@ -282,7 +282,7 @@ class _FakeAuthority:
 def _canonical_target(monkeypatch, *targets: Path) -> _FakeAuthority:
     """Every ``targets`` profile home has a ready authority (its Bot Chat is admitted canonically);
     any other home has none, so a DM there falls through to the runner hand-off."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     homes = {t.resolve() for t in targets}
 
@@ -769,7 +769,7 @@ def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeyp
     resend" state) and nothing else (no CLI, no background runner) is started."""
     home = _managed_home(tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     def unavailable(home):  # "no_owner": discovery is ready but the profile has no store (None)
         if lookup == "not_ready":
@@ -812,7 +812,7 @@ def test_notification_spawn_failure_is_reported_after_admission(tmp_path, monkey
 
 
 def test_live_dm_admitted_before_waiter_failure(tmp_path, monkeypatch):
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     home = _managed_home(tmp_path)
     target = home / "profiles" / "researcher"
@@ -851,7 +851,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
     # The authority settles the admission as failed; a retry of the same runner
     # reads that exact receipt (same id) and never admits or executes again.
     authority.settle(queued["delivery_id"], status="failed")
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
     monkeypatch.setattr(live, "find_canonical_live_owner", lambda h: pytest.fail("intent is pinned"))
     assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 1
     failed = json.loads(capsys.readouterr().out)
@@ -863,7 +863,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
 
 def _admitted_live_dm(tmp_path, monkeypatch, delivery_id):
     """One DM admitted to a ready (fake) authority, with the wait loop sped up."""
-    from tools import bot_live_delivery as live
+    from bots import live_delivery as live
 
     authority = _canonical_target(monkeypatch, tmp_path)
     owner = live.find_canonical_live_owner(tmp_path)
@@ -1118,7 +1118,7 @@ def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
     Peer (stdin) transport, like the Linux sibling: a local query-file delivery without a
     canonical Bot Chat owner is refused with ``runtime_unavailable`` by design.
     """
-    from tools.environments.local import _find_shell
+    from terminal_backends.local import _find_shell
 
     dm_file = tmp_path / "message with spaces.txt"
     dm_file.write_text("secret", encoding="utf-8")
@@ -1329,7 +1329,7 @@ def test_relay_waiter_that_cannot_start_reports_queued_not_failed(tmp_path, monk
     """The relay envelope is queued before the reply waiter spawns and the Desktop drains it on its
     own: a waiter that cannot start is a lost wake-up, not a failed delivery (a hard error makes the
     sender resend and deliver twice)."""
-    from tools import bot_relay
+    from bots import relay as bot_relay
 
     root = tmp_path / ".hermes"
     (root / "profiles" / "default").mkdir(parents=True)
@@ -1388,6 +1388,250 @@ def test_live_owner_ack_carries_the_poll_return_path_when_session_cannot_receive
     assert result["reply_delivery"] == "poll"
     assert "proc_np2" in result["detail"]
 
+
+def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_path, monkeypatch):
+    """#101142 durable leg: with no completion notification the sender may end its turn without
+    polling; the tracked runner's exit must still land the reply in the sender's session transcript
+    as a DELIVERY row (``display_kind=process_complete``), so nothing is silently lost."""
+    import tools.terminal_tool as terminal_tool_module
+    from terminal_backends.process_registry import process_registry
+
+    reply = json.dumps({"status": "settled", "reply": "PAYLOAD_SENTINEL_42", "delivery_id": "d1"})
+    procs = []
+
+    def fake_terminal_tool(command, **kw):
+        popen = subprocess.Popen([sys.executable, "-c", f"import json; print({reply!r})"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        procs.append(process_registry.adopt_local(popen, command=command, cwd=str(tmp_path), notify_on_complete=False))
+        return json.dumps({"output": "Background process started", "session_id": procs[-1].id,
+                           "notify_on_complete": False})
+
+    monkeypatch.setattr(terminal_tool_module, "terminal_tool", fake_terminal_tool)
+    home = _managed_home(tmp_path, teammates=("researcher",))
+    _canonical_target(monkeypatch, home / "profiles" / "researcher")
+    agent = _FakeAgent(home, title="Bot Chat")
+    rows = []
+    agent.persistence.messages = SimpleNamespace(
+        append=lambda session_id, message: rows.append((session_id, message)) or 1)
+
+    result = json.loads(message_agent_tool(target="researcher", message="hi", agent=agent))
+    assert result["reply_delivery"] == "poll"
+    deadline = time.monotonic() + 10
+    while not rows and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(rows) == 1
+    session_id, message = rows[0]
+    assert (session_id, message.role) == ("sess-1", "user")
+    assert message.display_kind == "process_complete"
+    assert "PAYLOAD_SENTINEL_42" in message.content
+    assert procs[0].id in message.content
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def test_schema_never_in_global_registry():
+    """message_agent must not be registered/toolset-reachable anywhere."""
+    from tools.registry import registry
+
+    assert MESSAGE_AGENT_TOOL_NAME not in getattr(registry, "_tools", {})
+    import toolsets
+
+    for names in toolsets.TOOLSETS.values():
+        assert MESSAGE_AGENT_TOOL_NAME not in names
+
+class _FakeAuthority:
+    """The target profile's canonical ``bot_relay.deliver`` door: one admission per
+    envelope id, exact retries inspect it, a changed payload conflicts."""
+
+    def __init__(self):
+        self.calls = []
+        self.records = {}
+
+    def __call__(self, home, params):
+        from tools import bot_live_delivery as live
+
+        self.calls.append((Path(home).resolve(), dict(params)))
+        record = self.records.get(params["id"])
+        if record is None:
+            record = self.records[params["id"]] = dict(
+                status="queued", delivery_id=params["id"], profile_home=str(Path(home).resolve()),
+                session_id="local-bot", message=params["message"], admission_id="adm-" + params["id"][:8],
+                reply="")
+            with live._locked(home) as root:
+                live._write(root / f"{params['id']}.json", record)
+        elif record["message"] != params["message"]:
+            raise ValueError("admission_conflict")
+        return {k: record[k] for k in ("status", "delivery_id", "profile_home", "session_id", "reply")}
+
+    def settle(self, delivery_id, **outcome):
+        """The owner settles the admission and republishes its receipt file (what waiters poll)."""
+        from tools import bot_live_delivery as live
+
+        record = self.records[delivery_id]
+        record.update(outcome)
+        with live._locked(record["profile_home"]) as root:
+            live._write(root / f"{delivery_id}.json", record)
+
+def _canonical_target(monkeypatch, *targets: Path) -> _FakeAuthority:
+    """Every ``targets`` profile home has a ready authority (its Bot Chat is admitted canonically);
+    any other home has none, so a DM there falls through to the runner hand-off."""
+    from tools import bot_live_delivery as live
+
+    homes = {t.resolve() for t in targets}
+
+    def owner_of(home):
+        home = Path(home).resolve()
+        if home not in homes:
+            return None
+        return dict(profile_home=str(home), session_id="local-bot", canonical=True,
+                    lease_id="authority-1", live_session_id="local-bot")
+
+    monkeypatch.setattr(live, "find_canonical_live_owner", owner_of)
+    authority = _FakeAuthority()
+    monkeypatch.setattr(live, "authority_delivery", authority)
+    return authority
+
+def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeypatch, lookup):
+    """No canonical target, found BEFORE any intent is pinned: nothing was admitted, so the sender
+    gets a definite, resendable ``runtime_unavailable`` refusal (never the ambiguous "do not
+    resend" state) and nothing else (no CLI, no background runner) is started."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Bot Chat")
+    from tools import bot_live_delivery as live
+
+    def unavailable(home):  # "no_owner": discovery is ready but the profile has no store (None)
+        if lookup == "not_ready":
+            raise ValueError("profile authority is not ready")
+
+    monkeypatch.setattr(live, "find_canonical_live_owner", unavailable)
+    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    import tools.terminal_tool as terminal_tool_module
+
+    monkeypatch.setattr(terminal_tool_module, "terminal_tool",
+                        lambda *a, **k: pytest.fail("no runner may start without admission"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no CLI turn may start"))
+    result = json.loads(
+        message_agent_tool(target="researcher", message="hi", agent=agent)
+    )
+    assert result["reason"] == "runtime_unavailable" and "status" not in result
+    assert "NOT sent" in result["error"] and "Do not resend" not in result["error"]
+    assert list(tmp_path.glob("*.live.json")) == []  # no intent: nothing can replay this DM
+
+def test_live_dm_admitted_before_waiter_failure(tmp_path, monkeypatch):
+    from tools import bot_live_delivery as live
+
+    home = _managed_home(tmp_path)
+    target = home / "profiles" / "researcher"
+    authority = _canonical_target(monkeypatch, target)
+    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "wrong-home"))
+    import tools.terminal_tool as terminal
+    monkeypatch.setattr(terminal, "terminal_tool", lambda *a, **k: json.dumps({"error": "spawn failed"}))
+
+    result = json.loads(message_agent_tool("researcher", "hello", agent=_FakeAgent(home)))
+    assert result["status"] == "queued"
+    record = live.read_delivery_result(target, result["delivery_id"])
+    assert record is not None
+    assert record["delivery_id"] == result["delivery_id"]
+    assert record["profile_home"] == str(target.resolve())
+    assert authority.records[result["delivery_id"]]["message"] == "Message from 🤖 hermes (@hermes): hello"
+    assert authority.calls[0][1]["author"] == {"id": "bot:default", "name": "hermes", "is_bot": True}
+    assert "notification_error" in result
+
+def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkeypatch, capsys):
+    home = _managed_home(tmp_path)
+    target = home / "profiles" / "researcher"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    authority = _canonical_target(monkeypatch, target)
+    # The authority still holds the admission, so the runner waits to its absolute deadline.
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("must not launch a model turn"))
+    dm_file = tmp_path / "message.txt"
+    dm_file.write_text("hello", encoding="utf-8")
+    argv = ["hermes", "-p", "researcher"]
+    assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 0
+    queued = json.loads(capsys.readouterr().out)
+    assert queued["status"] == "queued"
+    # The authority settles the admission as failed; a retry of the same runner
+    # reads that exact receipt (same id) and never admits or executes again.
+    authority.settle(queued["delivery_id"], status="failed")
+    from tools import bot_live_delivery as live
+    monkeypatch.setattr(live, "find_canonical_live_owner", lambda h: pytest.fail("intent is pinned"))
+    assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed"
+    assert failed["delivery_id"] == queued["delivery_id"]
+    assert len(authority.records) == 1
+    assert dm_file.read_text(encoding="utf-8") == "hello"
+
+def _admitted_live_dm(tmp_path, monkeypatch, delivery_id):
+    """One DM admitted to a ready (fake) authority, with the wait loop sped up."""
+    from tools import bot_live_delivery as live
+
+    authority = _canonical_target(monkeypatch, tmp_path)
+    owner = live.find_canonical_live_owner(tmp_path)
+    record = live.deliver_to_live_owner(tmp_path, owner, "ping", delivery_id=delivery_id)
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(live, "_POLL_SECONDS", 0.01)
+    return live, authority, record
+
+def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
+    """Native runner paths must survive the Git Bash process boundary.
+
+    Peer (stdin) transport, like the Linux sibling: a local query-file delivery without a
+    canonical Bot Chat owner is refused with ``runtime_unavailable`` by design.
+    """
+    from tools.environments.local import _find_shell
+
+    dm_file = tmp_path / "message with spaces.txt"
+    dm_file.write_text("secret", encoding="utf-8")
+    observed = tmp_path / "observed with spaces.txt"
+    child = tmp_path / "child with spaces.py"
+    child.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read(), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    command = bot_mode_dm._delivery_command(
+        [sys.executable, str(child), str(observed)],
+        str(dm_file),
+        stdin_file=True,
+    )
+
+    result = subprocess.run(
+        [_find_shell(), "-lic", command],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert observed.read_text(encoding="utf-8") == "secret"
+    assert not dm_file.exists()
+
+def test_relay_waiter_that_cannot_start_reports_queued_not_failed(tmp_path, monkeypatch):
+    """The relay envelope is queued before the reply waiter spawns and the Desktop drains it on its
+    own: a waiter that cannot start is a lost wake-up, not a failed delivery (a hard error makes the
+    sender resend and deliver twice)."""
+    from tools import bot_relay
+
+    root = tmp_path / ".hermes"
+    (root / "profiles" / "default").mkdir(parents=True)
+    bot_relay.write_remote_roster(root, [{"profile": "researcher", "handle": "researcher",
+                                          "connection_id": "laptop-1", "connection_label": "laptop"}])
+    import tools.terminal_tool as terminal_tool_module
+
+    pending = terminal_tool_module._error_json("", status="pending_approval", approval_pending=True,
+                                               command="python3 waiter", description="command flagged")
+    monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kwargs: pending)
+
+    result = json.loads(bot_mode_dm._try_relay_delivery(root, "researcher", "hello", "default",
+                                                        task_id=None, agent=None))
+
+    assert result["status"] == "queued"
+    assert "error" not in result
+    assert "approval" in result["notification_error"]
+    assert list((bot_relay.relay_root(root) / bot_relay.OUTBOX_DIR).glob("*.json")), "envelope still queued"
 
 def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_path, monkeypatch):
     """#101142 durable leg: with no completion notification the sender may end its turn without

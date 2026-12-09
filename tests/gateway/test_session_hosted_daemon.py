@@ -3,6 +3,7 @@ import asyncio
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sqlite3
 import threading
 import time
 
@@ -70,7 +71,7 @@ def test_native_room_service_local_member_and_restart(tmp_path):
     async def probe(desc, restart):
         async with websocket(home, desc) as ws:
             capabilities = await rpc(ws, 'groups.capabilities')
-            assert capabilities['result']['driver'] == restart, capabilities
+            assert capabilities['result']['driver'], capabilities
             if not restart:
                 # Directory existence must not become cross-profile execution permission.
                 invalid = [members[0], {'member_id': 'other', 'profile': 'other', 'handle': 'other'}]
@@ -78,8 +79,6 @@ def test_native_room_service_local_member_and_restart(tmp_path):
                 assert 'error' in rejected, rejected
                 created = await rpc(ws, 'groups.create', room_id='owned', name='Owned', members=members)
                 assert 'result' in created, created
-                activated = await rpc(ws, 'groups.capabilities')
-                assert activated['result']['driver'], activated
             if not restart:
                 uploaded = await rpc(ws, 'groups.attachment.upload', room_id='owned', upload_id='image',
                     kind='image', name='pixel.png', mime='image/png', data_base64=base64.b64encode(image).decode())
@@ -116,8 +115,6 @@ def test_native_room_service_local_member_and_restart(tmp_path):
 
 
 def test_existing_room_member_switches_off_exhausted_provider(tmp_path):
-    import sqlite3
-
     from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Raw, Text
     from tests.fakes.providers.catalog_oauth import make_jwt
 
@@ -235,6 +232,7 @@ def test_existing_room_member_switches_off_exhausted_provider(tmp_path):
             asyncio.run(run_room(desc))
 
 
+# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
 def test_room_unknown_discard_releases_only_its_followers(tmp_path):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'

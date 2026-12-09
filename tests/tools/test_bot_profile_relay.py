@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
 from tools.message_agent_tool import message_agent_tool
 
 
@@ -28,3 +28,7 @@ def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
     assert bot_relay.claim_pending_envelopes(root) == []
     section = bot_mode_probe.get_bot_mode_protocol_section(sender, force_refresh=True)
     assert 'Owned remote' in section and 'Foreign remote' not in section
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+

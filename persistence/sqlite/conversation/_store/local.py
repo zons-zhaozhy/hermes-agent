@@ -1,75 +1,19 @@
 """Local conversation lineages: owners, segments and receipts."""
 
 
-import hashlib
 import json
 import threading
 from collections import OrderedDict
 
-from persistence.core.canonical import canonical_json
-
-
-POLICY_PREFIX = 'gateway.local_policy.v1:'
+from persistence.sqlite._schema_ddl import (
+    LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
+)
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 
 
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
-
-#: Content-addressed frozen launch configs; one row per distinct ``config_json``.
-CONFIG_BLOB_PREFIX = 'gateway.local_config_blob.v1.'
-
-_CONFIG_REF_FIELD = '$hermes_local_config_ref'
-
-
-def _config_ref(config_json: str) -> dict[str, str]:
-    digest = hashlib.sha256(config_json.encode('utf-8')).hexdigest()
-    return {_CONFIG_REF_FIELD: digest}
-
-
-def _is_config_ref(value: object) -> bool:
-    return (isinstance(value, dict) and set(value) == {_CONFIG_REF_FIELD}
-            and isinstance(value[_CONFIG_REF_FIELD], str))
-
-
-def encode_local_receipt(conn, receipt: dict) -> str:
-    """Encode a receipt, replacing its large frozen config with a content-addressed blob.
-
-    The blob write is part of the caller's transaction. A hash collision is refused rather than
-    silently aliasing two different launch configs.
-    """
-    policy = receipt.get('policy') if isinstance(receipt, dict) else None
-    config_json = policy.get('config_json') if isinstance(policy, dict) else None
-    if not isinstance(config_json, str) or _is_config_ref(config_json):
-        return canonical_json(receipt)
-    ref = _config_ref(config_json)
-    key = CONFIG_BLOB_PREFIX + ref[_CONFIG_REF_FIELD]
-    conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (key, config_json))
-    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
-    if saved is None or saved[0] != config_json:
-        raise ValueError('config blob collision')
-    return canonical_json({**receipt, 'policy': {**policy, 'config_json': ref}})
-
-
-def decode_local_receipt(conn, raw) -> dict:
-    """Decode both legacy inline configs and content-addressed receipts; a receipt whose blob is
-    gone is invalid (``ValueError``), which every reader already maps to ``storage_unavailable``."""
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        raise ValueError('invalid receipt')
-    policy = value.get('policy')
-    config_json = policy.get('config_json') if isinstance(policy, dict) else None
-    if not isinstance(policy, dict) or not _is_config_ref(config_json):
-        return value
-    digest = config_json[_CONFIG_REF_FIELD]
-    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (CONFIG_BLOB_PREFIX + digest,)).fetchone()
-    if row is None:
-        raise ValueError('config blob missing')
-    restored = row[0]
-    if not isinstance(restored, str) or _config_ref(restored)[_CONFIG_REF_FIELD] != digest:
-        raise ValueError('config blob corrupt')
-    return {**value, 'policy': {**policy, 'config_json': restored}}
 
 
 def _policy_target(raw):
@@ -93,10 +37,14 @@ def retire_local_receipts(conn, session_ids):
     targets = set(session_ids)
     if not targets:
         return
-    # Prefix scans (GLOB uses the key index), not one LIKE per id: a prune retires thousands.
-    gone = [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
-                                               (POLICY_PREFIX + '*',))
-            if _policy_target(value) in targets]
+    # Covering partial index scan (idx_state_meta_local_policy_target) avoids reading
+    # tens-of-KB receipt blobs into Python and calling json.loads() on every row.
+    target_expr = local_policy_target_expr('value')
+    gone = [key for (key,) in conn.execute(
+        f"SELECT key FROM state_meta WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+        f"AND {target_expr} IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(targets)),),
+    )]
     gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                                 (API_DECLARED_PREFIX + '*',)) if value in targets]
     gone += [API_BINDING_PREFIX + sid for sid in targets]
@@ -149,8 +97,11 @@ def local_lineage_index(conn):
     reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
     of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
     superseded, heads = set(), {}
-    rows = conn.execute("SELECT value FROM state_meta WHERE key GLOB ? AND json_valid(value) "
-                        "AND json_array_length(value, '$.lineage') > 1", (POLICY_PREFIX + '*',)).fetchall()
+    # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
+    # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
+    rows = conn.execute(
+        f"SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} > 1"
+    ).fetchall()
     for (raw,) in rows:
         receipt = json.loads(raw)
         owner, lineage = receipt.get('session_id'), receipt.get('lineage')
@@ -221,3 +172,96 @@ def annotate_local_lineages(sessions, heads):
         if found is not None:
             row['_lineage_ids'] = list(dict.fromkeys([*found[1], *(row.get('_lineage_ids') or ())]))
     return sessions
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+POLICY_PREFIX = 'gateway.local_policy.v1:'
+
+CONFIG_BLOB_PREFIX = 'gateway.local_config_blob.v1.'
+
+_CONFIG_REF_FIELD = '$hermes_local_config_ref'
+
+def _config_ref(config_json: str) -> dict[str, str]:
+    digest = hashlib.sha256(config_json.encode('utf-8')).hexdigest()
+    return {_CONFIG_REF_FIELD: digest}
+
+def _is_config_ref(value: object) -> bool:
+    return (isinstance(value, dict) and set(value) == {_CONFIG_REF_FIELD}
+            and isinstance(value[_CONFIG_REF_FIELD], str))
+
+def encode_local_receipt(conn, receipt: dict) -> str:
+    """Encode a receipt, replacing its large frozen config with a content-addressed blob.
+
+    The blob write is part of the caller's transaction. A hash collision is refused rather than
+    silently aliasing two different launch configs.
+    """
+    policy = receipt.get('policy') if isinstance(receipt, dict) else None
+    config_json = policy.get('config_json') if isinstance(policy, dict) else None
+    if not isinstance(config_json, str) or _is_config_ref(config_json):
+        return canonical_json(receipt)
+    ref = _config_ref(config_json)
+    key = CONFIG_BLOB_PREFIX + ref[_CONFIG_REF_FIELD]
+    conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (key, config_json))
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    if saved is None or saved[0] != config_json:
+        raise ValueError('config blob collision')
+    return canonical_json({**receipt, 'policy': {**policy, 'config_json': ref}})
+
+def decode_local_receipt(conn, raw) -> dict:
+    """Decode both legacy inline configs and content-addressed receipts; a receipt whose blob is
+    gone is invalid (``ValueError``), which every reader already maps to ``storage_unavailable``."""
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError('invalid receipt')
+    policy = value.get('policy')
+    config_json = policy.get('config_json') if isinstance(policy, dict) else None
+    if not isinstance(policy, dict) or not _is_config_ref(config_json):
+        return value
+    digest = config_json[_CONFIG_REF_FIELD]
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (CONFIG_BLOB_PREFIX + digest,)).fetchone()
+    if row is None:
+        raise ValueError('config blob missing')
+    restored = row[0]
+    if not isinstance(restored, str) or _config_ref(restored)[_CONFIG_REF_FIELD] != digest:
+        raise ValueError('config blob corrupt')
+    return {**value, 'policy': {**policy, 'config_json': restored}}
+
+def retire_local_receipts(conn, session_ids):
+    """Deletion fence half for owner receipts. A local creation policy carries the launch request
+    (``request_json``: a cron fire's job and raw prompt), so it goes exactly when its route does:
+    when the receipt's current physical target is deleted (a pruned reset ancestor whose logical
+    session lives on in a child keeps it). An API binding and the declared conversation key that
+    resolves to it go with their id, so that key starts a fresh session."""
+    targets = set(session_ids)
+    if not targets:
+        return
+    # Prefix scans (GLOB uses the key index), not one LIKE per id: a prune retires thousands.
+    gone = [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
+                                               (POLICY_PREFIX + '*',))
+            if _policy_target(value) in targets]
+    gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
+                                                (API_DECLARED_PREFIX + '*',)) if value in targets]
+    gone += [API_BINDING_PREFIX + sid for sid in targets]
+    conn.executemany('DELETE FROM state_meta WHERE key=?', [(key,) for key in gone])
+
+def local_lineage_index(conn):
+    """``(superseded, heads)`` for listing a local conversation as one row, as
+    ``acp_adapter.catalog`` does: a canonical reset keeps the creation id as the owner and moves the
+    transcript to a child, so every segment is one conversation. ``superseded`` holds the listable
+    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the latest
+    reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
+    of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
+    superseded, heads = set(), {}
+    rows = conn.execute("SELECT value FROM state_meta WHERE key GLOB ? AND json_valid(value) "
+                        "AND json_array_length(value, '$.lineage') > 1", (POLICY_PREFIX + '*',)).fetchall()
+    for (raw,) in rows:
+        receipt = json.loads(raw)
+        owner, lineage = receipt.get('session_id'), receipt.get('lineage')
+        if not isinstance(owner, str) or not all(isinstance(sid, str) for sid in lineage):
+            continue
+        marks = ','.join('?' * len(lineage))
+        ended = dict(conn.execute(f'SELECT id,end_reason FROM sessions WHERE id IN ({marks})', lineage).fetchall())
+        starts = [sid for i, sid in enumerate(lineage) if i == 0 or ended.get(lineage[i - 1]) == 'session_reset']
+        superseded.update(starts[:-1])
+        heads[starts[-1]] = (owner, lineage)
+    return superseded, heads

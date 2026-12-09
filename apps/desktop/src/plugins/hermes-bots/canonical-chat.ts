@@ -259,13 +259,333 @@ function errorDetail(error: unknown): string | undefined {
  *  could not be reached); `'open'` — resolving/opening the forever-chat. */
 export type BotOpenStep = 'open' | 'reach'
 
+/** Upper bound for per-profile session.list scans (hide sweep, canonical-chat
+ *  adoption, stored-session lookups). */
+export const PROFILE_SESSION_LIST_LIMIT = 200
+
+/** The one canonical title. (profile, CANONICAL_CHAT_TITLE) IS the bot's
+ *  forever-chat identity — see the header above. Exported for the roster
+ *  click path's tile-staleness probe (hermes-agent#90102), which must
+ *  recognize canonical-titled tabs without restating the literal. */
+export const CANONICAL_CHAT_TITLE = 'Bot Chat'
+
+/** A `session.list` row as the registry lookup reads it. CanonicalSession
+ *  models the roster's `canonical_session` field, which carries no
+ *  `message_count` — the listing row does. `readonly` because the count is
+ *  read through an aliased guard, which TS only narrows for immutable
+ *  properties. */
+interface CanonicalChatRow extends CanonicalSession {
+  readonly message_count?: SessionListRow['message_count']
+  /** Absent on older gateways, which only report the denormalized total. */
+  readonly live_message_count?: SessionListRow['live_message_count']
+}
+
+/** A Bot Chat tile left on an old compression segment: titled as the canonical
+ *  chat but keyed to none of the lineage ids the owner currently resolves to. */
+export const isStaleBotChatTile =
+  (canonicalIds: readonly string[]) => (tile: { storedSessionId: string; workspaceTabTitle?: string }) =>
+    tile.workspaceTabTitle === CANONICAL_CHAT_TITLE && !canonicalIds.includes(String(tile.storedSessionId))
+
+/** Should the open wait for a painted transcript? The paintable row count
+ *  decides when the gateway reports it; the denormalized total is the only
+ *  fallback older gateways offer, and no count at all means the row is
+ *  guesswork anyway — wait, so an empty paint still surfaces as an error
+ *  instead of a silent blank chat. */
+export function resolveExpectHistory(
+  summary: null | undefined | Pick<SessionListRow, 'live_message_count' | 'message_count'>
+): boolean {
+  if (typeof summary?.live_message_count === 'number' && Number.isFinite(summary.live_message_count)) {
+    return summary.live_message_count > 0
+  }
+
+  if (typeof summary?.message_count === 'number' && Number.isFinite(summary.message_count)) {
+    return summary.message_count > 0
+  }
+
+  return true
+}
+
+/** Is the chat on screen the given bot's forever-chat?
+ *
+ *  Identity comes off the roster's `canonical_session`, resolved server-side
+ *  by title, and matches EITHER the durable registry row or the
+ *  compression-lineage tip — a compacted Bot Chat is on screen under its tip
+ *  id while the registry still names it by the root.
+ *
+ *  Takes the STORED id. The runtime id belongs to a different id space and
+ *  matches neither, which is how the `/new` guard that calls this went dead. */
+export function isCanonicalChatOnScreen(
+  bot: null | RosterRow | undefined,
+  storedSessionId: null | string | undefined
+): boolean {
+  const canonical = bot?.canonical_session
+
+  if (!storedSessionId || !canonical) {
+    return false
+  }
+
+  return [canonical.id, canonical.resolved_id].filter(Boolean).map(String).includes(String(storedSessionId))
+}
+
+interface OpenStoredBotChatOptions {
+  /** Background re-resume: thread refreshInPlace to host.openSession so the
+   *  refresh never navigates (issue 121874). Await the transcript refresh
+   *  only for explicit opens — a background wake resolves once the resume
+   *  is requested, never blocking on a cold backend. */
+  background?: boolean
+  /** `tab`: open BESIDE the current chat as a stacked tab instead of loading
+   *  into main. The default `in-place` spends main, so a second Bot Chat
+   *  always replaced the first; ⌘-click / "Open in new tab" on a bot row
+   *  pass `tab` so two Bot Chats can stay open side by side. */
+  intent?: BotChatOpenIntent
+}
+
+export type BotChatOpenIntent = 'in-place' | 'tab'
+
+async function openStoredBotChat(
+  owner: RosterRow | string,
+  storedId: string,
+  summary: CanonicalChatRow,
+  { background = false, intent = 'in-place' }: OpenStoredBotChatOptions = {}
+): Promise<string> {
+  if (!storedId || typeof host.openSession !== 'function') {
+    throw new Error('This Hermes Desktop version cannot open stored sessions')
+  }
+
+  const { bot, name, route } = botOwner(owner)
+  const ownerKey = botWorkspaceOwnerKey(bot)
+  // Paintable rows decide the wait, not the denormalized total: a chat whose rows
+  // are all folded (orphaned compaction marks, a full rewind) paints nothing, and
+  // demanding its history wedges the open for the whole hydration budget before
+  // failing closed. Older gateways report only the total — keep trusting it there.
+  const expectHistory = resolveExpectHistory(summary)
+
+  // Current SDKs export the Bot-specific budget. The fallback preserves
+  // compatibility with older hosts and isolated plugin test harnesses.
+  const hydrationTimeoutMs =
+    typeof sdk !== 'undefined' && Number.isFinite(sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS)
+      ? sdk.BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS
+      : 60_000
+
+  // A profile backend that just woke up can lose the hydration-timeout race
+  // even though the session is fine (hermes-agent#89617) — clicking Retry
+  // succeeds because the backend is warm by then. retryHydrationTimeoutOnce
+  // asks the SDK layer to retry that same wait internally, BEFORE it arms the
+  // core stranded-session overlay: a plugin-side retry can't do this because
+  // only host.openSession sees the resume-exhausted latch that overlay reads.
+  //
+  // forceResume: an explicit bot switch must never trust a cached transcript.
+  // The SDK's surface-health check passes whenever ANY non-empty transcript is
+  // painted, including a stale snapshot the session-states cache kept from the
+  // previous time this bot was open — which left the pane showing old messages
+  // until an app restart (hermes-agent#93604). A resume is cheap and
+  // idempotent, so on this explicit user navigation we always request one.
+  //
+  // Compression rotates the tip while tiles stay keyed by segment, and hidden
+  // Bot Chats never reach the sidebar listing the lineage guard reads, so the
+  // old-segment tile is discarded here or it survives beside the tip
+  // (hermes-agent#120810). Same owner-scoped probe the roster click runs, but
+  // discard-only (`[]` fronts nothing): a background refresh must never take
+  // the tab strip (#121874), and the openSession below fronts explicit opens.
+  const canonicalIds = [...new Set([summary?.id, storedId].filter(Boolean).map(String))]
+  host.focusOpenWorkspaceSession?.(ownerKey, isStaleBotChatTile(canonicalIds), [])
+
+  await host.openSession(storedId, {
+    ...(route
+      ? {
+          route
+        }
+      : {}),
+    profile: name,
+    // Default to the same in-place behavior as a session row. Explicit tab
+    // opens preserve main; either intent fronts an already-open session first.
+    intent,
+    awaitHydration: !background,
+    expectHistory,
+    forceResume: true,
+    hydrationTimeoutMs,
+    keepAllProfilesScope: true,
+    ...(background ? { refreshInPlace: true } : {}),
+    workspaceMode: 'bots',
+    workspaceOwnerKey: ownerKey,
+    retryHydrationTimeoutOnce: true,
+    tabTitle: CANONICAL_CHAT_TITLE
+  })
+
+  return storedId
+}
+
+/** True when a session summary IS the canonical registry row. root_title is
+ *  the durable lineage-root title reported by exact-lookup gateways; plain
+ *  title covers windowed listings. */
+function isCanonicalBotChatHistory(history: CanonicalChatRow) {
+  const rootTitle = String(history?.root_title || '').trim()
+  const title = String(history?.title || '').trim()
+
+  return rootTitle === CANONICAL_CHAT_TITLE || (!rootTitle && title === CANONICAL_CHAT_TITLE)
+}
+
+function confirmRegistryError(name: string): Error {
+  return new Error(`Could not confirm ${name}'s Bot Chat registry — not starting a new chat`)
+}
+
+/** Definitive "this id is gone" — not a transport blip. Probe throws that
+ *  are not this stay fail-closed so a mid-restart cannot mint (#98383). */
+function isMissingSessionError(error: unknown): boolean {
+  if (error == null) {
+    return false
+  }
+
+  const obj = typeof error === 'object' ? (error as { data?: unknown; message?: unknown }) : null
+  const data = obj?.data
+  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+
+  if (reason === 'not_found') {
+    return true
+  }
+
+  const message = (typeof obj?.message === 'string' ? obj.message : String(error)).trim()
+
+  return /^(?:4001\s*[:,-]?\s*)?(?:not_found|session not found)[.!]?$/i.test(message)
+}
+
+/** A get-by-id probe of the roster pointer. Live hidden "Bot Chat" → the
+ *  title lookup lied and minting would fork. Archived, missing-shaped, or
+ *  title≠Bot Chat (tombstone / title=NULL) → confirmed absence. */
+function isLiveHiddenBotChatProbe(info: unknown): boolean {
+  if (!info || typeof info !== 'object') {
+    return false
+  }
+
+  const row = info as { archived?: unknown; title?: unknown }
+
+  if (row.archived === true) {
+    return false
+  }
+
+  return String(row.title || '').trim() === CANONICAL_CHAT_TITLE
+}
+
+function botModeGatewayNeedsUpdate(error: unknown) {
+  const message = String((error as RpcErrorLike)?.message || error || '')
+
+  return /(?:method not found|no handler for|unknown method|unsupported rpc)/i.test(message)
+}
+
+/** The one deep link to the Gateways settings tab (the route
+ *  profile-switcher.tsx reaches via SETTINGS_ROUTE; plugins don't import app
+ *  routes, so the literal lives here). */
+const GATEWAY_SETTINGS_PATH = '/settings?tab=gateway'
+
+/** Raw error text for the toast's muted `detail` line — never the body. */
+function errorDetail(error: unknown): string | undefined {
+  const text = String((error as RpcErrorLike)?.message || error || '').trim()
+
+  return text || undefined
+}
+
+/** What the caller was doing when the open failed: `'reach'` — activating
+ *  the bot's connection (a failure here means the computer the bot runs on
+ *  could not be reached); `'open'` — resolving/opening the forever-chat. */
+export type BotOpenStep = 'open' | 'reach'
+
+=======
+/** How a failed open names its agent, and whether the toast body states the reason. */
+export interface BotOpenFailureNaming {
+  /** The agent's name as the clicked row shows it. */
+  botName?: string
+  /** Say why in one plain line in the body (the redesign's agent rows); the raw text stays in
+   *  `detail`. Off, the body is the classic next step only. */
+  explain?: boolean
+}
+
+/** Refusal reasons (JSON-RPC `data.reason`) for an agent whose runtime is not taking work right now:
+ *  its gateway is restarting, or its profile is parked (gateway/parked_route_refusal.py). */
+const NOT_RUNNING_REASONS: ReadonlySet<unknown> = new Set(['runtime_draining'])
+
+/** The failure and the refusal it wraps (the registry lookup rethrows with its cause). */
+function errorAndCause(error: unknown): unknown[] {
+  const cause = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : undefined
+
+  return cause === undefined ? [error] : [error, cause]
+}
+
+// Main names a stopped or failed Cloud machine (its listing's lifecycle; no dial wakes it) in this
+// sentence; an IPC rejection wraps it, so it is matched out of the message.
+const CLOUD_NOT_RUNNING = /This Hermes Cloud machine is [a-z]+\. Start it in Hermes Cloud, then try again\./
+
+function cloudMachineNotRunningReason(error: unknown): null | string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return message.match(CLOUD_NOT_RUNNING)?.[0] ?? null
+}
+
+/** A Hermes Cloud machine's refused Nous login (the host's `CloudSignInRequiredError`, read by name
+ *  across realms): the host already shows its one Sign in again prompt for it. */
+function isCloudSignInRefusal(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'CloudSignInRequiredError'
+}
+
+function isNotRunningRefusal(error: unknown): boolean {
+  const refusal = error as { data?: { reason?: unknown }; name?: unknown } | null
+
+  // UnservedProfileError (lib/browser-served-profiles.ts): this tab's gateway does not serve the profile.
+  return refusal?.name === 'UnservedProfileError' || NOT_RUNNING_REASONS.has(refusal?.data?.reason)
+}
+
+/** One plain line for why the open failed, or null when the error names no cause we can word.
+ *  Classified on structured identity where the failure has one; the last three carry none. */
+export function botOpenReason(error: unknown, bot: RosterRow, botName: string, step: BotOpenStep): null | string {
+  const b = botsText().bot
+  const errors = errorAndCause(error)
+  const text = errorDetail(error) ?? ''
+
+  if (errors.some(isNotRunningRefusal)) {
+    return b.openReasonParked(botName)
+  }
+
+  // Version skew on the params: the backend's contract check (tui_gateway/contracts/registry.py)
+  // answers code 4000, which other refusals share, so its own sentence is the only mark. A missing
+  // method never reaches here: notifyBotOpenFailure answers that first.
+  if (/out of sync \(different versions\)/i.test(text)) {
+    return b.openNeedsUpdateMessage(bot.connectionLabel || bot.connectionId || 'Hermes')
+  }
+
+  // The RPC client's own deadline (`request timed out after Ns: method`) carries no code.
+  if (/\btimed out\b/i.test(text)) {
+    return b.openReasonTimeout(botName)
+  }
+
+  // The OS's socket errno, as the connection error spells it.
+  if (step === 'reach' || /\bE(?:CONNREFUSED|NOTFOUND|HOSTUNREACH)\b/.test(text)) {
+    return b.openReasonUnreachable
+  }
+
+  return null
+}
+
 /** Toast a failed bot open. Titles and bodies come from the plugin bundle and
  *  say what happened + what to do; the raw RPC/connection error only ever
  *  rides in `detail`. Every toast offers the Gateways settings tab. */
-export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOpenStep, botName?: string) {
+export function notifyBotOpenFailure(
+  error: unknown,
+  bot: RosterRow,
+  step: BotOpenStep,
+  { botName, explain = false }: BotOpenFailureNaming = {}
+) {
+  // The sign-in prompt is the answer: an error toast beside it repeats it, and outlives the sign-in
+  // (the next click opens the chat, yet the old "Could not open" still quotes the old login).
+  if (errorAndCause(error).some(isCloudSignInRefusal)) {
+    return
+  }
+
   const b = botsText().bot
   const action = { label: b.openGateways, onClick: () => host.navigate(GATEWAY_SETTINGS_PATH) }
   const detail = errorDetail(error)
+  const name = botName || bot.name
+  // A stopped Cloud machine says so, whatever step met it: no retry reaches it.
+  const notRunning = errorAndCause(error).map(cloudMachineNotRunningReason).find(Boolean) ?? null
+  const reason = notRunning ?? (explain ? botOpenReason(error, bot, name, step) : null)
 
   if (botModeGatewayNeedsUpdate(error)) {
     const connectionLabel = bot.connectionLabel || bot.connectionId || 'Hermes'
@@ -280,7 +600,7 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
     return
   }
 
-  if (step === 'reach') {
+  if (step === 'reach' && !explain && !notRunning) {
     host.notify?.({
       kind: 'error',
       title: b.openUnreachableTitle,
@@ -294,8 +614,8 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
 
   host.notify?.({
     kind: 'error',
-    title: b.openChatFailedTitle(botName || bot.name),
-    message: b.openChatFailedMessage,
+    title: b.openChatFailedTitle(name),
+    message: reason ?? (step === 'reach' ? b.openUnreachableMessage : b.openChatFailedMessage),
     ...(detail ? { detail } : {}),
     action
   })
@@ -366,14 +686,45 @@ async function lookupCanonicalChat(owner: RosterRow | string): Promise<Canonical
 /** Full-listing bound for a gateway that ignores the exact-title filter. */
 const LEGACY_FULL_SCAN_LIMIT = 10_000
 
-/** One `session.list` on the bot's own source. FAIL CLOSED: a failed lookup
+/** The launch field a refused RPC names, with the gateway's own sentence for why.
+ *  A refusal's JSON-RPC message is the bare reason code (`invalid_params`); the
+ *  field and detail ride in `error.data` (`AuthorityRefusal`), so a refused Bot
+ *  Chat lookup can say WHICH param failed instead of repeating the code
+ *  (#163616). Only a name and the gateway's bounded sentence are folded in —
+ *  never a request value, so no secret can ride along. Reads the wrapped
+ *  `cause` too: IPC rejections may reach us as a fresh Error around the frame. */
+function refusalDiagnosis(error: unknown): string {
+  for (const candidate of errorAndCause(error)) {
+    if (typeof candidate !== 'object' || candidate === null || !('data' in candidate)) {
+      continue
+    }
+
+    const data = candidate.data
+
+    if (typeof data !== 'object' || data === null) {
+      continue
+    }
+
+    const field = 'field' in data && typeof data.field === 'string' ? data.field.trim() : ''
+    const detail = 'detail' in data && typeof data.detail === 'string' ? data.detail.trim() : ''
+
+    if (field || detail) {
+      return [field, detail].filter(Boolean).join(': ')
+    }
+  }
+
+  return ''
+}
+
+/** One `session.list` on the bot's own profile. FAIL CLOSED: a failed lookup
  *  MUST NOT read as "no Bot Chat exists" — that is the one remaining way to
- *  fork a bot's forever chat. It fails in the post-update window (every
- *  profile backend restarts and the first click races the warm-up) and more
- *  often cross-connection, so both open paths catch and toast "try again":
- *  retry, never mint. Every caller is a user gesture and this is its FIRST
- *  RPC, the one that cold-spawns the bot's backend, so it dials foreground
- *  (#105104). `include_hidden` is required: canonical chats are born hidden. */
+ *  fork a bot's canonical chat. It fails on boot/reconnect races
+ *  (a backend restart) and on a rejected request (a profile backend refusing the
+ *  bot's own lookup, e.g. a stale stored cwd it re-feeds into adoption), so
+ *  both open paths catch and toast "try again": retry, never mint. Every caller
+ *  is a user gesture and this is its FIRST RPC, the one that cold-spawns the
+ *  bot's backend, so it dials foreground (#105104). `include_hidden` is
+ *  required: canonical chats are born hidden. */
 async function listProfileSessions(
   owner: RosterRow | string,
   query: { limit: number; title?: string }
@@ -394,8 +745,11 @@ async function listProfileSessions(
     // JS realm, where `instanceof Error` is false. Preserve the provider/RPC
     // message so update-required classification and diagnostics still work.
     const message = typeof (error as RpcErrorLike)?.message === 'string' ? (error as { message: string }).message : ''
-    const detail = message ? ` (${message})` : ''
-    throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`)
+    const diagnosis = refusalDiagnosis(error)
+    const reason = [message, diagnosis].filter(Boolean).join(' — ')
+    const detail = reason ? ` (${reason})` : ''
+    // The cause keeps the refusal's structured identity for the open-failure toast to classify.
+    throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`, { cause: error })
   }
 }
 

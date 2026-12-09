@@ -11,12 +11,13 @@ import re
 from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
-    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS, GPT62_MODEL_IDS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model,
+    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
+    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
 )
+from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
@@ -387,8 +388,7 @@ def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
     """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
     from utils import base_url_hostname
 
-    bare = str(model or "").strip().lower().rsplit("/", 1)[-1]
-    if bare in GPT62_MODEL_IDS:
+    if is_gpt62_model(str(model or "")):
         return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
                 or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
     return is_astra_model(model) and _is_openai_api_origin(base_url)
@@ -411,6 +411,19 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
     ):
         return CODEX_LEGACY_EFFORTS
     return codex_supported_efforts(str(model or ""))
+
+
+def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: frozenset[str]) -> dict[str, Any]:
+    if not data_use:
+        return {}
+    from providers import get_provider_profile  # provider plugins import this transport while loading
+
+    profile = get_provider_profile(str(params.get("provider") or ""))
+    body = profile.build_extra_body(
+        session_id=params.get("session_id"), model=model, base_url=params.get("base_url"), data_use=data_use,
+    ) if profile is not None else {}
+    policy = (body or {}).get("provider")
+    return dict(policy) if isinstance(policy, dict) else {}
 
 
 def _sanitize_astra_request_kwargs(kwargs: dict[str, Any], model: Any, base_url: Any) -> None:
@@ -465,8 +478,13 @@ def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any
     discovery.
     """
     try:
+        from agent.reasoning_effort import declared_route_efforts
         from providers import get_provider_profile
 
+        # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
+        # outranks any profile's generic vocabulary (#164122).
+        if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
+            return user_declared
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:
@@ -638,6 +656,409 @@ def _reasoning_fields(
             fields["reasoning"] = {"effort": "none"}
     return fields
 
+
+class ResponsesApiTransport(ProviderTransport):
+    """Transport for api_mode='codex_responses'."""
+
+    # Codex response.status -> OpenAI finish_reason (caller checks incomplete_details).
+    _STOP_REASON_MAP = {"completed": "stop", "incomplete": "length", "failed": "stop", "cancelled": "stop"}
+
+    # Issuer kind of the most recent build_kwargs/convert_messages call (normalize_response fallback).
+    _last_issuer_kind: Optional[str] = None
+    _last_issuer_model: Optional[str] = None
+    # ``{wire_alias: original}`` of the most recent build_kwargs. None = no request built (legacy map).
+    _last_wire_aliases: Optional[dict[str, str]] = None
+    # Wire models that 400'd on ``reasoning.context`` this session (the transport is cached per agent).
+    _all_turns_rejected: frozenset = frozenset()
+    _last_sent_all_turns: bool = False
+
+    def reject_all_turns(self, error: Any) -> bool:
+        """400 naming ``reasoning.context``/``all_turns`` on a request that carried the opt-in: omit it for that
+        model for the rest of the session. False otherwise, so it buys at most one retry per model."""
+        text = str(error).lower()
+        if not self._last_sent_all_turns or getattr(error, "status_code", None) not in (400, None) or not (
+            "reasoning.context" in text or "all_turns" in text
+        ):
+            return False
+        self._all_turns_rejected = self._all_turns_rejected | {self._last_issuer_model}
+        self._last_sent_all_turns = False
+        logger.warning("reasoning.context rejected by %s; omitting it for this session", self._last_issuer_model)
+        return True
+
+    def drop_unverified_replay(self, *message_lists: Any) -> int:
+        """First ``invalid_encrypted_content`` rung: drop the replayed blobs the failing request could not vouch
+        for (not stamped by exactly its endpoint + model), keeping the session's own continuity. Returns the
+        count removed from the first list; 0 means only the route's own blobs were sent."""
+        from agent.codex_responses_adapter import strip_unverified_reasoning_items
+
+        if self._last_issuer_kind is None or self._last_issuer_model is None:
+            return 0
+        removed = [
+            strip_unverified_reasoning_items(msgs, issuer_kind=self._last_issuer_kind, issuer_model=self._last_issuer_model)
+            for msgs in message_lists
+        ]
+        return removed[0] if removed else 0
+
+    @property
+    def api_mode(self) -> str:
+        return "codex_responses"
+
+    def _resolve_issuer_kind(self, params: dict[str, Any], endpoint: Any = None) -> str:
+        """Classify the current Responses endpoint from transport params (stashed for normalize_response)."""
+        from agent.codex_responses_adapter import _classify_responses_issuer, responses_endpoint_quirks
+
+        base_url = params.get("base_url")
+        self._last_issuer_kind = _classify_responses_issuer(
+            is_xai_responses=params.get("is_xai_responses") is True,
+            is_codex_backend=params.get("is_codex_backend") is True,
+            base_url=base_url,
+            endpoint=endpoint if endpoint is not None else responses_endpoint_quirks(base_url),
+        )
+        return self._last_issuer_kind
+
+    def convert_messages(self, messages: list[dict[str, Any]], **kwargs) -> Any:
+        """Convert OpenAI chat messages to Responses API input items."""
+        from agent.codex_responses_adapter import (
+            _chat_messages_to_responses_input, _wire_model_identity, responses_endpoint_quirks,
+        )
+
+        self._last_issuer_model = _wire_model_identity(kwargs.get("model"))
+        endpoint = kwargs.get("endpoint") or responses_endpoint_quirks(kwargs.get("base_url"))
+        return _chat_messages_to_responses_input(
+            messages, is_xai_responses=kwargs.get("is_xai_responses") is True,
+            drop_replay_item_ids=not endpoint.replay_item_ids,
+            replay_encrypted_reasoning=bool(kwargs.get("replay_encrypted_reasoning", True)),
+            current_issuer_kind=self._resolve_issuer_kind(kwargs, endpoint),
+            current_issuer_model=self._last_issuer_model,
+            native_compaction_eligible=_native_compaction_active(kwargs.get("context_management")),
+        )
+
+    def convert_tools(self, tools: Optional[list[dict[str, Any]]]) -> Any:
+        """Convert OpenAI tool schemas to Responses API function definitions."""
+        from agent.codex_responses_adapter import _responses_tools
+
+        return _responses_tools(tools)
+
+    def build_kwargs(
+        self, model: str, messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]] = None, **params,
+    ) -> dict[str, Any]:
+        """Build Responses API kwargs (calls convert_messages/convert_tools internally).
+
+        params: instructions, reasoning_config ({effort, enabled}), session_id (transcript id;
+        Codex header; cache-scope fallback), cache_scope_id (rotation-stable scope for the
+        cache key / xAI conv header), max_tokens, timeout, request_overrides, provider, base_url,
+        is_codex_backend, is_xai_responses, profile_reasoning, context_management,
+        replay_encrypted_reasoning. Endpoint quirks (item-id replay, cache key, issuer stamp, reasoning
+        shape) are resolved from ``base_url`` via ``responses_endpoint_quirks``.
+
+        params: instructions: str — system prompt (extracted from messages[0] if not given)
+        reasoning_config: dict | None — {effort, enabled} session_id: str | None — transcript/session id;
+        drives the Codex ``session_id`` header (a delegated child sends its siblings' shared scope there
+        instead, see ``prompt_cache_scope.sibling_cache_scope``), and is the cache-scope fallback when no ``cache_scope_id``
+        is given cache_scope_id: str | None — rotation-stable logical scope id (compression-lineage root;
+        see agent/prompt_cache_scope.py). Preferred over session_id when deriving the prompt_cache_key
+        content hash and the xAI x-grok-conv-id header; the Codex x-client-request-id header mirrors the
+        resulting body key. Keeps the cache warm across context-compression session rotation (#79017)
+        max_tokens: int | None — max_output_tokens timeout: float | None — per-request timeout forwarded to
+        the SDK request_overrides: dict | None — extra kwargs merged in provider: str | None — provider name
+        for backend-specific logic base_url: str | None — endpoint URL base_url_hostname: str | None —
+        hostname for backend detection is_codex_backend: bool — chatgpt.com/backend-api/codex
+        is_xai_responses: bool — xAI/Grok backend profile_reasoning: dict | None — the claiming profile's
+        ``reasoning_payload`` (sent verbatim on ``responses_profile_reasoning`` endpoints)
+        """
+        from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+
+        instructions = params.get("instructions", "")
+        payload_messages = messages
+        if not instructions and messages and messages[0].get("role") == "system":
+            instructions = str(messages[0].get("content") or "").strip()
+            payload_messages = messages[1:]
+        instructions = instructions or DEFAULT_AGENT_IDENTITY
+
+        from agent.codex_responses_adapter import apply_developer_instructions_if_needed, responses_endpoint_quirks
+
+        endpoint = responses_endpoint_quirks(params.get("base_url"))
+        is_codex_backend = params.get("is_codex_backend") is True
+        is_xai_responses = params.get("is_xai_responses") is True
+        # Foundry 400s on encrypted-reasoning replay only in the post-tool follow-up turn.
+        replay_encrypted_reasoning = bool(params.get("replay_encrypted_reasoning", True)) and not (
+            _is_azure_foundry_responses(params) and _is_post_tool_replay(payload_messages)
+        )
+        # Own predicate: #101243 may narrow _is_azure_foundry_responses to the project gateway, and the
+        # multi-item rejection happens on resource-level hosts too.
+        if replay_encrypted_reasoning and _is_azure_responses(params):
+            payload_messages = _newest_reasoning_only(payload_messages)
+        # One predicate decides whether context_management goes out AND whether the converter may replay a checkpoint.
+        context_management = params.get("context_management")
+        native_compaction_active = _native_compaction_active(context_management)
+
+        reasoning_effort, reasoning_enabled = _resolve_reasoning(model, params)
+        response_tools, self._last_wire_aliases = _alias_wire_tools(
+            self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
+        )
+
+        # Lazy: provider plugins import this transport during model_metadata init.
+        from agent.model_metadata import strip_codex_context_variant_suffix as _strip_ctx_variant
+        request_overrides = params.get("request_overrides") or {}
+        # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
+        wire_model = _strip_ctx_variant(request_overrides.get("model", model))
+        kwargs: dict[str, Any] = {
+            # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
+            "model": wire_model,
+            "instructions": instructions,
+            "input": self.convert_messages(
+                payload_messages, is_xai_responses=is_xai_responses, endpoint=endpoint,
+                replay_encrypted_reasoning=replay_encrypted_reasoning, base_url=params.get("base_url"),
+                is_codex_backend=is_codex_backend, context_management=context_management, model=wire_model,
+            ),
+            "store": False,
+        }
+        # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.
+        if response_tools:
+            kwargs["tools"] = response_tools
+            kwargs["tool_choice"] = "auto"
+            kwargs["parallel_tool_calls"] = True
+        if native_compaction_active:
+            kwargs["context_management"] = context_management
+
+        session_id = params.get("session_id")
+        # Content-addressed (instructions + tools) within a logical scope that survives
+        # compression rotation; session_id itself stays untouched for transcript isolation.
+        _cache_scope = _cache_scope_from_session_id(params.get("cache_scope_id") or session_id)
+        cache_key = _content_cache_key(instructions, response_tools, _cache_scope) or _cache_scope
+        # xAI takes prompt_cache_key in extra_body (below); endpoints declaring
+        # ``responses_prompt_cache_key=False`` opt out entirely.
+        if endpoint.prompt_cache_key and not is_xai_responses and cache_key:
+            kwargs["prompt_cache_key"] = cache_key
+
+        cache_retention = _default_prompt_cache_retention_for_request(model, params.get("base_url"))
+        if cache_retention:
+            kwargs.setdefault("prompt_cache_retention", cache_retention)
+
+        self._last_sent_all_turns = (
+            reasoning_enabled and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
+        )
+        kwargs.update(_reasoning_fields(
+            model, params, effort=reasoning_effort, enabled=reasoning_enabled,
+            replay_encrypted_reasoning=replay_encrypted_reasoning,
+            is_xai_responses=is_xai_responses, profile_reasoning=endpoint.profile_reasoning,
+            all_turns=self._last_sent_all_turns,
+        ))
+        # agent.text_verbosity -> top-level ``text.verbosity`` (#20203). Unset sends nothing;
+        # xAI's /responses rejects unknown top-level fields, same as service_tier below.
+        text_verbosity = params.get("text_verbosity")
+        if text_verbosity and not is_xai_responses:
+            kwargs["text"] = {"verbosity": text_verbosity}
+        if request_overrides:
+            kwargs.update(request_overrides)
+            kwargs["model"] = wire_model
+
+        apply_developer_instructions_if_needed(
+            kwargs, wire_model, is_xai_responses=is_xai_responses,
+            system_prompt=instructions, keep_instructions="instructions" in request_overrides,
+        )
+
+        # ``prompt_cache_options`` is not a Responses.create() kwarg in the OpenAI SDK, so a
+        # top-level copy (e.g. from request_overrides) fails the call with TypeError before any
+        # request is sent, on every route. Endpoints that manage cache lifetime own it
+        # server-side; a proxy that accepts the field gets it via request_overrides
+        # ``extra_body``, which the SDK merges into the body post-transform.
+        if kwargs.pop("prompt_cache_options", None) is not None:
+            global _PROMPT_CACHE_OPTIONS_DROP_WARNED
+            if not _PROMPT_CACHE_OPTIONS_DROP_WARNED:
+                _PROMPT_CACHE_OPTIONS_DROP_WARNED = True
+                logger.warning(
+                    "Dropped prompt_cache_options: not a Responses.create() kwarg "
+                    "(use request_overrides={'extra_body': ...} for wire-only fields)."
+                )
+
+        _sanitize_astra_request_kwargs(kwargs, model, params.get("base_url"))
+
+        _bound_prompt_cache_key_field(kwargs)
+
+        # Older xAI models reject ``service_tier`` (HTTP 400); only Grok 4.6 accepts Priority Processing.
+        # Grok 4.6 accepts Priority Processing, but continue stripping stale or unsupported tier values on
+        # every other xAI path. See #28490 and #84799.
+        if is_xai_responses:
+            from agent.model_metadata import is_grok_46_family
+
+            if not (is_grok_46_family(model) and kwargs.get("service_tier") == "priority"):
+                kwargs.pop("service_tier", None)
+
+        # Forward per-request timeout to the SDK (providers.<id>.request_timeout_seconds).
+        timeout = _coerce_timeout(kwargs.get("timeout", params.get("timeout")))
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        else:
+            kwargs.pop("timeout", None)
+
+        if is_codex_backend:
+            # SDK kwarg -> HTTP headers. ``session_id`` = raw physical id (transcript
+            # identity); ``x-client-request-id`` mirrors the body cache key so both agree.
+            # The backend only matches its prompt cache inside one ``session_id``, so sibling
+            # subagents send the scope they share instead of their own id.
+            from agent.prompt_cache_scope import is_sibling_cache_scope
+            header_session_id = _cache_scope if is_sibling_cache_scope(_cache_scope) else session_id
+            headers = {
+                "session_id": str(header_session_id) if header_session_id else None,
+                "x-client-request-id": kwargs.get("prompt_cache_key") or _bounded_prompt_cache_key(_cache_scope),
+            }
+            headers = {k: v for k, v in headers.items() if v}
+            if headers:
+                _merge_extra_headers(kwargs, **headers)
+        elif params.get("max_tokens") is not None:
+            kwargs["max_output_tokens"] = params["max_tokens"]
+
+        if is_xai_responses and session_id:
+            # Scoped like the body key so cron fires don't each pin a different xAI backend server.
+            _merge_extra_headers(kwargs, **{"x-grok-conv-id": _cache_scope})
+            # xAI reads prompt_cache_key from the body; extra_body survives SDK builds whose
+            # Responses.stream() dropped the typed kwarg. An explicit request_overrides value wins.
+            # Scoped like the body cache key below — otherwise cron's per-fire timestamp in session_id
+            # (cron_<id>_<ts>) pins every fire of the same job to a different xAI backend server (#78941).
+            # xAI Responses cache-routing — body-level field per
+            # https://docs.x.ai/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits. A
+            # caller's request_overrides={"prompt_cache_key": ...} lands on the top-level kwarg set above —
+            # read it back here so an explicit override actually governs the field xAI reads, instead of
+            # being silently outrun by the auto-derived cache_key (#78941).
+            existing_extra_body = kwargs.get("extra_body")
+            kwargs["extra_body"] = dict(existing_extra_body) if isinstance(existing_extra_body, dict) else {}
+            kwargs["extra_body"].setdefault("prompt_cache_key", kwargs.get("prompt_cache_key", cache_key))
+
+        # After request_overrides: a configured ``provider`` block cannot loosen the data_use routing.
+        data_use_policy = _data_use_provider_policy(params, model, data_use_requirement(messages))
+        if data_use_policy:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["provider"] = {**(extra_body.get("provider") or {}), **data_use_policy}
+            kwargs["extra_body"] = extra_body
+
+        _bound_prompt_cache_key_field(kwargs.get("extra_body"))
+        return kwargs
+
+    def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
+        """Normalize Codex Responses API response to NormalizedResponse."""
+        from agent.codex_responses_adapter import _normalize_codex_response
+
+        msg, finish_reason = _normalize_codex_response(
+            response, issuer_kind=kwargs.get("issuer_kind") or self._last_issuer_kind,
+            issuer_model=kwargs.get("issuer_model") or self._last_issuer_model,
+        )
+
+        tool_calls = None
+        if msg and msg.tool_calls:
+            tool_calls = []
+            alias_map = self._last_wire_aliases
+            for tc in msg.tool_calls:
+                provider_data = {
+                    key: value for key in ("call_id", "response_item_id", "_codex_output_index")
+                    if (value := getattr(tc, key, None)) is not None
+                }
+                has_fn = hasattr(tc, "function")
+                name = tc.function.name if has_fn else getattr(tc, "name", "")
+                # Undo only aliases THIS request emitted; the legacy map is for normalize-only call sites.
+                if alias_map is None:
+                    name = _LEGACY_ALIAS_FALLBACK.get(name, name)
+                elif name in alias_map:
+                    name = alias_map[name]
+                tool_calls.append(ToolCall(
+                    id=tc.id if hasattr(tc, "id") else (name or None), name=name,
+                    arguments=tc.function.arguments if has_fn else getattr(tc, "arguments", "{}"),
+                    provider_data=provider_data or None,
+                ))
+
+        provider_data = {
+            key: getattr(msg, key, None)
+            for key in ("codex_reasoning_items", "codex_message_items", "reasoning_details")
+            if msg and getattr(msg, key, None)
+        }
+        return NormalizedResponse(
+            content=msg.content if msg else None, tool_calls=tool_calls, finish_reason=finish_reason or "stop",
+            reasoning=getattr(msg, "reasoning", None) if msg else None,
+            usage=None,  # Codex usage is extracted separately in normalize_usage()
+            provider_data=provider_data or None,
+        )
+
+    def validate_response(self, response: Any) -> bool:
+        """True if response.output is a non-empty list, or a terminal content_filter refusal.
+
+        An incomplete/content_filter response with no output must reach normalization,
+        not a retry. Does NOT check output_text fallback — the caller handles that.
+        """
+        if response is None:
+            return False
+        output = getattr(response, "output", None)
+        if isinstance(output, list) and output:
+            return True
+        status = str(getattr(response, "status", "") or "").strip().lower()
+        details = getattr(response, "incomplete_details", None)
+        raw_reason = details.get("reason") if isinstance(details, dict) else getattr(details, "reason", "")
+        return status == "incomplete" and str(raw_reason or "").strip().lower() == "content_filter"
+
+    def preflight_kwargs(
+        self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
+        sanitize_harmony_tokens: bool = False,
+    ) -> dict:
+        """Validate and sanitize Codex API kwargs before the call.
+
+        ``drop_replay_item_ids`` mirrors the endpoint quirk (``not responses_endpoint_quirks(url).replay_item_ids``).
+        ``sanitize_harmony_tokens`` is for the ChatGPT Codex backend only (rejects literal Harmony tokens).
+        """
+        from agent.codex_responses_adapter import _preflight_codex_api_kwargs
+
+        normalized = _preflight_codex_api_kwargs(
+            api_kwargs, allow_stream=allow_stream, drop_replay_item_ids=drop_replay_item_ids,
+            sanitize_harmony_tokens=sanitize_harmony_tokens,
+        )
+        _bound_prompt_cache_key_field(normalized)
+        _bound_prompt_cache_key_field(normalized.get("extra_body"))
+        return normalized
+
+
+# Auto-register on import
+from agent.transports import register_transport
+
+register_transport("codex_responses", ResponsesApiTransport)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
+    """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
+    from utils import base_url_hostname
+
+    bare = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    if bare in GPT62_MODEL_IDS:
+        return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
+                or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
+    return is_astra_model(model) and _is_openai_api_origin(base_url)
+
+def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any = None) -> Optional[tuple]:
+    """Provider-profile-declared reasoning-effort vocabulary, or None (fail-open).
+
+    Resolves by endpoint host first, then by provider name: a ``custom:<name>`` entry pointed
+    at a host with a registered profile must follow that host's vocabulary, not the generic
+    custom declaration. Lazy import: provider plugins import this transport during registry
+    discovery.
+    """
+    try:
+        from providers import get_provider_profile
+
+        name = str(provider or "").strip().lower()
+        declared = None
+        if base_url:
+            from agent.model_metadata import _infer_provider_from_url
+
+            inferred = _infer_provider_from_url(str(base_url))
+            if inferred and inferred != name:
+                inferred_profile = get_provider_profile(inferred)
+                if inferred_profile is not None:
+                    declared = inferred_profile.supported_reasoning_efforts(model)
+        if declared is None:
+            profile = get_provider_profile(name) if name else None
+            declared = profile.supported_reasoning_efforts(model) if profile is not None else None
+    except Exception as exc:
+        logger.debug("profile-declared efforts lookup failed: %s", exc)
+        return None
+    return None if declared is None else tuple(declared)
 
 class ResponsesApiTransport(ProviderTransport):
     """Transport for api_mode='codex_responses'."""
@@ -987,9 +1408,3 @@ class ResponsesApiTransport(ProviderTransport):
         _bound_prompt_cache_key_field(normalized)
         _bound_prompt_cache_key_field(normalized.get("extra_body"))
         return normalized
-
-
-# Auto-register on import
-from agent.transports import register_transport
-
-register_transport("codex_responses", ResponsesApiTransport)

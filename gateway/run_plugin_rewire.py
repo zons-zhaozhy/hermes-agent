@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import threading
 from pathlib import Path
@@ -45,11 +46,19 @@ class GatewayPluginRewireMixin:
         def _on_loaded(_names) -> None:
             # Fires on the discovering thread (tool worker, control-socket executor, or the loop itself):
             # adapters own PTB/Bolt handler tables, so always hop onto the gateway loop.
+            # Schedule in a fresh Context so a served profile's _profile_runtime_scope on the
+            # discovering thread never leaks onto loop callbacks (#164491).
             if loop is None or loop.is_closed():
                 return
-            loop.call_soon_threadsafe(self._rewire_plugin_handlers, profile_name, profile_home)
+            loop.call_soon_threadsafe(
+                self._rewire_plugin_handlers, profile_name, profile_home,
+                context=contextvars.Context(),
+            )
             # A plugin that registers a platform the profile configures starts its adapter now.
-            loop.call_soon_threadsafe(self._schedule_platform_reconcile, profile_name, "plugin-loaded")
+            loop.call_soon_threadsafe(
+                self._schedule_platform_reconcile, profile_name, "plugin-loaded",
+                context=contextvars.Context(),
+            )
 
         subs[scope] = manager.on_plugin_loaded(_on_loaded)
 
@@ -143,8 +152,8 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
 
     def _reconcile() -> None:
-        from tools.mcp.oauth import suppress_interactive_oauth
-        from tools.mcp.discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.auth import suppress_interactive_oauth
+        from tools.mcp.manager import reconcile_mcp_servers_with_config
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():
@@ -166,3 +175,92 @@ async def _count_adapters(runner: Any, profile_name: Optional[str]) -> int:
     if profile_name is None:
         return len(getattr(runner, "adapters", None) or {})
     return len((getattr(runner, "_profile_adapters", None) or {}).get(profile_name) or {})
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+class GatewayPluginRewireMixin:
+    """Subscribe once per plugin manager; re-wire that profile's adapters on every loaded event."""
+
+    _plugin_rewire_unsubscribe: Optional[dict[str, Callable[[], None]]] = None
+
+    def _subscribe_plugin_rewire(self, manager: Any, profile_name: Optional[str] = None,
+                                 profile_home: Optional[Path] = None) -> None:
+        """Idempotent per manager scope: a served-profile rescan re-enters ``_load_secondary_profile_config``
+        and must not stack a second listener (two listeners = two re-wire passes, still deduped, but noise)."""
+        subs = self._plugin_rewire_unsubscribe
+        if subs is None:
+            subs = self._plugin_rewire_unsubscribe = {}
+        scope = str(getattr(manager, "scope_key", "") or id(manager))
+        if scope in subs:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        def _on_loaded(_names) -> None:
+            # Fires on the discovering thread (tool worker, control-socket executor, or the loop itself):
+            # adapters own PTB/Bolt handler tables, so always hop onto the gateway loop.
+            if loop is None or loop.is_closed():
+                return
+            loop.call_soon_threadsafe(self._rewire_plugin_handlers, profile_name, profile_home)
+            # A plugin that registers a platform the profile configures starts its adapter now.
+            loop.call_soon_threadsafe(self._schedule_platform_reconcile, profile_name, "plugin-loaded")
+
+        subs[scope] = manager.on_plugin_loaded(_on_loaded)
+
+    def _rewire_plugin_handlers(self, profile_name: Optional[str] = None,
+                                profile_home: Optional[Path] = None) -> int:
+        """Call ``rewire_plugin_handlers()`` on every live adapter of one profile (``None`` = the launch
+        profile's ``self.adapters``); a secondary's adapters read their own manager, so bind its scope.
+        Returns the number of adapters re-wired."""
+        if profile_name is None:
+            adapters = dict(getattr(self, "adapters", None) or {})
+        else:
+            adapters = dict((getattr(self, "_profile_adapters", None) or {}).get(profile_name) or {})
+        if not adapters:
+            return 0
+        from gateway.run import _profile_runtime_scope
+        scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False)
+                 if profile_home is not None else contextlib.nullcontext())
+        count = 0
+        with scope:
+            for platform, adapter in adapters.items():
+                try:
+                    adapter.rewire_plugin_handlers()
+                    count += 1
+                except Exception:
+                    logger.warning("[%s] plugin handler re-wire failed", getattr(platform, "value", platform),
+                                   exc_info=True)
+        logger.info("Re-wired plugin handlers on %d adapter(s)%s", count,
+                    f" for profile '{profile_name}'" if profile_name else "")
+        return count
+
+def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
+    """Connect the MCP servers a just-enabled plugin declares (and drop a disabled one's) now, so the
+    next session's tool list has them. The forced re-discovery only registers their configs; until
+    this, the housekeeping reconcile connected them up to a minute later, and every session started in
+    that window came up without the plugin's tools. Runs under the same profile scope that chore binds,
+    on its own thread so a slow server delays the answer by at most ``_MCP_CONNECT_WAIT_S``."""
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_turn import GatewayTurnMixin
+
+    multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
+
+    def _reconcile() -> None:
+        from tools.mcp.oauth import suppress_interactive_oauth
+        from tools.mcp.discovery import reconcile_mcp_servers_with_config
+        scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
+        try:
+            with scope, suppress_interactive_oauth():
+                result = reconcile_mcp_servers_with_config()
+        except Exception:
+            logger.warning("MCP reconcile after reload-plugins failed for %s", home, exc_info=True)
+            return
+        if result["removed"] or result["added"]:
+            logger.info("MCP servers reconciled after reload-plugins (%s): removed=%s added=%s",
+                        home, result["removed"], result["added"])
+
+    thread = threading.Thread(target=_reconcile, name="reload-plugins-mcp", daemon=True)
+    thread.start()
+    thread.join(timeout=_MCP_CONNECT_WAIT_S)

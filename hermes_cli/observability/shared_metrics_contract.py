@@ -14,11 +14,15 @@ from agent.relay_runtime import (
 )
 from hermes_cli.platforms import PLATFORMS
 from tools.connectors.gateway.names import CONNECTOR_NAME_PREFIX
-from toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
+from tools.toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
 
 from .shared_metrics_prepared_compaction import (
     PREPARED_COMPACTION_DIMENSIONS, PREPARED_COMPACTION_MARK, PREPARED_COMPACTION_METRIC,
     PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
+)
+from .shared_metrics_desktop_contract import (
+    DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
@@ -143,7 +147,7 @@ SKILL_LIFECYCLE_ACTIONS = frozenset({
 SKILL_PROVENANCES = frozenset({"agent_created", "external", "installed", "local", "unknown"})
 SKILL_REUSE_STATES = frozenset({"first_use", "reused"})
 SKILL_POST_PATCH_STATES = frozenset({"no_new_patch", "not_applicable", "reused_after_patch"})
-CLIENT_OS_FAMILIES = frozenset({"linux", "macos", "unknown", "windows"})
+CLIENT_OS_FAMILIES = frozenset({"android", "linux", "macos", "unknown", "windows"})
 CLIENT_ARCHITECTURES = frozenset({"arm", "arm64", "unknown", "x86", "x86_64"})
 CLIENT_INSTALL_METHODS = frozenset({
     "apt", "docker", "git", "home-manager", "homebrew", "microsoft-store", "nixos", "pip", "unknown",
@@ -260,7 +264,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
-# Every built-in backend in tools/terminal_tool_config.py::_BUILTIN_BACKENDS.
+# Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
 })
@@ -268,7 +272,7 @@ AUX_TASKS = _CatalogValues("aux_task_names", extra=frozenset({"none", "other"}))
 SLASH_COMMANDS = _CatalogValues("slash_command_names", extra=frozenset({"plugin", "skill", "unknown"}))
 SKILL_NAMES = _CatalogValues("bundled_skill_names", extra=frozenset({"custom"}))
 EXTENSION_NAMES = _CatalogValues(
-    "bundled_skill_names", "mcp_catalog_names", "plugin_catalog_names", extra=frozenset({"custom"})
+    "bundled_skill_names", "plugin_catalog_names", extra=frozenset({"custom"})
 )
 DISPLAY_LANGUAGES = _CatalogValues("display_languages", extra=frozenset({"other"}))
 # ---- v4 model ----
@@ -440,7 +444,7 @@ FEATURE_DISABLED_NAME_MAX_LENGTH = 64
 # ---- iuf c1 ----
 # Why an extension install failed, named at each failure exit of the three emitters
 # (hermes_cli/skills_hub.py::_install_skill, hermes_cli/plugins_cmd_install.py::recorded_install,
-# hermes_cli/mcp_catalog.py::recorded_catalog_install / record_mcp_install); ``none`` on success.
+# hermes_cli/mcp_config.py::record_mcp_install); ``none`` on success.
 # A raised exception with no class of its own is classified by its TYPE: network / permission /
 # filesystem_error, anything else ``exception:<Type>``, which keeps only the ``exception`` prefix
 # (as on compression rows). Never the error message.
@@ -667,6 +671,13 @@ CACHE_BREAK_CAUSES = frozenset({
     "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
     "toolset_change",
 })
+# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
+# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
+# it all. A cause Hermes announced itself is not_measured.
+PREFIX_DIVERGENCE_POINTS = frozenset({
+    "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
+    "user",
+})
 # ---- end v5 efficiency ----
 # ---- v5 desktop ----
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
@@ -689,8 +700,15 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     "browser_pane", "file_pane", "review_pane", "terminal_pane",
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
+    # appearance, artwork and shell mode: daily-unique state, not a press
+    "appearance_art_custom", "appearance_art_default", "appearance_art_none",
+    "appearance_mode_auto", "appearance_mode_dark", "appearance_mode_light",
+    "interface_mode_advanced", "interface_mode_simple",
     # first-class features
-    "bot_mode", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown",
+    "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
+    "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -714,6 +732,7 @@ DESKTOP_SLOW_FRAME_BUCKETS = frozenset({"100ms_to_250ms", "250ms_to_1s", "1s_to_
 DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
     "backend_disconnect": frozenset({"backend_exit", "network", "timeout", "other"}),
     "error_toast": DESKTOP_ERROR_TOAST_CATEGORIES,
+    "limit_card_shown": frozenset({"free_plan_limit", "other"}),
     "notice_dismissed": DESKTOP_NOTICE_IDS,
     # Electron render-process-gone reasons: crashed -> crash; oom; killed; anything else -> other.
     "renderer_crash": frozenset({"crash", "killed", "oom", "other"}),
@@ -742,30 +761,6 @@ def desktop_active_minutes_bucket(active_ms: Any) -> str:
 # ---- end v5 desktop ----
 
 # ---- v5 desktop actions ----
-# Button presses per day. Action ids are the Desktop keybinding registry (KEYBIND_ACTIONS in
-# apps/desktop/src/lib/keybinds/actions.ts) plus the typed button table DESKTOP_BUTTON_ACTIONS in
-# apps/desktop/src/store/desktop-metrics.ts; contributed/plugin actions collapse to `other`.
-DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
-DESKTOP_KEYBIND_ACTION_IDS = frozenset({
-    "appearance.toggleMode", "composer.cancel", "composer.dictate", "composer.focus", "composer.help",
-    "composer.history", "composer.mention", "composer.modelPicker", "composer.newline", "composer.queue",
-    "composer.reasoningDown", "composer.reasoningUp", "composer.send", "composer.sendQueued", "composer.slash",
-    "composer.steer", "composer.voice", "conversation.scrollPageDown", "conversation.scrollPageUp",
-    "hud.snapToPointer", "keybinds.openPanel", "nav.agents", "nav.artifacts", "nav.capabilities",
-    "nav.commandCenter", "nav.commandPalette", "nav.cron", "nav.messaging", "nav.profiles", "nav.settings",
-    "profile.create", "profile.default", "profile.next", "profile.prev", "profile.toggleAll",
-    "session.archive", "session.focusSearch", "session.new", "session.newTab", "session.newWindow",
-    "session.next", "session.prev", "session.togglePin", "view.closeTab", "view.closeTerminal",
-    "view.cycleSidebarGrouping", "view.findInPage", "view.findNext", "view.findPrevious", "view.flipPanes",
-    "view.newTerminal", "view.nextTerminal", "view.prevTerminal", "view.reopenTab", "view.selectionToComposer",
-    "view.showBrowser", "view.showFiles", "view.showTerminal", "view.terminalCopy", "view.terminalPaste",
-    "view.toggleHud", "view.toggleProfileRail", "view.toggleReview", "view.toggleRightSidebar",
-    "view.toggleSidebar", "view.toggleSimpleMode", "view.toggleStatusbar", "view.toggleTabStrip",
-    "workspace.newWorktree", "workspace.openFolder",
-})
-DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry"})
-DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | {"other"}
-DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut"})
 # Dislike signals, each naming its target from a closed set (setting keys are DEFAULT_CONFIG leaf
 # paths, checked against the live schema by shared_metrics_desktop and shape-checked here).
 DESKTOP_DISLIKE_MARK = DESKTOP_DISLIKE_METRIC = "hermes.desktop.dislike"
@@ -775,7 +770,8 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "read_aloud", "simplified_sidebar", "thread_timeline", "tips", "tours",
+    "vibe_hearts", "wake_word", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -784,6 +780,9 @@ DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
     "quick_close": DESKTOP_FEATURE_AREAS,
     "rage_click": DESKTOP_ACTION_IDS,
     "setting_off_default": frozenset({"setting"}),
+    "sidebar_disabled_reason": frozenset({
+        "missing_chats", "hard_to_navigate", "missing_features", "prefer_classic", "performance", "other",
+    }),
     "undo": DESKTOP_UNDO_TARGETS,
 }
 DESKTOP_DISLIKE_SIGNALS = frozenset(DESKTOP_DISLIKE_TARGETS)
@@ -791,13 +790,17 @@ DESKTOP_DISLIKE_TARGET_VALUES = frozenset().union(*DESKTOP_DISLIKE_TARGETS.value
 DESKTOP_DISLIKE_DIRECTIONS = frozenset({"away_from_default", "none", "to_default"})
 DESKTOP_SETTING_KEY_MAX_LENGTH = 96
 # ---- end v5 desktop actions ----
+# Daily: a DEFAULT_CONFIG leaf path the profile's config.yaml holds at a non-default value (never the value).
+CONFIG_OFF_DEFAULT_MARK = CONFIG_OFF_DEFAULT_METRIC = "hermes.config.off_default"
 
 _ARCHITECTURE_ALIASES = {
     "amd64": "x86_64", "x64": "x86_64", "x86_64": "x86_64",
     "aarch64": "arm64", "arm64": "arm64",
     "i386": "x86", "i486": "x86", "i586": "x86", "i686": "x86", "x86": "x86",
 }
-_OS_FAMILIES = {"darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows"}
+_OS_FAMILIES = {
+    "android": "android", "darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows",
+}
 
 
 def _norm(value: Any) -> str:
@@ -863,7 +866,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -1027,7 +1030,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
         "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
     },
     TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
-    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES, "prefix_diverged_at": PREFIX_DIVERGENCE_POINTS},
     # ---- end v5 efficiency ----
     # ---- v5 engagement ----
     ENGAGEMENT_DAY_METRIC: {
@@ -1047,6 +1050,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     DESKTOP_DISLIKE_METRIC: {
         "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
     },
+    **desktop_connection_dimension_values(SIZE_BUCKETS, YES_NO),
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_METRIC: {"tool_name": BUILTIN_TOOL_NAMES | RETIRED_TOOL_NAMES},
@@ -1057,6 +1061,10 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     FEATURE_ADOPTION_METRIC: {"days_since_install_bucket": DAYS_SINCE_INSTALL_BUCKETS, "feature": FEATURES},
     FEATURE_DISABLED_METRIC: {
         "event": FEATURE_DISABLED_EVENTS, "kind": FEATURE_DISABLED_KINDS, "surface": FEATURE_DISABLED_SURFACES,
+    },
+    CONFIG_OFF_DEFAULT_METRIC: {
+        "origin": frozenset({"custom", "former_default"}),
+        "setting": _CatalogValues("config_setting_paths", extra=frozenset()),
     },
     # ---- end v5 signals ----
     # ---- iuf c2 ----
@@ -1177,6 +1185,8 @@ _LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
+# Rows recorded before prefix_diverged_at drain as they were counted.
+_LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
 SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count
@@ -1226,7 +1236,7 @@ _DECISION_MARK_METRICS = {
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_MARK: TOOL_UNAVAILABLE_METRIC, PROVIDER_SETUP_MARK: PROVIDER_SETUP_METRIC,
-    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC,
+    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC, CONFIG_OFF_DEFAULT_MARK: CONFIG_OFF_DEFAULT_METRIC,
     # ---- end v5 signals ----
     # ---- iuf c2 ----
     INSTALL_RUN_MARK: INSTALL_RUN_METRIC,
@@ -1449,7 +1459,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:
@@ -1983,3 +1994,354 @@ def _metric_identifier(value: Any, *, max_length: int) -> str:
     ):
         return "unknown"
     return identifier
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
+
+DESKTOP_ACTION_USE_MARK = DESKTOP_ACTION_USE_METRIC = "hermes.desktop.action_use"
+
+DESKTOP_KEYBIND_ACTION_IDS = frozenset({
+    "appearance.toggleMode", "composer.cancel", "composer.dictate", "composer.focus", "composer.help",
+    "composer.history", "composer.mention", "composer.modelPicker", "composer.newline", "composer.queue",
+    "composer.reasoningDown", "composer.reasoningUp", "composer.send", "composer.sendQueued", "composer.slash",
+    "composer.steer", "composer.voice", "conversation.scrollPageDown", "conversation.scrollPageUp",
+    "hud.snapToPointer", "keybinds.openPanel", "nav.agents", "nav.artifacts", "nav.capabilities",
+    "nav.commandCenter", "nav.commandPalette", "nav.cron", "nav.messaging", "nav.profiles", "nav.settings",
+    "profile.create", "profile.default", "profile.next", "profile.prev", "profile.toggleAll",
+    "session.archive", "session.focusSearch", "session.new", "session.newTab", "session.newWindow",
+    "session.next", "session.prev", "session.togglePin", "view.closeTab", "view.closeTerminal",
+    "view.cycleSidebarGrouping", "view.findInPage", "view.findNext", "view.findPrevious", "view.flipPanes",
+    "view.newTerminal", "view.nextTerminal", "view.prevTerminal", "view.reopenTab", "view.selectionToComposer",
+    "view.showBrowser", "view.showFiles", "view.showTerminal", "view.terminalCopy", "view.terminalPaste",
+    "view.toggleHud", "view.toggleProfileRail", "view.toggleReview", "view.toggleRightSidebar",
+    "view.toggleSidebar", "view.toggleSimpleMode", "view.toggleStatusbar", "view.toggleTabStrip",
+    "workspace.newWorktree", "workspace.openFolder",
+})
+
+DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry"})
+
+DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | {"other"}
+
+DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut"})
+
+CLIENT_OS_FAMILIES = frozenset({"linux", "macos", "unknown", "windows"})
+
+EXTENSION_NAMES = _CatalogValues(
+    "bundled_skill_names", "mcp_catalog_names", "plugin_catalog_names", extra=frozenset({"custom"})
+)
+
+DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
+    # panes and panels
+    "browser_pane", "file_pane", "review_pane", "terminal_pane",
+    # overlays and pickers
+    "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
+    # first-class features
+    "bot_mode", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
+    "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
+    "profiles", "session_import", "starmap", "webhooks",
+    "other",
+}
+
+DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
+    "backend_disconnect": frozenset({"backend_exit", "network", "timeout", "other"}),
+    "error_toast": DESKTOP_ERROR_TOAST_CATEGORIES,
+    "notice_dismissed": DESKTOP_NOTICE_IDS,
+    # Electron render-process-gone reasons: crashed -> crash; oom; killed; anything else -> other.
+    "renderer_crash": frozenset({"crash", "killed", "oom", "other"}),
+    "slow_frame": DESKTOP_SLOW_FRAME_BUCKETS,
+}
+
+DESKTOP_FEATURE_TOGGLES = frozenset({
+    "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
+    "notification_kind", "reactions", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+})
+
+DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
+    "cancelled": DESKTOP_FLOW_IDS,
+    "feature_disabled": DESKTOP_FEATURE_TOGGLES,
+    "quick_close": DESKTOP_FEATURE_AREAS,
+    "rage_click": DESKTOP_ACTION_IDS,
+    "setting_off_default": frozenset({"setting"}),
+    "undo": DESKTOP_UNDO_TARGETS,
+}
+
+_OS_FAMILIES = {"darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows"}
+
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+    CLIENT_ACTIVE_METRIC: {},
+    # Retained only so pre-v2 pending rows remain packageable.
+    LEGACY_MODEL_CALL_METRIC: {
+        "call_role": frozenset({"primary"}), "locality": _LEGACY_MODEL_LOCALITIES,
+        "model_family": _LEGACY_MODEL_FAMILIES, "outcome": _LEGACY_MODEL_OUTCOMES,
+        "provider_family": _LEGACY_PROVIDER_FAMILIES,
+    },
+    TASK_STARTED_METRIC: {
+        "entrypoint": TASK_ENTRYPOINTS, "execution_surface": EXECUTION_SURFACES,
+        "platform": GATEWAY_PLATFORMS,
+    },
+    TASK_FINISHED_METRIC: {
+        "duration_bucket": DURATION_BUCKETS, "end_reason": TASK_END_REASONS,
+        "entrypoint": TASK_ENTRYPOINTS, "execution_surface": EXECUTION_SURFACES,
+        "failure_class": TASK_FAILURE_CLASSES,
+        "model_call_count_bucket": COUNT_BUCKETS, "outcome": TASK_OUTCOMES,
+        "platform": GATEWAY_PLATFORMS,
+        "retry_count_bucket": COUNT_BUCKETS, "termination": TASK_TERMINATIONS,
+        "tool_call_count_bucket": COUNT_BUCKETS,
+    },
+    MODEL_ROUTE_METRIC: {
+        "call_role": MODEL_CALL_ROLES, "error_class": MODEL_ERROR_CLASSES, "outcome": MODEL_OUTCOMES,
+        "ttft_bucket": TTFT_BUCKETS,
+    },
+    TOOL_CALL_METRIC: {
+        "approval_outcome": TOOL_APPROVAL_OUTCOMES, "latency_bucket": TOOL_LATENCY_BUCKETS,
+        "outcome": TOOL_OUTCOMES, "retry_count_bucket": TOOL_RETRY_BUCKETS,
+        "tool_category": TOOL_CATEGORIES,
+    },
+    TOOL_LATENCY_METRIC: {
+        "latency_bucket": TOOL_LATENCY_BUCKETS, "retry_count_bucket": TOOL_RETRY_BUCKETS,
+        "tool_category": TOOL_CATEGORIES,
+    },
+    TASK_DURATION_METRIC: {
+        "duration_bucket": DURATION_BUCKETS, "execution_surface": EXECUTION_SURFACES,
+        "outcome": TASK_OUTCOMES, "retry_count_bucket": COUNT_BUCKETS,
+    },
+    TOOL_USAGE_METRIC: {
+        "error_class": TOOL_ERROR_CLASSES, "outcome": TOOL_OUTCOMES, "tool_name": TOOL_NAMES,
+    },
+    TOOL_APPROVAL_METRIC: {
+        "attribution": TOOL_APPROVAL_ATTRIBUTIONS,
+        "outcome": TOOL_APPROVAL_OUTCOMES - {"not_required"},
+    },
+    SKILL_LIFECYCLE_METRIC: {"action": SKILL_LIFECYCLE_ACTIONS, "provenance": SKILL_PROVENANCES},
+    SKILL_LOAD_METRIC: {
+        "post_patch_state": SKILL_POST_PATCH_STATES, "provenance": SKILL_PROVENANCES,
+        "reuse_state": SKILL_REUSE_STATES, "skill_name": SKILL_NAMES, "use_count_bucket": COUNT_BUCKETS,
+    },
+    INSTALL_SNAPSHOT_METRIC: {
+        "cron_job_count_bucket": SIZE_BUCKETS, "display_language": DISPLAY_LANGUAGES,
+        "install_age_bucket": INSTALL_AGE_BUCKETS, "mcp_server_count_bucket": SIZE_BUCKETS,
+        "memory_provider": MEMORY_PROVIDERS, "messaging_platform_count_bucket": SIZE_BUCKETS,
+        "plugin_count_bucket": SIZE_BUCKETS, "profile_count_bucket": SIZE_BUCKETS,
+        "skill_count_bucket": SIZE_BUCKETS, "terminal_backend": TERMINAL_BACKENDS,
+        **_INSTALL_V4_SNAPSHOT_DIMENSIONS, **PREPARED_COMPACTION_SNAPSHOT_DIMENSIONS,
+        **dict.fromkeys(GROUP_CHAT_SNAPSHOT_FIELDS, SIZE_BUCKETS), "hosting": HOSTINGS,
+    },
+    SESSION_METRIC: {
+        "active_duration_bucket": SESSION_DURATION_BUCKETS, "entrypoint": TASK_ENTRYPOINTS,
+        "execution_surface": EXECUTION_SURFACES, "failed_turn_count_bucket": COUNT_BUCKETS,
+        "last_outcome": TASK_OUTCOMES, "platform": GATEWAY_PLATFORMS, "turn_count_bucket": SIZE_BUCKETS,
+    },
+    MILESTONE_METRIC: {"install_age_bucket": INSTALL_AGE_BUCKETS, "milestone": MILESTONES},
+    SETUP_COMPLETED_METRIC: {"surface": SETUP_SURFACES},
+    MODEL_TOKENS_METRIC: {"aux_task": AUX_TASKS, "call_role": MODEL_CALL_ROLES, "token_type": TOKEN_TYPES},
+    COMPRESSION_METRIC: {
+        "context_fill_bucket": CONTEXT_FILL_BUCKETS, "failure_class": COMPRESSION_FAILURE_CLASSES,
+        "outcome": COMPRESSION_OUTCOMES, "trigger": COMPRESSION_TRIGGERS,
+    },
+    MODEL_SWITCH_METRIC: {"execution_surface": EXECUTION_SURFACES},
+    FALLBACK_METRIC: {"error_class": MODEL_ERROR_CLASSES},
+    SLASH_COMMAND_METRIC: {"command": SLASH_COMMANDS, "execution_surface": EXECUTION_SURFACES},
+    EXTENSION_INSTALL_METRIC: {
+        "kind": EXTENSION_KINDS, "name": EXTENSION_NAMES, "outcome": EXTENSION_OUTCOMES,
+        "source": EXTENSION_SOURCES,
+        # ---- iuf c1 ----
+        "failure_class": EXTENSION_FAILURE_CLASSES, "registry": EXTENSION_REGISTRIES,
+        # ---- end iuf c1 ----
+    },
+    # ---- v4 loop ----
+    MEMORY_OP_METRIC: {
+        "failure_class": MEMORY_OP_FAILURE_CLASSES, "op": MEMORY_OPS, "origin": MEMORY_OP_ORIGINS,
+        "outcome": MEMORY_OP_OUTCOMES, "provider": MEMORY_PROVIDERS,
+    },
+    CURATOR_RUN_METRIC: {
+        "archived_bucket": COUNT_BUCKETS, "created_bucket": COUNT_BUCKETS, "merged_bucket": COUNT_BUCKETS,
+        "outcome": CURATOR_OUTCOMES, "patched_bucket": COUNT_BUCKETS, "trigger": CURATOR_TRIGGERS,
+    },
+    DELEGATION_RUN_METRIC: {
+        "depth": DELEGATION_DEPTHS, "mode": DELEGATION_MODES, "outcome": DELEGATION_OUTCOMES,
+        "subagent_count_bucket": COUNT_BUCKETS,
+    },
+    EXECUTION_BACKEND_METRIC: {
+        "backend": EXECUTION_BACKENDS, "error_class": TOOL_ERROR_CLASSES, "kind": EXECUTION_KINDS,
+        "outcome": EXECUTION_OUTCOMES,
+    },
+    # ---- end v4 loop ----
+    # ---- v4 gateway ----
+    PLATFORM_HEALTH_METRIC: {
+        "error_class": PLATFORM_ERROR_CLASSES, "event": PLATFORM_HEALTH_EVENTS, "platform": ADAPTER_PLATFORMS,
+    },
+    PLATFORM_DELIVERY_METRIC: {
+        "failure_class": DELIVERY_FAILURE_CLASSES, "outcome": DELIVERY_OUTCOMES, "platform": ADAPTER_PLATFORMS,
+    },
+    REPLY_LATENCY_METRIC: {"first_response_bucket": REPLY_LATENCY_BUCKETS, "platform": ADAPTER_PLATFORMS},
+    CRON_RUN_METRIC: {
+        "delivery_kind": CRON_DELIVERY_KINDS, "duration_bucket": DURATION_BUCKETS, "outcome": CRON_RUN_OUTCOMES,
+    },
+    # ---- v4 model ----
+    MODEL_TOOL_QUALITY_METRIC: {"call_role": MODEL_CALL_ROLES, "issue": TOOL_CALL_ISSUES},
+    MODEL_FRICTION_METRIC: {"signal": FRICTION_SIGNALS},
+    CONTEXT_PEAK_METRIC: {
+        "limit_hit": LIMIT_HIT_VALUES, "peak_fill_bucket": CONTEXT_FILL_BUCKETS,
+        "window_bucket": CONTEXT_WINDOW_BUCKETS,
+    },
+    # ---- end v4 model ----
+    # ---- v4 install ----
+    STARTUP_LATENCY_METRIC: {"latency_bucket": STARTUP_LATENCY_BUCKETS, "surface": STARTUP_SURFACES},
+    # ---- v4 reliability ----
+    UPDATE_RUN_METRIC: {
+        "apply_mode": UPDATE_APPLY_MODES, "duration_bucket": UPDATE_DURATION_BUCKETS,
+        "failed_stage": UPDATE_FAILED_STAGES, "from_version_age_bucket": VERSION_AGE_BUCKETS,
+        "kind": UPDATE_KINDS, "outcome": UPDATE_RUN_OUTCOMES,
+        # ---- iuf c1 ----
+        "failure_class": UPDATE_FAILURE_CLASSES,
+        # ---- end iuf c1 ----
+    },
+    UPDATE_STAGE_METRIC: {
+        "duration_bucket": UPDATE_DURATION_BUCKETS, "outcome": UPDATE_STAGE_OUTCOMES, "stage": UPDATE_STAGES,
+    },
+    PROCESS_EXIT_METRIC: {
+        "crash_class": CRASH_CLASSES, "exit_kind": PROCESS_EXIT_KINDS, "process_kind": PROCESS_KINDS,
+    },
+    # ---- end v4 reliability ----
+    # ---- v5 harness ----
+    FILE_EDIT_METRIC: {
+        "match_strategy": FILE_EDIT_STRATEGIES, "mode": FILE_EDIT_MODES, "outcome": FILE_EDIT_OUTCOMES,
+        "tool": FILE_EDIT_TOOLS,
+    },
+    LOOP_GUARD_METRIC: {"detector": LOOP_GUARD_DETECTORS, "signal": LOOP_GUARD_SIGNALS},
+    TOOL_RECOVERY_METRIC: {
+        "next_outcome": TOOL_RECOVERY_OUTCOMES, "next_tool": TOOL_RECOVERY_NEXT_TOOLS, "tool": TOOL_NAMES,
+    },
+    TERMINAL_OUTCOME_METRIC: {
+        "backend": TERMINAL_BACKENDS, "command_kind": TERMINAL_COMMAND_KINDS, "outcome": TERMINAL_OUTCOMES,
+    },
+    MODEL_REPLY_ISSUE_METRIC: {"issue": MODEL_REPLY_ISSUES},
+    # ---- end v5 harness ----
+    # ---- v5 efficiency ----
+    TASK_COST_METRIC: {
+        "api_calls_bucket": TURN_ACTIVITY_BUCKETS, "outcome": TASK_COST_OUTCOMES,
+        "tokens_bucket": TURN_TOKEN_BUCKETS, "tool_calls_bucket": TURN_ACTIVITY_BUCKETS,
+    },
+    WASTED_TOKENS_METRIC: {"reason": WASTE_REASONS, "tokens_bucket": TURN_TOKEN_BUCKETS},
+    TOOL_OUTPUT_TRUNCATION_METRIC: {
+        "original_size_bucket": TOOL_OUTPUT_SIZE_BUCKETS, "tool": TOOL_NAMES, "truncated": YES_NO,
+    },
+    TOOL_OVERHEAD_METRIC: {
+        "enabled_tool_count_bucket": SIZE_BUCKETS, "execution_surface": EXECUTION_SURFACES,
+        "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
+    },
+    TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    # ---- end v5 efficiency ----
+    # ---- v5 engagement ----
+    ENGAGEMENT_DAY_METRIC: {
+        "active_minutes_bucket": ACTIVE_MINUTES_BUCKETS, "active_profile_count_bucket": SIZE_BUCKETS,
+        "surfaces_used_count": SURFACES_USED_BUCKETS, BUSY_PEAK_FIELD: COUNT_BUCKETS,
+    },
+    ENGAGEMENT_SURFACE_METRIC: {"active_minutes_bucket": ACTIVE_MINUTES_BUCKETS, "surface": ENGAGEMENT_SURFACES},
+    MODEL_SWITCH_AFTER_METRIC: {"turns_before_switch_bucket": TURNS_BEFORE_SWITCH_BUCKETS},
+    # ---- end v5 engagement ----
+    # ---- v5 desktop ----
+    DESKTOP_FEATURE_USE_METRIC: {"area": DESKTOP_FEATURE_AREAS},
+    DESKTOP_FRICTION_METRIC: {"detail": DESKTOP_FRICTION_DETAIL_VALUES, "kind": DESKTOP_FRICTION_KINDS},
+    DESKTOP_ONBOARDING_METRIC: {"event": DESKTOP_ONBOARDING_EVENTS, "step": DESKTOP_ONBOARDING_STEPS},
+    DESKTOP_MODE_USE_METRIC: {"active_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS, "bot_count_bucket": SIZE_BUCKETS, "messages_sent_bucket": SIZE_BUCKETS, "mode": DESKTOP_MODES},
+    DESKTOP_LONG_FRAMES_METRIC: {"frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS, "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
+    DESKTOP_ACTION_USE_METRIC: {"action": DESKTOP_ACTION_IDS, "count_bucket": SIZE_BUCKETS, "via": DESKTOP_ACTION_VIAS},
+    DESKTOP_DISLIKE_METRIC: {
+        "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
+    },
+    # ---- end v5 desktop ----
+    # ---- v5 signals ----
+    TOOL_UNAVAILABLE_METRIC: {"tool_name": BUILTIN_TOOL_NAMES | RETIRED_TOOL_NAMES},
+    PROVIDER_SETUP_METRIC: {
+        "event": PROVIDER_SETUP_EVENTS, "failure_class": PROVIDER_SETUP_FAILURE_CLASSES,
+        "surface": PROVIDER_SETUP_SURFACES,
+    },
+    FEATURE_ADOPTION_METRIC: {"days_since_install_bucket": DAYS_SINCE_INSTALL_BUCKETS, "feature": FEATURES},
+    FEATURE_DISABLED_METRIC: {
+        "event": FEATURE_DISABLED_EVENTS, "kind": FEATURE_DISABLED_KINDS, "surface": FEATURE_DISABLED_SURFACES,
+    },
+    # ---- end v5 signals ----
+    # ---- iuf c2 ----
+    INSTALL_RUN_METRIC: {
+        "duration_bucket": UPDATE_DURATION_BUCKETS, "failed_stage": INSTALL_RUN_FAILED_STAGES,
+        "failure_class": INSTALL_RUN_FAILURE_CLASSES, "installer": INSTALL_RUN_INSTALLERS,
+        "outcome": INSTALL_RUN_OUTCOMES,
+    },
+    # ---- end iuf c2 ----
+    # ---- v4 connectors ----
+    TOOL_SEARCH_METRIC: {"hits_bucket": COUNT_BUCKETS, "outcome": TOOL_SEARCH_OUTCOMES, "scope": TOOL_SEARCH_SCOPES},
+    TOOL_BATCH_METRIC: {"connector_share": CONNECTOR_SHARES, "size_bucket": COUNT_BUCKETS},
+    CONNECTOR_CHAIN_METRIC: {
+        "described_first": YES_NO, "outcome": TOOL_OUTCOMES, "searches_before_bucket": COUNT_BUCKETS,
+    },
+    # ---- end v4 connectors ----
+    PREPARED_COMPACTION_METRIC: {**PREPARED_COMPACTION_DIMENSIONS, "failure_class": COMPRESSION_FAILURE_CLASSES},
+    BUSY_ARRIVAL_METRIC: {"disposition": BUSY_ARRIVAL_DISPOSITIONS, "platform": ADAPTER_PLATFORMS, "wait_bucket": BUSY_WAIT_BUCKETS},
+}
+
+_DECISION_MARK_METRICS = {
+    SESSION_MARK: SESSION_METRIC, SETUP_COMPLETED_MARK: SETUP_COMPLETED_METRIC,
+    COMPRESSION_MARK: COMPRESSION_METRIC, MODEL_SWITCH_MARK: MODEL_SWITCH_METRIC,
+    FALLBACK_MARK: FALLBACK_METRIC, SLASH_COMMAND_MARK: SLASH_COMMAND_METRIC,
+    EXTENSION_INSTALL_MARK: EXTENSION_INSTALL_METRIC,
+    # ---- v4 loop ----
+    MEMORY_OP_MARK: MEMORY_OP_METRIC, CURATOR_RUN_MARK: CURATOR_RUN_METRIC,
+    DELEGATION_RUN_MARK: DELEGATION_RUN_METRIC, EXECUTION_BACKEND_MARK: EXECUTION_BACKEND_METRIC,
+    # ---- end v4 loop ----
+    # ---- v4 gateway ----
+    PLATFORM_HEALTH_MARK: PLATFORM_HEALTH_METRIC, PLATFORM_DELIVERY_MARK: PLATFORM_DELIVERY_METRIC,
+    REPLY_LATENCY_MARK: REPLY_LATENCY_METRIC, CRON_RUN_MARK: CRON_RUN_METRIC,
+    # ---- v4 model ----
+    MODEL_TOOL_QUALITY_MARK: MODEL_TOOL_QUALITY_METRIC, MODEL_FRICTION_MARK: MODEL_FRICTION_METRIC,
+    CONTEXT_PEAK_MARK: CONTEXT_PEAK_METRIC,
+    # ---- end v4 model ----
+    # ---- v4 install ----
+    STARTUP_LATENCY_MARK: STARTUP_LATENCY_METRIC,
+    # ---- v4 reliability ----
+    UPDATE_RUN_MARK: UPDATE_RUN_METRIC, UPDATE_STAGE_MARK: UPDATE_STAGE_METRIC,
+    PROCESS_EXIT_MARK: PROCESS_EXIT_METRIC,
+    # ---- end v4 reliability ----
+    # ---- v5 harness ----
+    FILE_EDIT_MARK: FILE_EDIT_METRIC, LOOP_GUARD_MARK: LOOP_GUARD_METRIC,
+    TOOL_RECOVERY_MARK: TOOL_RECOVERY_METRIC, TERMINAL_OUTCOME_MARK: TERMINAL_OUTCOME_METRIC,
+    MODEL_REPLY_ISSUE_MARK: MODEL_REPLY_ISSUE_METRIC,
+    # ---- end v5 harness ----
+    # ---- v5 efficiency ----
+    TASK_COST_MARK: TASK_COST_METRIC, WASTED_TOKENS_MARK: WASTED_TOKENS_METRIC,
+    TOOL_OUTPUT_TRUNCATION_MARK: TOOL_OUTPUT_TRUNCATION_METRIC, TOOL_OVERHEAD_MARK: TOOL_OVERHEAD_METRIC,
+    TOOL_ENABLED_UNUSED_MARK: TOOL_ENABLED_UNUSED_METRIC, CACHE_BREAK_MARK: CACHE_BREAK_METRIC,
+    # ---- end v5 efficiency ----
+    # ---- v5 engagement ----
+    MODEL_SWITCH_AFTER_MARK: MODEL_SWITCH_AFTER_METRIC,
+    # ---- end v5 engagement ----
+    # ---- v5 desktop ----
+    DESKTOP_FEATURE_USE_MARK: DESKTOP_FEATURE_USE_METRIC, DESKTOP_FRICTION_MARK: DESKTOP_FRICTION_METRIC,
+    DESKTOP_ONBOARDING_MARK: DESKTOP_ONBOARDING_METRIC, DESKTOP_MODE_USE_MARK: DESKTOP_MODE_USE_METRIC,
+    DESKTOP_ACTION_USE_MARK: DESKTOP_ACTION_USE_METRIC, DESKTOP_DISLIKE_MARK: DESKTOP_DISLIKE_METRIC,
+    # ---- end v5 desktop ----
+    # ---- v5 signals ----
+    TOOL_UNAVAILABLE_MARK: TOOL_UNAVAILABLE_METRIC, PROVIDER_SETUP_MARK: PROVIDER_SETUP_METRIC,
+    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC,
+    # ---- end v5 signals ----
+    # ---- iuf c2 ----
+    INSTALL_RUN_MARK: INSTALL_RUN_METRIC,
+    # ---- end iuf c2 ----
+    TOOL_SEARCH_MARK: TOOL_SEARCH_METRIC, TOOL_BATCH_MARK: TOOL_BATCH_METRIC,
+    CONNECTOR_CHAIN_MARK: CONNECTOR_CHAIN_METRIC, PREPARED_COMPACTION_MARK: PREPARED_COMPACTION_METRIC,
+    BUSY_ARRIVAL_METRIC: BUSY_ARRIVAL_METRIC,  # busy-wait: the gateway marks under the metric's own name
+}
+
+def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]] | None:
+    """Project the task end event onto one counter; both projections must validate first."""
+    data = getattr(event, "data", None)
+    if not isinstance(data, dict) or set(data) != _TASK_END_FIELDS:
+        return None
+    projections = {
+        name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
+        for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
+    }
+    return (metric_name, projections[metric_name]) if all(projections.values()) else None

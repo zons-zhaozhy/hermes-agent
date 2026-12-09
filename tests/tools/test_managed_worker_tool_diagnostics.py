@@ -11,16 +11,16 @@ import json
 
 import pytest
 
-import model_tools
+from tools import calls as call_path
 import agent.subagents.spawn  # registers delegate_task in the global registry
 from agent import runtime_session_store
 from agent.conversation_loop import _invalid_tool_name_error_content
-from tools import tool_search
-from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+from tools import deferral as tool_search
+from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
 
 def _bridge(name: str, toolsets: list[str]) -> str:
-    result = model_tools.handle_function_call(
+    result = call_path.handle_function_call(
         "tool_call", {"calls": [{"name": name, "arguments": {}}]}, enabled_toolsets=toolsets)
     return json.loads(result).get("error", "")
 
@@ -47,6 +47,23 @@ def test_core_tool_guidance_follows_the_session(monkeypatch, name, toolsets, exp
     message = _bridge(name, toolsets)
     assert expected in message and "managed worker" not in message, message
 
+
+def test_a_deferred_tool_absent_from_the_session_is_not_sent_to_tool_search(monkeypatch):
+    """Deferral is a property of the tool, availability one of the session (``defer: [delegate_task]``)."""
+    monkeypatch.setattr(runtime_session_store, "_worker_process", False)
+    deferred = ToolSearchConfig.from_raw({"defer": ["delegate_task"]})
+    monkeypatch.setattr(tool_search, "load_config_readonly", lambda: deferred)
+    described = json.loads(call_path.handle_function_call(
+        "tool_describe", {"names": ["delegate_task"]}, enabled_toolsets=["file"]))
+    for message in (_bridge("delegate_task", ["file"]), described["errors"]["delegate_task"]):
+        assert "not available in this execution context" in message and "tool_search" not in message, message
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _bridge(name: str, toolsets: list[str]) -> str:
+    result = model_tools.handle_function_call(
+        "tool_call", {"calls": [{"name": name, "arguments": {}}]}, enabled_toolsets=toolsets)
+    return json.loads(result).get("error", "")
 
 def test_a_deferred_tool_absent_from_the_session_is_not_sent_to_tool_search(monkeypatch):
     """Deferral is a property of the tool, availability one of the session (``defer: [delegate_task]``)."""

@@ -1,5 +1,6 @@
 {
   "root_from_file": {
+    "bots/dm_delivery.py": 1,
     "cron/scheduler.py": 1,
     "gateway/platforms/base.py": 1,
     "hermes_bootstrap.py": 2,
@@ -28,22 +29,7 @@
     "pm/nix_admission.py": 1,
     "pm/paths.py": 1,
     "pm/worker.py": 1,
-    "providers/__init__.py": 1,
-    "run_agent.py": 1,
-    "tools/bot_desktop/runtime.py": 1,
-    "tools/bot_mode_dm.py": 2,
-    "tools/bot_relay.py": 1,
-    "tools/code_execution_env.py": 1,
-    "tools/cronjob_tools.py": 1,
-    "tools/environments/local.py": 3,
-    "tools/environments/local_pythonpath.py": 1,
-    "tools/self_repo_guard.py": 1,
-    "tools/skills_hub_official.py": 1,
-    "tools/skills_sync.py": 2,
-    "tools/workspace_drift_check.py": 1,
-    "trajectory_compressor.py": 1,
-    "tui_gateway/server.py": 1,
-    "tui_gateway/slash_worker_client.py": 1
+    "tools/environments/local.py": 1
   },
   "module_sys_path": {
     "cron/scheduler.py": 1,
@@ -58,6 +44,7 @@
     "pm/launch.py": 1
   },
   "reasons": {
+    "bots/dm_delivery.py": "__main__ block run by path: needs the root on sys.path before it can import Hermes",
     "cron/scheduler.py": "sys.path bootstrap before the first Hermes import (group C, part 2b)",
     "gateway/platforms/base.py": "sys.path bootstrap before the first Hermes import (group C, part 2b)",
     "hermes_bootstrap.py": "runs before any Hermes package imports",
@@ -83,7 +70,6 @@
     "pm/launch.py": "pm must not import hermes_cli",
     "pm/paths.py": "pm must not import hermes_cli; the Docker tool stage ships without it",
     "pm/worker.py": "pm must not import hermes_cli",
-    "tools/bot_mode_dm.py": "__main__ block run by path: needs the root on sys.path before it can import Hermes",
     "tools/environments/local.py": "keeps the unresolved spelling for Windows path aliases"
   }
 }

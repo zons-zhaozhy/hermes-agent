@@ -15,10 +15,8 @@ Resolution order:
      only spawns inside its package). See windows_bash_candidates().
   3. Provisioned PATH: shutil.which("bash") — the store dirs are on the
      process PATH after pm.activate() ran.
-  4. macOS: when PATH selected the system Bash 3.2, prefer an installed
-     Homebrew Bash (many wrapper contracts match modern Bash); an explicit
-     non-system PATH choice still wins.
-  5. POSIX fallback table for non-bundle / daemon-launch PATH edge cases
+=======
+  4. POSIX fallback table for non-bundle / daemon-launch PATH edge cases
      (/usr/bin, /bin, the Nix profiles, then $SHELL when it is bash). A
      systemd/cron-launched gateway may have a minimal PATH and macOS /bin/bash
      is not on PATH by default, so `which` alone is not enough there. See

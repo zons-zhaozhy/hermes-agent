@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:  # pragma: no cover - annotation only
-    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.auth.flows import DashboardOAuthFlow
 from hermes_cli.config import redact_key
 from hermes_cli.web_models import MCPServerCreate
 
@@ -81,6 +81,58 @@ def _redact_mcp_env(env: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _mcp_server_summary(
+    name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
+) -> dict[str, Any]:
+    from tools.mcp.models import mcp_server_enabled
+
+    transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
+    auth = cfg.get("auth")
+    headers = cfg.get("headers") or {}
+    if not auth and isinstance(headers, dict) and any(str(key).lower() == "authorization" for key in headers):
+        auth = "header"
+    out: dict[str, Any] = {
+        "name": name,
+        "transport": transport,
+        "url": cfg.get("url"),
+        "command": cfg.get("command"),
+        "args": list(cfg.get("args") or []),
+        "env": _redact_mcp_env(cfg.get("env") or {}),
+        "auth": auth,
+        "enabled": mcp_server_enabled(cfg),
+        "tools": cfg.get("tools"),
+        "source": "plugin" if plugin is not None else "config",
+        "plugin": plugin,
+    }
+    if description:
+        out["description"] = description
+    return out
+
+
+_mcp_oauth_flows: "dict[str, DashboardOAuthFlow]" = {}
+_mcp_oauth_transactions: dict[tuple[str, str], threading.Lock] = {}
+_mcp_oauth_transactions_lock = threading.Lock()
+
+
+def pending_oauth_flow_count() -> int:
+    """Sign-ins whose worker still waits on its callback; the callback state lives only in this process."""
+    return sum(not flow.worker_done for flow in list(_mcp_oauth_flows.values()))
+
+
+def _mcp_oauth_transaction(flow) -> threading.Lock:
+    key = (flow.hermes_home, flow.server_name)
+    with _mcp_oauth_transactions_lock:
+        return _mcp_oauth_transactions.setdefault(key, threading.Lock())
+
+
+def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
+    from tools.connectors.mcp_oauth import run_worker
+
+    with _mcp_oauth_transaction(flow):
+        run_worker(flow.hermes_home, flow.server_name, cfg, flow.reconnect_live, flow=flow)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = None) -> dict[str, Any]:
     from tools.mcp.common import mcp_server_enabled
 
@@ -103,18 +155,6 @@ def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = Non
         "source": "plugin" if plugin is not None else "config",
         "plugin": plugin,
     }
-
-
-_mcp_oauth_flows: "dict[str, DashboardOAuthFlow]" = {}
-_mcp_oauth_transactions: dict[tuple[str, str], threading.Lock] = {}
-_mcp_oauth_transactions_lock = threading.Lock()
-
-
-def _mcp_oauth_transaction(flow) -> threading.Lock:
-    key = (flow.hermes_home, flow.server_name)
-    with _mcp_oauth_transactions_lock:
-        return _mcp_oauth_transactions.setdefault(key, threading.Lock())
-
 
 def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
     """Run the normal MCP probe with dashboard redirect/callback handlers."""

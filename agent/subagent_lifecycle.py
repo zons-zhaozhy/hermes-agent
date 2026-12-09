@@ -156,7 +156,7 @@ class _Registry:
 
 
 _REGISTRY = _Registry()
-from tools.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
+from agent.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
 _EXECUTOR = _DaemonExecutor(max_workers=8, thread_name_prefix="hermes-lifecycle")
 _SECRET = secrets.token_bytes(32)
 _ACTIVE_PARENT_AGENT: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_subagent_lifecycle_parent", default=None)
@@ -266,6 +266,214 @@ def _coerce_handle(handle: Any) -> Optional[SubagentHandle]:
     return None
 
 
+class SubagentLifecycleService:
+    """Stable public service behind :attr:`PluginContext.subagent_lifecycle`. Children run in-process only;
+    completed results stay until process exit; ``reconnect`` reports that a serialized handle cannot
+    reconnect after a restart instead of launching work again."""
+
+    def __init__(self, parent_agent_resolver: Callable[[], Any]) -> None:
+        self._parent_agent_resolver = parent_agent_resolver
+
+    def launch(self, request: SubagentLaunchRequest | Mapping[str, Any]) -> SubagentHandle:
+        parent = self._parent_agent_resolver()
+        if parent is None:
+            raise SubagentLifecycleError("No active Hermes parent session is available.")
+        request = _coerce_request(request)
+        self._validate_request(request, parent)
+        parent_session_id = _session_id_of(parent)
+        if request.parent_session_id and request.parent_session_id != parent_session_id:
+            raise SubagentLifecycleError("parent_session_id does not match the active session.")
+        correlation_key = (parent_session_id, request.correlation_id or "")
+        with _REGISTRY.lock:
+            self._cleanup_locked()
+            if request.correlation_id and correlation_key in _REGISTRY.correlations:
+                raise SubagentLifecycleError("Duplicate correlation_id for this parent session.")
+        # Lazy: delegate construction stays internal, plugins never import private delegation helpers.
+        from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides
+        from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
+        # Routing precedence: request.provider > delegation config > parent.
+        routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
+        try:
+            creds = _resolve_delegation_credentials(routing_cfg, parent)
+        except ValueError as exc:
+            raise SubagentLifecycleError(str(exc)) from exc
+        child = _build_child_preserving_parent_tools(
+            task_index=0, goal=request.goal, context=request.context,
+            toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
+            model=request.model or creds["model"], max_iterations=_get_max_iterations(),
+            task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
+        )
+        subagent_id = str(getattr(child, "_subagent_id", "") or "")
+        if not subagent_id:
+            raise SubagentLifecycleError("Hermes failed to assign a child identity.")
+        created = time.time()
+        handle = SubagentHandle(
+            PUBLIC_CONTRACT_VERSION, subagent_id, parent_session_id, request.correlation_id, created,
+            getattr(child, "provider", None), getattr(child, "model", None), getattr(child, "_delegate_role", request.role),
+            int(getattr(child, "_delegate_depth", 1) or 1), self._capability(subagent_id, parent_session_id, created),
+        )
+        record = _Record(handle, SubagentState.PENDING, created, agent=child)
+        with _REGISTRY.lock:
+            _REGISTRY.records[subagent_id] = record
+            if request.correlation_id:
+                _REGISTRY.correlations[correlation_key] = subagent_id
+        record.future = _EXECUTOR.submit(self._run, record, request.goal, parent)
+        return handle
+
+    def status(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentStatus:
+        record = self._record(handle)
+        if record is None:
+            return SubagentStatus(handle, SubagentState.UNKNOWN, time.time(), "UNKNOWN_HANDLE")
+        with _REGISTRY.lock:
+            return SubagentStatus(record.handle, record.state, record.updated_at)
+
+    def wait(self, handle: SubagentHandle | Mapping[str, Any], *, timeout_seconds: Optional[float] = None) -> SubagentTerminalState:
+        record = self._record(handle)
+        if record is None:
+            return SubagentTerminalState(handle, SubagentState.UNKNOWN, True, diagnostic="UNKNOWN_HANDLE")
+        try:
+            if record.future is not None:
+                record.future.result(timeout=timeout_seconds)
+        except TimeoutError:
+            return SubagentTerminalState(record.handle, record.state, False, True)
+        except Exception:
+            pass
+        with _REGISTRY.lock:
+            return SubagentTerminalState(record.handle, record.state, record.result is not None)
+
+    def cancel(self, handle: SubagentHandle | Mapping[str, Any], *, reason: str) -> SubagentCancelResult:
+        record = self._record(handle)
+        if record is None:
+            return SubagentCancelResult(False, unknown_handle=True)
+        with _REGISTRY.lock:
+            if record.result is not None:
+                return SubagentCancelResult(False, already_terminal=True, state=record.state)
+            agent = record.agent
+            record.state = SubagentState.CANCEL_REQUESTED
+            record.updated_at = time.time()
+        accepted = False
+        if agent is not None:
+            with contextlib.suppress(Exception):
+                accepted = request_hard_interrupt(
+                    agent, f"Lifecycle cancellation requested: {reason[:500]}", tool_reason="subagent cancellation requested",
+                )
+        return SubagentCancelResult(bool(accepted), unsupported=not accepted, state=SubagentState.CANCEL_REQUESTED)
+
+    def result(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentResult:
+        record = self._record(handle)
+        if record is None:
+            return SubagentResult(handle, SubagentState.UNKNOWN, False, error_classification="UNKNOWN_HANDLE")
+        with _REGISTRY.lock:
+            return record.result or SubagentResult(record.handle, record.state, False, error_classification="NOT_READY")
+
+    def reconnect(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentReconnectResult:
+        record = self._record(handle)
+        if record is None:
+            return SubagentReconnectResult(False, SubagentState.UNKNOWN, "RECONNECT_UNAVAILABLE")
+        with _REGISTRY.lock:
+            return SubagentReconnectResult(True, record.state)
+
+    def steer(self, handle: SubagentHandle | Mapping[str, Any], text: str) -> bool:
+        """Queue text for the child's next iteration boundary while it accepts steering."""
+        record = self._record(handle)
+        if record is None or not isinstance(text, str) or not text.strip():
+            return False
+        with _REGISTRY.lock:
+            if record.result is not None:
+                return False
+        from agent.subagents.registry import steer_subagent
+        return steer_subagent(record.handle.subagent_id, text.strip())
+
+    def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
+        """Registry record for a well-formed, capability-verified handle owned by the active parent."""
+        coerced = _coerce_handle(handle)
+        if coerced is None or not _handle_is_well_formed(coerced):
+            return None
+        handle = coerced
+        expected = self._capability(handle.subagent_id, handle.parent_session_id, handle.created_at)
+        if not hmac.compare_digest(handle.capability, expected):
+            return None
+        if _session_id_of(self._parent_agent_resolver()) != handle.parent_session_id:
+            return None
+        with _REGISTRY.lock:
+            return _REGISTRY.records.get(handle.subagent_id)
+
+    @staticmethod
+    def _cleanup_locked() -> None:
+        """Retain terminal snapshots for a bounded period, never live work."""
+        cutoff = time.time() - _TERMINAL_RETENTION_SECONDS
+        expired = [
+            sid for sid, record in _REGISTRY.records.items()
+            if record.result is not None and record.completed_at is not None and record.completed_at < cutoff
+        ]
+        for subagent_id in expired:
+            handle = _REGISTRY.records.pop(subagent_id).handle
+            if handle.correlation_id:
+                _REGISTRY.correlations.pop((handle.parent_session_id, handle.correlation_id), None)
+
+    def _run(self, record: _Record, goal: str, parent: Any) -> None:
+        with _REGISTRY.lock:
+            if record.state is not SubagentState.CANCEL_REQUESTED:
+                record.state = SubagentState.RUNNING
+            record.started_at = record.updated_at = time.time()
+        try:
+            from agent.subagents.spawn import _run_child_lifecycle
+            raw = _run_child_lifecycle(0, goal, record.agent, parent)
+            is_dict = isinstance(raw, dict)
+            raw = raw if is_dict else {}
+            status = str(raw.get("status", "error"))
+            if status == "interrupted":
+                state = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
+            else:
+                state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
+            fields: dict[str, Any] = dict(
+                summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
+                error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
+                usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
+                tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},
+            )
+        except Exception as exc:
+            state = SubagentState.FAILED
+            fields = dict(error_classification=type(exc).__name__, error_message=_clip(exc))
+        result = SubagentResult(record.handle, state, True, started_at=record.started_at, completed_at=time.time(), **fields)
+        payload = dataclasses.asdict(result)
+        payload.pop("result_hash", None)
+        result = dataclasses.replace(result, result_hash=hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
+        with _REGISTRY.lock:
+            record.agent, record.result, record.state = None, result, result.terminal_state
+            record.completed_at = result.completed_at
+            if result.completed_at is not None:
+                record.updated_at = result.completed_at
+
+    @staticmethod
+    def _capability(subagent_id: str, parent_session_id: Optional[str], created_at: float) -> str:
+        value = f"{subagent_id}|{parent_session_id or ''}|{created_at:.6f}".encode()
+        return hmac.new(_SECRET, value, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _validate_request(request: SubagentLaunchRequest, parent: Any) -> None:
+        for rejected, message in _REQUEST_REJECTIONS:
+            if rejected(request):
+                raise SubagentLifecycleError(message)
+        try:
+            metadata_bytes = len(json.dumps(dict(request.metadata), sort_keys=True).encode())
+        except (TypeError, ValueError) as exc:
+            raise SubagentLifecycleError("metadata must be JSON-serializable.") from exc
+        if metadata_bytes > _MAX_METADATA_BYTES:
+            raise SubagentLifecycleError("metadata exceeds 8192 bytes.")
+        if not request.allowed_toolsets:
+            return
+        # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
+        from tools.toolsets import validate_toolset
+        unknown = {name for name in request.allowed_toolsets if not validate_toolset(name)}
+        if unknown:
+            raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(sorted(unknown))}.")
+        enabled = getattr(parent, "enabled_toolsets", None)
+        if enabled is not None and not set(request.allowed_toolsets).issubset(set(enabled)):
+            raise SubagentLifecycleError("Requested toolsets would broaden parent permissions.")
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 class SubagentLifecycleService:
     """Stable public service behind :attr:`PluginContext.subagent_lifecycle`. Children run in-process only;
     completed results stay until process exit; ``reconnect`` reports that a serialized handle cannot

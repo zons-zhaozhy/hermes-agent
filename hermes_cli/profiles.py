@@ -14,13 +14,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
+from hermes_cli.archive_safe import (
+    archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
@@ -65,15 +66,15 @@ _CLONE_ALL_STRIP: list[str] = [
     "bot-desktop/browser-profile/SingletonSocket",
 ]
 
-# Infrastructure excluded from --clone-all ONLY when the source is the default profile
-# (``~/.hermes``): git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins,
-# npm packages, and the managed local-models trees — GGUF weights (tens of GB), the
-# llama.cpp runtime binaries and the managed Node install, all re-downloadable on demand
-# and resolved from the default root only. Named profiles never hold these at root, so the
-# gate avoids silently dropping user data from a named-profile source. Export uses a root
-# allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot,
-# a clone must run. The runtime trio is ``LOCAL_RUNTIME_ROOT_DIRS``, shared with
-# ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so the two lists cannot drift.
+# Infrastructure excluded from --clone-all ONLY when the source is the default profile (``~/.hermes``):
+# git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins, npm packages, and the managed
+# local-models trees — GGUF weights (tens of GB), the llama.cpp runtime binaries and the managed Node
+# install, all re-downloadable on demand and resolved from the default root only. Named profiles never
+# hold these at root, so the gate avoids silently dropping user data from a named-profile source. Export
+# uses a root allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot, a
+# clone must run. ``LOCAL_RUNTIME_ROOT_DIRS`` is shared with ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so
+# the lists cannot drift; ``HOST_MANAGED_ROOT_DIRS`` (Hermes Cloud's root-owned portal-recovery/, a
+# volume's lost+found/) is the host's, unreadable to the agent, and left out of backups by the same rule.
 _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     "hermes-agent",
     ".worktrees",
@@ -84,7 +85,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     # (install/profile bucket split; see test_install_bucket_separation).
     ".hermes-runtime",
     "node",
-}) | LOCAL_RUNTIME_ROOT_DIRS
+}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS
 
 # Per-profile history excluded from --clone-all for ANY source: SQLite session store
 # (+wal/shm, can reach many GB), session dirs, `hermes backup` archives, quick-backup
@@ -1200,7 +1201,7 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
 
     def _ignore(directory: str, names: list[str]) -> set:
         ignored = set(ignore(directory, names))
-        for name in names:
+        for name in [n for n in names if n not in ignored]:  # an excluded junction stays excluded
             target = _junction_target(os.path.join(directory, name))
             if target is not None:
                 junctions[os.path.join(directory, name)] = target
@@ -1235,7 +1236,7 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
     # grant through the credential-pool fallback.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-    stripped = strip_cloned_single_use_oauth_grants(profile_dir)
+    stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)
     if any(stripped.values()):
         logger.info(
             "profile %s: dropped cloned single-use OAuth grants %s "
@@ -1256,7 +1257,7 @@ def _strip_multiplex_flag(config_path: Path) -> None:
     with contextlib.suppress(Exception):  # creation must not fail over an unreadable copy
         from hermes_cli.config import atomic_config_replace, read_user_config_raw
         cfg = read_user_config_raw(config_path)
-        gateway = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+        gateway: dict[str, Any] = raw_gw if isinstance(raw_gw := cfg.get("gateway"), dict) else {}
         if "multiplex_profiles" not in cfg and "multiplex_profiles" not in gateway:
             return
         cfg.pop("multiplex_profiles", None)
@@ -1636,7 +1637,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
     override so the runtime reads THIS profile's bot-desktop/ state, whichever profile invoked the op.
     A failure here is logged, never fatal: the profile op is what the user asked for."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
     if not runtime.is_supported_host():
         return
     token = set_hermes_home_override(profile_dir)
@@ -1646,7 +1647,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
             # The screen a human's exclusion protected is gone; on rename the directory (lease.json
             # included) moves with the profile, and a human lease for a dead viewer would fence the
             # agent out of the renamed profile's next screen until someone force-released it.
-            from tools.bot_desktop import lease
+            from bots.desktop import lease
             lease.release()
     except Exception as e:
         logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e)
@@ -1743,7 +1744,7 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     # The main serve process survives this deletion. Stop only this profile's MCP
     # transports and release cached stderr handles, including completed probes.
     from hermes_constants import hermes_home_key
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers(scope=hermes_home_key(profile_dir))
 
     # Release this process's holographic memory-store connections into the profile. The
@@ -2139,9 +2140,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         staged = Path(tmpdir) / canon
         shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
         for rel, content in (extra_files or {}).items():
-            target = staged.joinpath(*normalize_archive_parts(rel))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            write_staged_archive_file(staged, rel, content)
         _scrub_export_secrets(staged)
         return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
@@ -2202,6 +2201,387 @@ def _refuse_rename_without_file_tooling(old_canon: str) -> None:
             f"Cannot rename profile '{old_canon}': its config lives in the {backend.name!r} config "
             "backend under that name, and renaming it there is not supported. Nothing was changed.")
 
+
+def rename_profile(old_name: str, new_name: str) -> Path:
+    """Rename a profile: directory, wrapper script, service, active_profile. The default
+    profile's home IS the installation root, so "renaming" it sets a presentation-only
+    ``display_name`` instead — the canonical id stays ``default``."""
+    old_canon = _canon_valid(old_name)
+    if old_canon == "default":
+        if not (new_name or "").strip():
+            raise ValueError("Display name cannot be empty.")
+        cleaned = set_profile_display_name("default", new_name)
+        print(f"✓ Display name set: {cleaned} (canonical id remains 'default')")
+        return _get_default_hermes_home()
+    new_canon = _canon_valid(new_name)
+    if new_canon == "default":
+        raise ValueError("Cannot rename to 'default' — it is reserved.")
+    _refuse_rename_without_file_tooling(old_canon)
+    old_dir = get_profile_dir(old_canon)
+    new_dir = get_profile_dir(new_canon)
+    if not old_dir.is_dir():
+        raise _unknown_profile_error(old_canon)
+    if new_dir.exists():
+        raise _profile_exists_error(new_canon, new_dir)
+
+    # 1. Remove the old name's service even when its gateway is stopped (the unit runs ``--profile <old>``
+    # and would crash-loop on the next login or boot), then stop the gateway and the screen holding old paths.
+    # 1b. Unroute the old name from a live multiplexer BEFORE the move (same protocol as delete_profile):
+    # it serves a multiplexed secondary that has no gateway.pid; a writer outside ``mkdir_under_hermes_home``
+    # can re-create the moved-away home, which the reconcile could re-adopt as a ghost (#109267). 1c. Release
+    # this process's MCP stderr handle into the old home: Windows refuses to rename a dir holding an open file.
+    # 2. A move that doesn't land (Ctrl-C in the service stop or owner wait, EXDEV, a racing writer) gives the
+    # name back unless a delete or rename took the home; after it lands, the old name is never re-served.
+    from hermes_constants import hermes_home_key
+    from hermes_cli.profiles_initialization import publish_staging
+    from tools.mcp.runtime import shutdown_mcp_servers
+    gw_running = _check_gateway_running(old_dir)
+    service_removed = live_mux = renamed = False
+    old_identity, unfinished_delete = None, named_profile_is_deleted(old_dir)
+    try:
+        service_removed = _cleanup_gateway_service(old_canon, old_dir)
+        _maybe_unregister_gateway_service(old_canon)
+        if gw_running:
+            _stop_gateway_process(old_dir)
+        _stop_bot_desktop(old_dir)
+        live_mux, old_identity = _live_default_multiplexer(), old_dir.lstat()
+        mark_named_profile_deleted(old_dir, incomplete=True)  # a bound writer can't rebuild it; create never replaces one
+        if live_mux:
+            _notify_multiplexer(old_canon)
+        shutdown_mcp_servers(scope=hermes_home_key(old_dir))
+        if live_mux and not wait_profile_unowned(old_dir):  # same owner wait as delete_profile
+            raise RuntimeError("a running gateway still owns this profile; retry the rename once it settles")
+        publish_staging(old_dir, new_dir, lambda: _profile_exists_error(new_canon, new_dir))  # a racing publish wins
+        renamed = True
+    finally:
+        moved = renamed  # identity only for an interrupt after the move: FAT/CIFS may change the dir ID
+        if not moved and old_identity is not None:
+            with contextlib.suppress(OSError):  # no new_dir: the move never landed
+                moved = os.path.samestat(new_dir.lstat(), old_identity)
+        if moved:
+            clear_named_profile_deleted(new_dir)  # the old name's record stays incomplete: nothing after the move races it
+        elif not unfinished_delete and old_dir.is_dir():  # an unfinished delete, or a home a racing delete took
+            clear_named_profile_deleted(old_dir)
+            if live_mux:
+                _notify_multiplexer(old_canon)
+            _maybe_register_gateway_service(old_canon)
+            if service_removed:
+                print(f"⚠ The gateway service was removed. Reinstall it with: hermes -p {old_canon} gateway install")
+    print(f"✓ Renamed {old_dir.name} → {new_dir.name}")
+
+    # 2b. Record the rename so Bot Mode group chats can re-link persisted
+    # member descriptors to the new slug (#110200). Best-effort: a metadata
+    # write failure must never fail the rename itself.
+    from hermes_cli.profile_identity import _record_profile_rename
+    _record_profile_rename(new_dir, old_canon)
+
+    # 3. Let the profile's memory provider re-key what it stores under the old name.
+    from hermes_cli.profile_memory_config import notify_memory_provider
+    notify_memory_provider(new_dir, lambda p: p.on_profile_renamed(old_canon, new_canon, str(new_dir)))
+
+    # 4. Update wrapper script
+    remove_wrapper_script(old_canon)
+    collision = check_alias_collision(new_canon)
+    if not collision:
+        create_wrapper_script(new_canon)
+        print(f"✓ Alias updated: {new_canon}")
+    else:
+        print(f"⚠ Cannot create alias '{new_canon}' — {collision}")
+
+    # 5. Update active_profile if it pointed to old name
+    _retarget_active_profile(old_canon, new_canon, f"✓ Active profile updated: {new_canon}")
+
+    # 6. Migrate profile-name-keyed session/routing state (session keys, profile_name, heartbeats,
+    # delivery + routing index) from the old name to the new one. A stale ``agent:<old>:*`` routing
+    # key otherwise resolves to a profile that no longer exists on every inbound event.
+    from hermes_cli.profile_identity import _migrate_profile_identity
+    _migrate_profile_identity(old_canon, new_canon, live_mux)
+
+    # 7. Hot-serve the renamed profile now (mirrors create; a missed signal only delays it).
+    if live_mux:
+        _notify_multiplexer(new_canon)
+    _maybe_register_gateway_service(new_canon)
+    if service_removed:
+        print(f"⚠ The gateway service was removed. Reinstall it with: hermes -p {new_canon} gateway install")
+    return new_dir
+
+
+# Profile env resolution (called from _apply_profile_override)
+
+def profile_root_for_env_home(env_home: str, default_root: Path) -> Path:
+    """Hermes root named by an exported ``HERMES_HOME``: the grandparent of a profile-shaped value
+    (``<root>/profiles/<name>``, mirrors ``get_default_hermes_root()``), the value itself otherwise,
+    *default_root* when unset. Pure: callers pass any process's env, not only ``os.environ``."""
+    env_home = env_home.strip()
+    if not env_home:
+        return default_root
+    env_path = Path(env_home)
+    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+
+
+def resolve_profile_env(profile_name: str) -> str:
+    """Resolve a profile name to a HERMES_HOME path string. Called early in the CLI entry
+    point, before hermes modules are imported, to set HERMES_HOME.
+
+    When HERMES_HOME is already set, the configured spelling IS the launch root (it may be a
+    junction/symlink alias of the platform default). Keep that spelling so profile re-home does not destroy
+    the launcher's lexical provenance -- the subprocess sanitizer needs it to match Hermes-owned PYTHONPATH
+    entries written in the same spelling (#82581 junction follow-up). Physically the paths are identical
+    (junction-transparent); only the spelling is preserved.
+    """
+    canon = _canon_valid(profile_name)
+    root = profile_root_for_env_home(os.environ.get("HERMES_HOME", ""), _get_default_hermes_home())
+    if canon == "default":
+        return str(root)
+    profile_dir = root / "profiles" / canon
+    if not named_profile_is_live(profile_dir):
+        raise _missing_profile_error(canon, profile_dir)
+    return str(profile_dir)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+_CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
+    "hermes-agent",
+    ".worktrees",
+    "profiles",
+    "bin",
+    "node_modules",
+    # Managed runtime trees — install artifacts, never profile state
+    # (install/profile bucket split; see test_install_bucket_separation).
+    ".hermes-runtime",
+    "node",
+}) | LOCAL_RUNTIME_ROOT_DIRS
+
+def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool = False) -> None:
+    """``shutil.copytree(symlinks=True)`` that re-creates NTFS junctions as junctions instead of
+    traversing them. A ``skills/foo`` junction into a ``skills.external_dirs`` root copied as a
+    physical tree is a second same-named candidate and ``locate_skill`` refuses to guess (#113471).
+    A junction whose target is gone is skipped with a warning, never a crash."""
+    junctions: dict[str, str] = {}
+
+    def _ignore(directory: str, names: list[str]) -> set:
+        ignored = set(ignore(directory, names))
+        for name in names:
+            target = _junction_target(os.path.join(directory, name))
+            if target is not None:
+                junctions[os.path.join(directory, name)] = target
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=dirs_exist_ok, ignore=_ignore)
+    if junctions:
+        import _winapi  # Windows-only stdlib module; only reachable once a junction was seen
+    for link, target in junctions.items():
+        try:
+            _winapi.CreateJunction(target, os.path.join(dst, os.path.relpath(link, src)))
+        except OSError as exc:
+            logger.warning("clone: skipped junction %s -> %s (%s)", link, target, exc)
+
+def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional[dict]:
+    """--clone-all: full copytree minus infrastructure/history, then strip runtime files and single-use OAuth grants."""
+    _copytree_keep_junctions(source_dir, profile_dir, _clone_all_copytree_ignore(source_dir))
+    if materialized := _materialize_symlinked_files(source_dir, profile_dir):
+        logger.info("profile %s: materialized symlinked %s so the clone never writes through to %s",
+                    canon, materialized, source_dir)
+    with contextlib.suppress(OSError):  # copytree keeps a loose source mode; owner-only like --clone
+        os.chmod(str(profile_dir / ".env"), 0o600)
+    # Excluded history dirs (sessions/, cron/) must still exist as empty dirs so the clone runs.
+    for subdir in _PROFILE_DIRS:
+        (profile_dir / subdir).mkdir(parents=True, exist_ok=True)
+    for stale in _CLONE_ALL_STRIP:
+        (profile_dir / stale).unlink(missing_ok=True)
+    # auth.json / .anthropic_oauth.json copied verbatim fork single-use OAuth grants
+    # (Anthropic / Codex / xAI): one credential with two owners, and the first profile to
+    # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
+    # grant through the credential-pool fallback.
+    from hermes_cli.auth import strip_cloned_single_use_oauth_grants
+    stripped = strip_cloned_single_use_oauth_grants(profile_dir)
+    if any(stripped.values()):
+        logger.info(
+            "profile %s: dropped cloned single-use OAuth grants %s "
+            "(inherits the root grant instead)", canon, stripped,
+        )
+    from agent.vault_store import VaultError, VaultStore
+    try:  # a keychain-mode vault's copied pointer names the source's entry: the clone gets its own
+        return VaultStore(profile_dir / "vault").own_copied_key(get_profile_dir(canon) / "vault")
+    except VaultError as exc:
+        raise ValueError(f"Cannot copy the vault from {source_dir}: {exc}") from exc
+
+def _strip_multiplex_flag(config_path: Path) -> None:
+    """Multiplexing belongs to the default profile; a clone that keeps the flag would start its
+    own multiplexer (or be refused at boot) the first time it runs a gateway."""
+    if not config_exists(config_path):
+        return
+    with contextlib.suppress(Exception):  # creation must not fail over an unreadable copy
+        from hermes_cli.config import atomic_config_replace, read_user_config_raw
+        cfg = read_user_config_raw(config_path)
+        gateway = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+        if "multiplex_profiles" not in cfg and "multiplex_profiles" not in gateway:
+            return
+        cfg.pop("multiplex_profiles", None)
+        gateway.pop("multiplex_profiles", None)
+        if not gateway and "gateway" in cfg:
+            cfg.pop("gateway")
+        # Deleting the flag is deliberate, so use the replace writer (the plain writer refuses
+        # omissions); the clone's comments still survive the round-trip.
+        atomic_config_replace(config_path, cfg)
+
+def _stop_bot_desktop(profile_dir: Path) -> None:
+    """Stop the profile's Bot Desktop (Xvnc + Xfce launcher) before its directory is removed or renamed;
+    gateway shutdown does not reach it (its own session, its own pid file). Scoped through the hermes-home
+    override so the runtime reads THIS profile's bot-desktop/ state, whichever profile invoked the op.
+    A failure here is logged, never fatal: the profile op is what the user asked for."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.bot_desktop import runtime
+    if not runtime.is_supported_host():
+        return
+    token = set_hermes_home_override(profile_dir)
+    try:
+        if runtime.stop():
+            print("✓ Bot Desktop stopped")
+            # The screen a human's exclusion protected is gone; on rename the directory (lease.json
+            # included) moves with the profile, and a human lease for a dead viewer would fence the
+            # agent out of the renamed profile's next screen until someone force-released it.
+            from tools.bot_desktop import lease
+            lease.release()
+    except Exception as e:
+        logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e)
+    finally:
+        reset_hermes_home_override(token)
+
+def delete_profile(name: str, yes: bool = False) -> Path:
+    """Delete a profile, its wrapper script, and its gateway service (service disabled first
+    to prevent auto-restart, gateway stopped if running)."""
+    canon = normalize_profile_name(name)
+    if canon == "default":
+        raise ValueError("Cannot delete the default profile (~/.hermes).\nTo remove everything, use: hermes uninstall")
+    canon, profile_dir = _existing_profile_dir(canon)
+    gw_running = _check_gateway_running(profile_dir)
+    wrapper_path = _find_our_wrapper(canon)
+    _print_delete_summary(canon, profile_dir, gw_running, wrapper_path)
+    if not yes:
+        print()
+        try:
+            confirm = input(f"Type '{canon}' to confirm: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            confirm = None
+            print()
+        if confirm != canon:
+            print("Cancelled.")
+            return profile_dir
+
+    # 1. Disable service (prevents auto-restart); drop the s6 slot on container (host no-op).
+    _cleanup_gateway_service(canon, profile_dir)
+    _maybe_unregister_gateway_service(canon)
+
+    # 2. Stop the gateway, then other backends bound to this profile (Desktop-spawned
+    # serve/dashboard the pid file never names): they hold the SQLite connection open and
+    # keep writing, which made rmtree fail ENOTEMPTY and resurrected the deleted tree.
+    if gw_running:
+        _stop_gateway_process(profile_dir)
+    _stop_profile_backends(canon, profile_dir)
+    _stop_bot_desktop(profile_dir)
+
+    # Tombstone before rmtree so a stale serve/logging mkdir cannot relist this name live.
+    mark_named_profile_deleted(profile_dir, incomplete=True)  # until rmtree succeeds
+    # 5. The name no longer resolves; clear active_profile now, since Ctrl-C skips the code after rmtree
+    _retarget_active_profile(canon, "default", "✓ Active profile reset to default")
+    # The multiplexer sees the tombstone, stops this profile's adapters and releases its handles
+    # into the directory before we remove it. Identity settlement is a separate delete-only
+    # operation below: an ordinary unserve must preserve identity, because a rename's old name
+    # leaves the served set exactly like a deleted one does (#111926, delete side).
+    _notify_multiplexer(canon)
+    identity_settled = _purge_identity(canon)
+
+    # The main serve process survives this deletion. Stop only this profile's MCP
+    # transports and release cached stderr handles, including completed probes.
+    from hermes_constants import hermes_home_key
+    from tools.mcp.lifecycle import shutdown_mcp_servers
+    shutdown_mcp_servers(scope=hermes_home_key(profile_dir))
+
+    # Release this process's holographic memory-store connections into the profile. The
+    # Desktop's main serve process opens memory_store.db for every profile and is
+    # deliberately not stopped above; on Windows its handles fail rmtree with WinError 32.
+    # Inside serve (DELETE /api/profiles/<name>) the handles live here; from the CLI no-op.
+    with contextlib.suppress(Exception):  # best-effort: never block the delete on the release path
+        # 2c. See #88347.
+        from plugins.memory import import_provider_module
+        _released = import_provider_module("holographic", "store").MemoryStore.release_all_under(profile_dir)
+        if _released:
+            print(f"✓ Released {_released} memory-store connection(s) held by this process")
+    with contextlib.suppress(Exception):
+        from persistence_assembly import close_stores_under
+        _closed = close_stores_under(profile_dir)
+        if _closed:
+            print(f"✓ Released {_closed} session database connection(s) held by this process")
+
+    # The Desktop serve process routes its agent/errors logs for every profile through one
+    # QueueListener. On Windows those ConcurrentRotatingFileHandler instances retain their
+    # ``.__*.lock`` files until explicitly closed, so rmtree otherwise fails with WinError 32.
+    with contextlib.suppress(Exception):
+        from hermes_logging import release_profile_log_handlers
+        _released_logs = release_profile_log_handlers(profile_dir)
+        if _released_logs:
+            print(f"✓ Released {_released_logs} profile log handler(s) held by this process")
+
+    # 3. Remove wrapper script
+    if wrapper_path and remove_wrapper_script(canon):
+        print(f"✓ Removed {wrapper_path}")
+
+    # 4. Remove profile directory
+    remove_error: Exception | None = None
+    try:
+        # A multiplexer still tearing the profile down holds its gateway.lock: never remove a home
+        # a live runtime owns (its writers would recreate the tree under the tombstone).
+        if not wait_profile_unowned(profile_dir):
+            raise RuntimeError("a running gateway still owns this profile; retry the delete once it settles")
+        _rmtree_with_retry(profile_dir, _rmtree_make_writable)
+        record_delete_finished(profile_dir)
+        print(f"✓ Removed {profile_dir}")
+    except Exception as e:
+        print(f"⚠ Could not remove {profile_dir}: {e}")
+        remove_error = e
+
+    if remove_error is not None:
+        raise delete_failed_error(canon, profile_dir, remove_error) from remove_error
+    print(f"\nProfile '{canon}' deleted.")
+    if not identity_settled:
+        # Filesystem work and runtime teardown are done; the durable identity is not. Report the
+        # partial settlement as a typed failure (still a RuntimeError for the CLI's handler)
+        # instead of a clean success; the type carries the path and the retry for surfaces that
+        # can report a partial success.
+        raise ProfileIdentitySettlementPending(canon, profile_dir)
+    return profile_dir
+
+def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, str]] = None) -> Path:
+    """Export a profile to a tar.gz archive; credential files are excluded and staged text is
+    force-redacted first. Returns the output file path."""
+    import tempfile
+    canon, profile_dir = _existing_profile_dir(name)
+    base = str(Path(output_path)).removesuffix(".tar.gz").removesuffix(".tgz")  # writer appends .tar.gz
+
+    # The default profile IS ~/.hermes (dir name ".hermes"), so both paths stage a filtered
+    # copy under a temp dir named after the canonical id: root allow-list for default,
+    # credential exclusion for named profiles.
+    def _ignore_credentials(directory: str, contents: list) -> set:
+        ignored = _non_exportable_entries(directory, contents)
+        ignored.update(_export_credential_entries(directory, contents))
+        rel = Path(directory).relative_to(profile_dir).parts
+        ignored.update(e for e in contents if profile_path_is_private((*rel, e)))
+        if Path(directory) == profile_dir:
+            ignored |= PM_RUNTIME_ROOT_DIRS & set(contents)
+        return ignored
+
+    ignore = _default_export_ignore(profile_dir) if canon == "default" else _ignore_credentials
+    with tempfile.TemporaryDirectory() as tmpdir:
+        staged = Path(tmpdir) / canon
+        shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
+        for rel, content in (extra_files or {}).items():
+            target = staged.joinpath(*normalize_archive_parts(rel))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        _scrub_export_secrets(staged)
+        return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
 def rename_profile(old_name: str, new_name: str) -> Path:
     """Rename a profile: directory, wrapper script, service, active_profile. The default
@@ -2307,36 +2687,3 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     if service_removed:
         print(f"⚠ The gateway service was removed. Reinstall it with: hermes -p {new_canon} gateway install")
     return new_dir
-
-
-# Profile env resolution (called from _apply_profile_override)
-
-def profile_root_for_env_home(env_home: str, default_root: Path) -> Path:
-    """Hermes root named by an exported ``HERMES_HOME``: the grandparent of a profile-shaped value
-    (``<root>/profiles/<name>``, mirrors ``get_default_hermes_root()``), the value itself otherwise,
-    *default_root* when unset. Pure: callers pass any process's env, not only ``os.environ``."""
-    env_home = env_home.strip()
-    if not env_home:
-        return default_root
-    env_path = Path(env_home)
-    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
-
-
-def resolve_profile_env(profile_name: str) -> str:
-    """Resolve a profile name to a HERMES_HOME path string. Called early in the CLI entry
-    point, before hermes modules are imported, to set HERMES_HOME.
-
-    When HERMES_HOME is already set, the configured spelling IS the launch root (it may be a
-    junction/symlink alias of the platform default). Keep that spelling so profile re-home does not destroy
-    the launcher's lexical provenance -- the subprocess sanitizer needs it to match Hermes-owned PYTHONPATH
-    entries written in the same spelling (#82581 junction follow-up). Physically the paths are identical
-    (junction-transparent); only the spelling is preserved.
-    """
-    canon = _canon_valid(profile_name)
-    root = profile_root_for_env_home(os.environ.get("HERMES_HOME", ""), _get_default_hermes_home())
-    if canon == "default":
-        return str(root)
-    profile_dir = root / "profiles" / canon
-    if not named_profile_is_live(profile_dir):
-        raise _missing_profile_error(canon, profile_dir)
-    return str(profile_dir)

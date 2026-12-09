@@ -28,12 +28,12 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     # vocabulary); model_tools session-filters the list to tools the session has.
     if orchestration_available:
         restrictions_rule = (
-            "- Children cannot call clarify, memory, or cronjob_manage.\n"
+            "- Children cannot call clarify, memory, or cronjob.\n"
             f"- Children can themselves delegate while depth remains (max_spawn_depth={_get_max_spawn_depth()}); the "
             "runtime derives this from depth automatically.\n"
         )
     else:
-        restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob_manage.\n"
+        restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob.\n"
     from agent.subagents.config import _get_independent_completions
 
     if independent_completions is None:
@@ -119,7 +119,7 @@ def _build_dynamic_schema_overrides() -> dict:
 def _p(type_: str, description: str, **extra) -> dict:
     return {"type": type_, **extra, "description": description}
 
-DELEGATE_TASK_SCHEMA = {
+DELEGATE_TASK_SCHEMA: dict[str, Any] = {
     "name": "delegate_task",
     # description is a placeholder: the real text, and tasks.maxItems, are built per get_definitions() call by
     # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.
@@ -285,3 +285,115 @@ registry.register(
     # The single-task top-level shape, kept for old transcripts.
     compat_args=("goal", "context", "images", "max_iterations", "output_schema", "role"),
 )
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _build_top_level_description(*, independent_completions=None) -> str:
+    """delegate_task description: ONLY guidance stated nowhere else in the schema
+    (limits live in the 'tasks' parameter description, rebuilt per get_definitions())."""
+    try:
+        orchestration_available = _get_max_spawn_depth() >= 2 and _get_orchestrator_enabled()
+    except Exception:
+        orchestration_available = False
+    # Mention recursion only where it's actually available. send_message is deliberately not named (gateway-internal
+    # vocabulary); model_tools session-filters the list to tools the session has.
+    if orchestration_available:
+        restrictions_rule = (
+            "- Children cannot call clarify, memory, or cronjob_manage.\n"
+            f"- Children can themselves delegate while depth remains (max_spawn_depth={_get_max_spawn_depth()}); the "
+            "runtime derives this from depth automatically.\n"
+        )
+    else:
+        restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob_manage.\n"
+    from agent.subagents.config import _get_independent_completions
+
+    if independent_completions is None:
+        independent_completions = _get_independent_completions()
+    delivery = _DELIVERY_INDEPENDENT if independent_completions else _DELIVERY_JOINED
+    return _DESCRIPTION_HEAD.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
+
+DELEGATE_TASK_SCHEMA = {
+    "name": "delegate_task",
+    # description is a placeholder: the real text, and tasks.maxItems, are built per get_definitions() call by
+    # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.
+    # Lazy (not at import) so cli.CLI_CONFIG isn't forced to load before the test conftest redirects HERMES_HOME.
+    "description": (
+        "Spawn one or more subagents in isolated contexts. "
+        "Description is rebuilt at every get_definitions() call to reflect the user's current delegation limits."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            # The handler also accepts the legacy single-goal shape (top-level `goal`/`context`/`output_schema`),
+            # wrapped into a one-entry batch at dispatch, and a per-task `role` (legacy, ignored: capability is
+            # depth-derived). Both unadvertised on purpose (old transcripts only); do not re-add. maxItems is the
+            # user's delegation.max_concurrent_children, set by _build_dynamic_schema_overrides(); a constant
+            # here would misstate a configured limit. delegate_task() refuses a longer list with a clear error.
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "goal": _p(
+                            "string",
+                            "What this subagent should accomplish. Be specific and self-contained.",
+                        ),
+                        "context": _p(
+                            "string",
+                            "Background THIS child needs: file paths, error messages, constraints. Each child "
+                            "sees only its own context — repeat shared background in every task that needs it.",
+                        ),
+                        "output_schema": _p(
+                            "object",
+                            "JSON Schema this child's final answer must validate against (told to the "
+                            "child up front; parent validates with one bounded correction retry; result gains "
+                            "schema_valid, plus schema_errors on failure — the child's raw text is still returned "
+                            "as summary, never discarded). Keep it forgiving — require only fields you will read.",
+                        ),
+                        "images": _p(
+                            "array",
+                            "Images this child must SEE: local file paths or http(s) URLs — e.g. a "
+                            "screenshot the user sent, a design mock, a chart. Vision-capable children receive the "
+                            "pixels on their first turn; non-vision children get path hints for vision_analyze. Text "
+                            "files do NOT belong here — put paths in 'context' instead.",
+                            items={"type": "string"},
+                            maxItems=_MAX_TASK_IMAGES,
+                        ),
+                        "group": _p(
+                            "string",
+                            "Result-delivery bucket. Tasks sharing a group return together in ONE message once all of "
+                            "them finish; a task with its own group returns alone when it finishes. Does not order "
+                            "execution; if B needs A's output, dispatch B after A returns.",
+                        ),
+                    },
+                    "required": ["goal"],
+                },
+                "description": (
+                    "One entry per subagent; several run in parallel. The user sets the entry limit with "
+                    "delegation.max_concurrent_children. Required when spawning."
+                ),
+            },
+            # `background` (bool) is also accepted — DEPRECATED, ignored: top-level
+            # delegations always run in the background. Unadvertised; do not re-add.
+            "action": _p(
+                "string",
+                "Live control of running children: "
+                "'list' = ids/goals/status/transcripts; 'steer' = queue "
+                "course-correction text into one child without stopping it; 'stop' = end one child "
+                "early (partial result still returns); 'continue' = give a FINISHED child a follow-up: "
+                "it resumes its own conversation and returns like a spawn. "
+                "Control actions return immediately; tasks are ignored unless spawning.",
+                enum=["spawn", "list", "steer", "stop", "continue"], default="spawn",
+            ),
+            "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
+            "message": _p(
+                "string",
+                "Required for action='steer': the course correction, delivered to the child as a user "
+                "message after its current tool calls. Be directive and specific. "
+                "For 'continue': the child's next instruction.",
+            ),
+        },
+        "required": [],
+    },
+}

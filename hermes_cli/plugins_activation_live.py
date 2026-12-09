@@ -28,8 +28,8 @@ def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str,
     if not names:
         return []
     try:
-        from tools.mcp.config import _filter_suspicious_mcp_servers, _load_mcp_config
-        from tools.mcp.discovery import register_mcp_servers
+        from tools.mcp.transport import _filter_suspicious_mcp_servers, _load_mcp_config
+        from tools.mcp.manager import register_mcp_servers
         configured = _load_mcp_config()
     except Exception as exc:
         logger.warning("plugin MCP activation could not read server config: %s", exc)
@@ -58,13 +58,13 @@ def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str,
 def _utility_suffixes() -> tuple:
     """The resource/prompt wrappers every MCP server gets (``mcp__x__list_resources``, ...): callable,
     but they say nothing about what the plugin does, so they are left out of counts and listings."""
-    from tools.mcp.registration import _UTILITY_HANDLER_FACTORIES
+    from tools.mcp.handlers import _UTILITY_HANDLER_FACTORIES
     return tuple(f"_{kind}" for kind in _UTILITY_HANDLER_FACTORIES)
 
 
 def _server_error(name: str) -> Optional[str]:
     try:
-        from tools.mcp.discovery import get_mcp_status
+        from tools.mcp.manager import get_mcp_status
         for entry in get_mcp_status():
             if entry.get("name") == name:
                 return entry.get("error")
@@ -95,7 +95,7 @@ def catalog_plugin_skill(written: str) -> Optional[str]:
     if target is None:
         return None
     manager = get_plugin_manager()
-    keys = {key for key, loaded in manager._plugins.items()
+    keys = {key for key, loaded in list(manager._plugins.items())
             if loaded.manifest.path and Path(loaded.manifest.path).resolve() == target.resolve()}
     return next((qualified for qualified, entry in sorted(manager._plugin_skills.items())
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)
@@ -135,3 +135,73 @@ def _tool_prefix(server: str) -> str:
     """``mcp__<server>__``: the start of every registered tool name of ``server``."""
     from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, sanitize_mcp_name_component
     return f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server)}__"
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Connect every portable MCP server ``activation`` defers, under the caller's profile scope.
+    ``portable`` is the manager's portable server configs, read together with ``activation``.
+
+    Returns ``[{name, connected, tools, error?}]``, one row per server; a server that fails to
+    connect is reported, never retried. Never raises."""
+    names = list((activation.get("deferred") or {}).get("mcp_servers") or ())
+    if not names:
+        return []
+    try:
+        from tools.mcp.config import _filter_suspicious_mcp_servers, _load_mcp_config
+        from tools.mcp.discovery import register_mcp_servers
+        configured = _load_mcp_config()
+    except Exception as exc:
+        logger.warning("plugin MCP activation could not read server config: %s", exc)
+        return [{"name": n, "connected": False, "tools": [], "error": str(exc)} for n in names]
+    rows = []
+    for name in names:
+        config = configured.get(name) or _filter_suspicious_mcp_servers(
+            {name: portable[name]} if name in portable else {}).get(name)
+        if not isinstance(config, dict):
+            rows.append({"name": name, "connected": False, "tools": [], "error": "no MCP configuration"})
+            continue
+        try:
+            register_mcp_servers({name: config})
+            from tools.connectors.mcp import _registered_tool_names
+            tools = [t for t in _registered_tool_names(name) if not t.endswith(_utility_suffixes())]
+        except Exception as exc:
+            rows.append({"name": name, "connected": False, "tools": [], "error": str(exc)})
+            continue
+        row: dict[str, Any] = {"name": name, "connected": bool(tools), "tools": tools}
+        if not tools:
+            row["error"] = _server_error(name) or "the server did not connect"
+        rows.append(row)
+    return rows
+
+def _utility_suffixes() -> tuple:
+    """The resource/prompt wrappers every MCP server gets (``mcp__x__list_resources``, ...): callable,
+    but they say nothing about what the plugin does, so they are left out of counts and listings."""
+    from tools.mcp.registration import _UTILITY_HANDLER_FACTORIES
+    return tuple(f"_{kind}" for kind in _UTILITY_HANDLER_FACTORIES)
+
+def _server_error(name: str) -> Optional[str]:
+    try:
+        from tools.mcp.discovery import get_mcp_status
+        for entry in get_mcp_status():
+            if entry.get("name") == name:
+                return entry.get("error")
+    except Exception:
+        return None
+    return None
+
+def catalog_plugin_skill(written: str) -> Optional[str]:
+    """The registered name of a plugin skill written ``<catalog-name>:<skill>`` (``blender:blender``), or
+    None when that catalog plugin is not installed in this profile or registered no such skill. Skills
+    register under the plugin's manifest name, which need not match its catalog entry name."""
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_cmd import _catalog_installed_dir
+    catalog_name, _, bare = written.partition(":")
+    target = _catalog_installed_dir(catalog_name)
+    if target is None:
+        return None
+    manager = get_plugin_manager()
+    keys = {key for key, loaded in manager._plugins.items()
+            if loaded.manifest.path and Path(loaded.manifest.path).resolve() == target.resolve()}
+    return next((qualified for qualified, entry in sorted(manager._plugin_skills.items())
+                 if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)

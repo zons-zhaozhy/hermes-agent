@@ -106,11 +106,9 @@ def _local_tool_label(name: str, arguments: Any) -> ToolLabel:
                      emoji=_registry_emoji(name), name=name, preview=_arg_preview(name, arguments))
 
 
-def _malformed_calls_label(count: int) -> ToolLabel:
-    unit = "call" if count == 1 else "calls"
-    return ToolLabel(kind="tool", app="Invalid tool call",
-                     action=f"{count} {unit} rejected (missing tool name)",
-                     emoji=DEFAULT_TOOL_EMOJI, name="", preview="")
+def _unnamed_label(arguments: Any) -> ToolLabel:
+    return ToolLabel(kind="tool", app="Unnamed call", action="", emoji=DEFAULT_TOOL_EMOJI,
+                     name="", preview=_arg_preview("", arguments))
 
 
 def label_for_tool_name(name: str, arguments: Any = None) -> Optional[ToolLabel]:
@@ -146,6 +144,32 @@ def _bridge_labels(function_name: str, args: dict[str, Any]) -> list[ToolLabel]:
                       action=f"{count} tool" if count == 1 else f"{count} tools",
                       emoji=DESCRIBE_EMOJI, name=function_name)]
 
+
+def labels_for_call(function_name: str, function_args: Any) -> list[ToolLabel]:
+    args = function_args if isinstance(function_args, dict) else {}
+    if function_name in ("tool_search", "tool_describe"):
+        return _bridge_labels(function_name, args)
+    if function_name != "tool_call":
+        label = label_for_tool_name(function_name, args)
+        return [label] if label is not None and label.kind != "tool" else []
+    entries = args.get("calls")
+    entries = entries if isinstance(entries, list) else [args]
+    labels = []
+    for entry in entries:
+        entry = entry if isinstance(entry, dict) else {}
+        arguments = entry.get("arguments")
+        entry_name = entry.get("name")
+        label = label_for_tool_name(entry_name, arguments) if isinstance(entry_name, str) else None
+        labels.append(label if label is not None else _unnamed_label(arguments))
+    return labels
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _malformed_calls_label(count: int) -> ToolLabel:
+    unit = "call" if count == 1 else "calls"
+    return ToolLabel(kind="tool", app="Invalid tool call",
+                     action=f"{count} {unit} rejected (missing tool name)",
+                     emoji=DEFAULT_TOOL_EMOJI, name="", preview="")
 
 def labels_for_call(function_name: str, function_args: Any) -> list[ToolLabel]:
     args = function_args if isinstance(function_args, dict) else {}

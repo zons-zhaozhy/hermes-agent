@@ -26,7 +26,6 @@ from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
-from tests.tui_gateway._prompt_submit_thread import turn_thread
 from agent.subagents import background as ad
 from tui_gateway import server
 from tui_gateway.transport import bind_transport, reset_transport
@@ -1310,14 +1309,11 @@ def test_write_json_unserializable_payload_becomes_error_frame(monkeypatch, capl
     """The stdio twin of the WS guard (#92506): an unserializable result must reach the Ink TUI /
     stdio bridge as a JSON-RPC error frame with the original id plus a log line, not kill the pool
     worker silently while the client waits forever."""
-    import datetime
-    import logging
-
     out = _ChunkyStdout()
     monkeypatch.setattr(server, "_real_stdout", out)
     with caplog.at_level(logging.ERROR, logger="tui_gateway.transport"):
         assert server.write_json({"jsonrpc": "2.0", "id": "profiles",
-                                  "result": {"created": datetime.datetime(2026, 8, 22)}}) is True
+                                  "result": {"created": datetime(2026, 8, 22)}}) is True
     frame = json.loads("".join(out.parts))
     assert frame["id"] == "profiles" and frame["error"]["code"] == -32603
     assert "datetime" in frame["error"]["message"]
@@ -2522,7 +2518,7 @@ def test_load_enabled_toolsets_filters_invalid_tui_env(monkeypatch, capsys):
 def test_load_enabled_toolsets_accepts_plugin_env_after_discovery(monkeypatch):
     monkeypatch.setenv("HERMES_TUI_TOOLSETS", "plugin_demo")
 
-    import toolsets
+    from tools import toolsets
 
     discovered = {"ready": False}
     original_validate = toolsets.validate_toolset
@@ -2576,11 +2572,11 @@ def test_load_enabled_toolsets_honors_disabled_project_on_configured_fallback(
     monkeypatch.delenv("HERMES_TUI_TOOLSETS", raising=False)
 
     import agent.coding_context as cc
-    import hermes_cli.tools_config as tools_config_mod
+    from tools import toolsets
 
     monkeypatch.setattr(cc, "coding_selection", lambda **_: None)
     monkeypatch.setattr(
-        tools_config_mod,
+        toolsets,
         "_get_platform_tools",
         lambda *_args, **_kwargs: {"memory", "web"},
     )
@@ -2626,7 +2622,7 @@ def test_load_enabled_toolsets_rejects_disabled_mcp_env(monkeypatch, capsys):
     # _load_enabled_toolsets. Toolsets inside their first release
     # (_RECENTLY_SHIPPED_TOOLSETS) are back-filled onto saved lists that never
     # offered them — allow those too.
-    from hermes_cli.tools_config import _RECENTLY_SHIPPED_TOOLSETS
+    from tools.toolsets import _RECENTLY_SHIPPED_TOOLSETS
 
     result = server._load_enabled_toolsets()
     assert result is not None
@@ -2651,7 +2647,7 @@ def test_load_enabled_toolsets_falls_back_when_tui_env_invalid(monkeypatch, caps
         config_mod, "load_config", lambda: {"platform_toolsets": {"cli": ["memory"]}}
     )
 
-    from hermes_cli.tools_config import _RECENTLY_SHIPPED_TOOLSETS
+    from tools.toolsets import _RECENTLY_SHIPPED_TOOLSETS
 
     result = server._load_enabled_toolsets()
     assert result is not None
@@ -3233,7 +3229,7 @@ def test_command_dispatch_reviews_staged_skill_writes(tmp_path, monkeypatch):
     # review command into the routing refusal, stranding staged writes with no surface
     # left. The review slice (pending/approve/reject/diff/approval) must answer; the
     # CLI-hub mutations must keep refusing.
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     home = tmp_path / "home"
     home.mkdir()
@@ -3290,7 +3286,7 @@ def test_command_dispatch_skills_gate_off_answers_instead_of_refusing(tmp_path, 
 def test_command_dispatch_memory_pending_reviews_staged_writes(tmp_path, monkeypatch):
     # Same fallback for /memory (#118812): the store must resolve under the session's
     # profile home, applying the write on approve instead of dropping it.
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     home = tmp_path / "home"
     home.mkdir()
@@ -3932,7 +3928,7 @@ def test_session_resume_profile_uses_profile_db_cwd(monkeypatch, tmp_path):
         lambda _agent, session=None: {"cwd": session.get("cwd") if session else ""},
     )
 
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.setattr(approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(approval, "load_permanent_allowlist", lambda: None)
@@ -3992,7 +3988,7 @@ def test_session_cwd_set_profile_session_updates_profile_db(monkeypatch, tmp_pat
     monkeypatch.setattr(server, "_persistence_for",
                         lambda db: contextlib.nullcontext(types.SimpleNamespace(sessions=Sessions(db))))
 
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
 
     _stores_open_as(monkeypatch, lambda _path: profile_db)
     monkeypatch.setattr(server, "_get_db", lambda: LaunchDB())
@@ -6111,7 +6107,7 @@ def test_init_session_fires_reset_hook(monkeypatch):
         lambda event, session_id, *_args: hooks.append((event, session_id)),
     )
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -7374,7 +7370,7 @@ def test_notification_poller_live_loop_requeues_foreign_completion_for_owner(
     """A foreign live-loop dequeue is handed back to its proven owner."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     delivered = {"a": [], "b": []}
     emitted = []
@@ -7438,7 +7434,7 @@ def test_completion_ownership_lineage_lookup_failure_fails_closed(monkeypatch):
     """A provenance lookup failure cannot turn an addressed event into ours."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _BrokenDB:
         def resolve_resume_target(self, _session_key):
@@ -7484,7 +7480,7 @@ def test_notification_poller_live_loop_drops_addressed_orphan(
     """A live poll never injects an addressed event whose owner is gone."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     delivered = []
     emitted = []
@@ -7536,7 +7532,7 @@ def test_notification_poller_drops_orphaned_events(monkeypatch, routing):
     """Addressed completions whose owner is gone are dropped, not hijacked."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     emitted = []
     delivered = []
@@ -7598,7 +7594,7 @@ def test_notification_poller_delivers_owned_events(
     """Direct, UI-origin, and compression-lineage owners are delivered."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _CompressionDB:
         def resolve_resume_target(self, key):
@@ -7806,7 +7802,7 @@ def test_run_prompt_submit_requeues_foreign_completion(
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
@@ -7845,7 +7841,7 @@ def test_run_prompt_submit_requeues_foreign_completion(
 def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp_path):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
@@ -7887,7 +7883,7 @@ def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_thread
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(
         monkeypatch, tmp_path, immediate_threads=False
@@ -7981,7 +7977,7 @@ def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _CompressionDB:
         def resolve_resume_target(self, key):
@@ -8035,7 +8031,7 @@ def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage
 def test_run_prompt_submit_prefers_origin_ui_session_id(monkeypatch, tmp_path):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     ownership_checks = []
@@ -8565,7 +8561,7 @@ def test_session_create_drops_pending_title_on_valueerror(monkeypatch):
 
 
 def test_config_set_yolo_toggles_session_scope():
-    from tools.approval import clear_session, is_session_yolo_enabled
+    from approval.gate import clear_session, is_session_yolo_enabled
 
     server._sessions["sid"] = _session()
     try:
@@ -8668,7 +8664,7 @@ def test_config_get_approval_mode_fails_safe_to_manual_for_invalid_explicit_valu
 
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     # _load_approval_mode delegates to the canonical resolver in
-    # tools.approval, which reads via hermes_cli.config.load_config —
+    # approval.gate, which reads via hermes_cli.config.load_config —
     # that path resolves HERMES_HOME from the environment, not
     # server._hermes_home.
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -8707,7 +8703,7 @@ def test_config_set_approval_mode_persists_three_way_value_and_emits_live_status
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     # config.set writes via server._hermes_home, but the post-write
     # session.info emit resolves the effective mode through the canonical
-    # tools.approval resolver (load_config → env HERMES_HOME).
+    # approval.gate resolver (load_config → env HERMES_HOME).
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     emitted = []
     monkeypatch.setattr(server, "_emit", lambda *args: emitted.append(args))
@@ -9316,3656 +9312,7 @@ def test_probe_credentials_allows_keyless_custom_runtime():
     assert server._probe_credentials(agent) == ""
 
 
-def test_setup_runtime_check_rejects_empty_runtime_key(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("openrouter/test-model", None))
-    # No pin anywhere (startup pin None, config model pin absent): the failure keeps naming the
-    # resolved route's provider.
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {}})
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "openrouter",
-            "api_key": "",
-            "source": "env/config",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    result = resp["result"]
-    assert result["ok"] is False
-    assert (result["provider"], result["model"], result["source"]) == (
-        "openrouter", "openrouter/test-model", "env/config"
-    )
-    assert result["error"]
-
-
-def test_setup_runtime_check_failure_names_the_configured_pin_not_the_chain_tail(monkeypatch):
-    """#124939: without an explicit ``provider`` the probe runs the startup pin and then the
-    fallback chain. When the chain only resolves at its tail (BWS secrets not yet hydrated at
-    boot), the runtime stops on the tail provider and the failure used to blame it — pointing
-    the user at a provider they never pinned. The failure must name the pin."""
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("glm-5.3", None))
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "zai"}})
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "openrouter",  # the chain tail that "resolved"
-            "api_key": "",
-            "source": "pool",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    result = resp["result"]
-    assert result["ok"] is False
-    assert result["provider"] == "zai"
-    assert result["error"] == "No usable credentials found for zai."
-    assert "openrouter" not in result["error"]
-
-
-def test_setup_runtime_check_failure_names_startup_env_pin(monkeypatch):
-    """The startup env pin (HERMES_TUI_PROVIDER) outranks the config model pin."""
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("glm-5.3", "zai"))
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "openai-api"}})
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "openrouter",
-            "api_key": "",
-            "source": "pool",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    result = resp["result"]
-    assert result["ok"] is False
-    assert result["error"] == "No usable credentials found for zai."
-
-
-def test_setup_runtime_check_allows_no_key_custom_runtime(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "custom",
-            "api_key": "no-key-required",
-            "source": "env/config",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    assert resp["result"]["ok"] is True
-    assert resp["result"]["provider"] == "custom"
-
-
-def test_setup_runtime_check_rejects_implicit_bedrock_when_unconfigured(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: False)
-    monkeypatch.setattr(server, "_load_cfg", dict)
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **_kw: {
-            "provider": "bedrock",
-            "api_key": "aws-sdk",
-            "source": "iam-role",
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    assert resp["result"]["ok"] is False
-    assert resp["result"]["provider"] == "bedrock"
-
-
-def test_setup_runtime_check_honors_requested_provider(monkeypatch):
-    """Onboarding must be able to validate the provider the user just connected."""
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_load_cfg", dict)
-
-    def fake_resolve(requested=None, **kwargs):
-        if requested == "nous":
-            return {
-                "provider": "nous",
-                "api_key": "invoke-jwt",
-                "source": "portal",
-            }
-        return {
-            "provider": "anthropic",
-            "api_key": "",
-            "source": "config",
-        }
-
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        fake_resolve,
-    )
-
-    scoped = server.handle_request(
-        {"id": "1", "method": "setup.runtime_check", "params": {"provider": "nous"}}
-    )
-    assert scoped["result"]["ok"] is True
-    assert scoped["result"]["provider"] == "nous"
-
-    default = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-    assert default["result"]["ok"] is False
-    assert default["result"]["provider"] == "anthropic"
-
-
-def test_setup_runtime_check_agrees_with_session_fallback_chain(monkeypatch):
-    """#111775: with the primary blocked and a complete fallback entry, the probe answers what
-    ``_make_agent`` would build (fallback provider + model); an explicit ``provider`` stays strict
-    so another provider's fallback cannot mask a failed connection."""
-    from hermes_cli.auth import AuthError
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("claude-sonnet-4-5", None))
-    monkeypatch.setattr(server, "_load_fallback_model",
-                        lambda: [{"provider": "openrouter", "model": "openai/gpt-4.1-mini", "api_key": "sk-or-fb"}])
-
-    def fake_resolve(*, requested=None, target_model=None, explicit_api_key=None, **_kw):
-        if requested == "openrouter":
-            return {"provider": "openrouter", "api_key": explicit_api_key, "source": "explicit"}
-        raise AuthError("No Anthropic credentials found.", provider="anthropic")
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
-
-    default = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-    assert default["result"]["ok"] is True
-    assert (default["result"]["provider"], default["result"]["model"]) == ("openrouter", "openai/gpt-4.1-mini")
-
-    strict = server.handle_request(
-        {"id": "2", "method": "setup.runtime_check", "params": {"provider": "anthropic"}})
-    assert strict["result"]["ok"] is False
-    assert "Anthropic" in strict["result"]["error"]
-
-
-def test_setup_runtime_check_reports_target_model_on_credential_failure(monkeypatch):
-    """#111775: the probe names the model session creation would use, never ``model: null``."""
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("z-ai/glm-5.2", None))
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda *, requested=None, target_model=None: {
-            "provider": "zai", "api_key": "", "source": "env/config"
-        },
-    )
-
-    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
-
-    assert resp["result"]["ok"] is False
-    assert resp["result"]["model"] == "z-ai/glm-5.2"
-
-def test_setup_runtime_check_scopes_launch_profile_in_multiplex_backend(monkeypatch, tmp_path):
-    """The launch profile needs a scope too when its Codex route reads an override."""
-    from agent import secret_scope
-    from tui_gateway import launch_profile_policy
-
-    launch_home = tmp_path / ".hermes"
-    launch_home.mkdir()
-    monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://codex.launch.test/v1")
-    monkeypatch.setattr(server, "_hermes_home", launch_home)
-    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("gpt-5.3-codex", None))
-
-    def resolve_codex(requested=None, **_kwargs):
-        assert requested == "openai-codex"
-        return {
-            "provider": "openai-codex",
-            "api_key": "codex-oauth-token",
-            "base_url": secret_scope.get_secret("HERMES_CODEX_BASE_URL"),
-            "source": "credential-pool",
-        }
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve_codex)
-    secret_scope.set_multiplex_active(True)
-    try:
-        response = server.handle_request(
-            {"id": "1", "method": "setup.runtime_check", "params": {"provider": "openai-codex"}}
-        )
-    finally:
-        secret_scope.set_multiplex_active(False)
-
-    assert response["result"] == {
-        "ok": True,
-        "provider": "openai-codex",
-        "model": "gpt-5.3-codex",
-        "source": "credential-pool",
-        "free_tier_route": False,
-    }
-
-
-def test_setup_readiness_scopes_to_requested_profile(monkeypatch, tmp_path):
-    """#94071: the Desktop preflights a freshly created bot on its target
-    backend. ``profile`` binds THAT profile's home + .env — launch-process
-    credentials must not make an unconfigured bot look ready, and the bot's
-    own .env must be what the strict check sees."""
-    from agent import secret_scope
-    from hermes_constants import get_hermes_home
-
-    bot_home = tmp_path / "profiles" / "bot"
-    bot_home.mkdir(parents=True)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-launch-profile-secret-0000")
-    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda name: name == "bot")
-    monkeypatch.setattr(server, "_profile_home", lambda profile: bot_home if profile == "bot" else None)
-    seen = {}
-
-    def fake_resolve(requested=None, **kwargs):
-        seen["home"] = Path(str(get_hermes_home())).resolve()
-        seen["secret"] = secret_scope.get_secret("OPENROUTER_API_KEY")
-        return {"provider": "openrouter", "api_key": seen["secret"] or "", "source": "env"}
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
-
-    secret_scope.set_multiplex_active(True)
-    try:
-        status = server.handle_request(
-            {"id": "1", "method": "setup.status", "params": {"profile": "bot"}}
-        )
-        assert status["result"] == {"provider_configured": False, "profile": "bot"}
-
-        (bot_home / ".env").write_text("OPENROUTER_API_KEY=sk-or-bot-profile-secret-00001\n", encoding="utf-8")
-        status = server.handle_request(
-            {"id": "2", "method": "setup.status", "params": {"profile": "bot"}}
-        )
-        runtime = server.handle_request(
-            {"id": "3", "method": "setup.runtime_check", "params": {"profile": "bot"}}
-        )
-    finally:
-        secret_scope.set_multiplex_active(False)
-
-    assert status["result"] == {"provider_configured": True, "profile": "bot"}
-    assert runtime["result"]["ok"] is True
-    assert runtime["result"]["profile"] == "bot"
-    assert seen == {"home": bot_home.resolve(), "secret": "sk-or-bot-profile-secret-00001"}
-    assert Path(str(get_hermes_home())).resolve() != bot_home.resolve()
-
-
-def test_setup_readiness_unknown_profile_never_answers_for_launch_profile(monkeypatch):
-    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, **kw: {"provider": "openrouter", "api_key": "sk-or-launch-0000000000", "source": "env"},
-    )
-    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda name: False)
-
-    for method in ("setup.status", "setup.runtime_check"):
-        resp = server.handle_request({"id": "1", "method": method, "params": {"profile": "ghost"}})
-        assert resp["result"]["ok"] is False
-        assert resp["result"]["profile"] == "ghost"
-
-
-def test_complete_slash_returns_plain_string_fields():
-    # prompt_toolkit hands us FormattedText (a list subclass) for
-    # display/display_meta; the TUI's CompletionItem contract is plain
-    # strings, and shipping the raw list trips Ink's row layout into
-    # 1-char truncation of the next column (/goal → /goa).
-    resp = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": "/g"}}
-    )
-
-    items = resp["result"]["items"]
-    goal = next((it for it in items if it["text"] == "goal"), None)
-    assert goal is not None
-    assert isinstance(goal["display"], str), goal["display"]
-    assert isinstance(goal["meta"], str), goal["meta"]
-    assert goal["display"] == "/goal"
-    for item in items:
-        assert isinstance(item["display"], str), item
-        assert isinstance(item["meta"], str), item
-
-
-def test_complete_slash_details_args():
-    resp_root = server.handle_request(
-        {"id": "0", "method": "complete.slash", "params": {"text": "/verbose details"}}
-    )
-    resp_section = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": "/verbose details t"}}
-    )
-    resp_mode = server.handle_request(
-        {
-            "id": "2",
-            "method": "complete.slash",
-            "params": {"text": "/verbose details thinking e"},
-        }
-    )
-
-    assert resp_root["result"]["replace_from"] == len("/verbose details")
-    assert any(item["text"] == " thinking" for item in resp_root["result"]["items"])
-    assert any(item["text"] == "thinking" for item in resp_section["result"]["items"])
-    assert any(item["text"] == "expanded" for item in resp_mode["result"]["items"])
-
-
-_SLASH_FILLER_COUNT = 60
-
-
-def _slash_skill_fixtures(monkeypatch):
-    """Stub a skill install big enough that a flat cap would truncate it."""
-    filler = {f"/filler-{i:03d}": 0 for i in range(_SLASH_FILLER_COUNT)}
-    usage = {"work": 297, "research": 84, "clean": 12}
-
-    monkeypatch.setattr(
-        "tui_gateway.command_discovery._skill_usage_lookup",
-        lambda: (
-            lambda name: usage.get(name, 0),
-            lambda name: "bundled" if name.startswith("unused-") else "local",
-        ),
-    )
-    monkeypatch.setattr(
-        "agent.skill_commands.get_skill_commands",
-        lambda: {
-            "/work": {"description": "Fresh worktree"},
-            "/research": {"description": "Look it up"},
-            "/clean": {"description": "Polish the diff"},
-            "/unused-bundled": {"description": "Shipped, never opened"},
-            **{cmd: {"description": "Filler"} for cmd in filler},
-        },
-    )
-    monkeypatch.setattr("agent.skill_bundles.get_skill_bundles", dict)
-
-
-def _slash_completions(text: str) -> list[dict]:
-    resp = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": text}}
-    )
-    return resp["result"]["items"]
-
-
-def test_complete_slash_offers_skills_alongside_commands(monkeypatch):
-    """A bare `/` must reach the skills, not just the registry.
-
-    The completer emits every registry command before the first skill, so one
-    flat cap spent every row on commands and no skill was reachable at all.
-    """
-    _slash_skill_fixtures(monkeypatch)
-
-    kinds = {item["kind"] for item in _slash_completions("/")}
-
-    assert kinds == {"command", "skill"}
-
-
-def test_complete_slash_ranks_skills_by_recorded_usage(monkeypatch):
-    """The skills someone actually invokes lead the ones they never opened."""
-    _slash_skill_fixtures(monkeypatch)
-
-    skills = [
-        item["text"].strip() for item in _slash_completions("/") if item["kind"] == "skill"
-    ]
-
-    assert skills[:3] == ["work", "research", "clean"]
-
-
-def test_complete_slash_prunes_unused_builtins_only_while_browsing(monkeypatch):
-    """A bare `/` is browsing and may prune; a typed query is a search.
-
-    A search that hides a match is broken, so the never-opened bundled skill
-    disappears from `/` and comes straight back the moment it is typed for.
-    """
-    _slash_skill_fixtures(monkeypatch)
-
-    browsing = {item["text"].strip() for item in _slash_completions("/")}
-    searching = {item["text"].strip() for item in _slash_completions("/unused")}
-
-    assert "unused-bundled" not in browsing
-    assert "unused-bundled" in searching
-
-
-def test_complete_slash_leaves_argument_stages_alone(monkeypatch):
-    """Ranking applies to the command token, never to a command's own args.
-
-    `/verbose details c` completes that command's modes; a skill named /clean also
-    starts with a `c` and must not be offered as one of them.
-    """
-    _slash_skill_fixtures(monkeypatch)
-
-    items = _slash_completions("/verbose details c")
-
-    assert [item["text"] for item in items] == ["collapsed", "cycle"]
-
-
-def test_config_get_reasoning_renders_dict_form_custom_tier(tmp_path, monkeypatch):
-    """`agent.reasoning_effort: {enabled: true, effort: thinking}` (a provider's bespoke tier)
-    must read back as the tier name, not `str(dict)`."""
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    (tmp_path / "config.yaml").write_text(
-        "agent:\n  reasoning_effort:\n    enabled: true\n    effort: thinking\n", encoding="utf-8"
-    )
-
-    resp = server.handle_request({"id": "1", "method": "config.get", "params": {"key": "reasoning"}})
-
-    assert resp["result"]["value"] == "thinking"
-
-
-def test_config_set_reasoning_updates_live_session_and_agent(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    (tmp_path / "config.yaml").write_text("agent:\n  reasoning_effort: medium\n", encoding="utf-8")
-    agent = types.SimpleNamespace(reasoning_config=None)
-    server._sessions["sid"] = _session(agent=agent)
-
-    resp_effort = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "reasoning",
-                "value": "low",
-            },
-        }
-    )
-    assert resp_effort["result"]["value"] == "low"
-    assert agent.reasoning_config == {"enabled": True, "effort": "low"}
-    assert server._sessions["sid"]["create_reasoning_override"] == {"enabled": True, "effort": "low"}
-    assert server._load_cfg()["agent"]["reasoning_effort"] == "medium"
-
-    resp_status = server.handle_request(
-        {
-            "id": "5",
-            "method": "config.get",
-            "params": {"session_id": "sid", "key": "reasoning"},
-        }
-    )
-    assert resp_status["result"]["value"] == "low"
-
-    resp_global_status = server.handle_request(
-        {"id": "6", "method": "config.get", "params": {"key": "reasoning"}}
-    )
-    assert resp_global_status["result"]["value"] == "medium"
-
-    del server._sessions["sid"]["create_reasoning_override"]
-    agent.reasoning_config = {"enabled": True, "effort": "high"}
-    resp_agent_status = server.handle_request(
-        {
-            "id": "7",
-            "method": "config.get",
-            "params": {"session_id": "sid", "key": "reasoning"},
-        }
-    )
-    assert resp_agent_status["result"]["value"] == "high"
-
-    resp_show = server.handle_request(
-        {
-            "id": "2",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "reasoning", "value": "show"},
-        }
-    )
-    assert resp_show["result"]["value"] == "show"
-    assert server._sessions["sid"]["show_reasoning"] is True
-    assert server._load_cfg()["display"]["sections"]["thinking"] == "expanded"
-
-    resp_hide = server.handle_request(
-        {
-            "id": "3",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "reasoning", "value": "hide"},
-        }
-    )
-    assert resp_hide["result"]["value"] == "hide"
-    assert server._sessions["sid"]["show_reasoning"] is False
-    assert server._load_cfg()["display"]["sections"]["thinking"] == "hidden"
-
-    # /reasoning full | clamp — parity with the classic CLI reasoning_full
-    # toggle. In the TUI these map to the thinking section's expand/collapse
-    # rendering (no fixed 10-line recap exists here).
-    resp_full = server.handle_request(
-        {
-            "id": "4",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "reasoning", "value": "full"},
-        }
-    )
-    assert resp_full["result"]["value"] == "full"
-    cfg_full = server._load_cfg()
-    assert cfg_full["display"]["reasoning_full"] is True
-    assert cfg_full["display"]["sections"]["thinking"] == "expanded"
-
-    resp_clamp = server.handle_request(
-        {
-            "id": "5",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "reasoning", "value": "clamp"},
-        }
-    )
-    assert resp_clamp["result"]["value"] == "clamp"
-    cfg_clamp = server._load_cfg()
-    assert cfg_clamp["display"]["reasoning_full"] is False
-    assert cfg_clamp["display"]["sections"]["thinking"] == "collapsed"
-
-
-def test_config_set_reasoning_global_scope_clears_session_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    (tmp_path / "config.yaml").write_text("agent:\n  reasoning_effort: medium\n", encoding="utf-8")
-    agent = types.SimpleNamespace(reasoning_config=None)
-    server._sessions["sid"] = _session(agent=agent)
-    server._sessions["sid"]["create_reasoning_override"] = {"enabled": True, "effort": "low"}
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "reasoning",
-                "value": "high",
-                "scope": "global",
-            },
-        }
-    )
-
-    assert resp["result"]["value"] == "high"
-    assert server._load_cfg()["agent"]["reasoning_effort"] == "high"
-    assert "create_reasoning_override" not in server._sessions["sid"]
-
-    status = server.handle_request(
-        {"id": "2", "method": "config.get", "params": {"session_id": "sid", "key": "reasoning"}}
-    )
-    assert status["result"]["value"] == "high"
-
-
-def test_config_set_verbose_updates_session_mode_and_agent(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    agent = types.SimpleNamespace(verbose_logging=False)
-    server._sessions["sid"] = _session(agent=agent)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "verbose", "value": "cycle"},
-        }
-    )
-
-    assert resp["result"]["value"] == "verbose"
-    assert server._sessions["sid"]["tool_progress_mode"] == "verbose"
-    assert agent.verbose_logging is True
-
-
-def test_config_set_model_waits_for_lazy_agent_before_switch(monkeypatch):
-    """A model switch against a lazy-created live session must apply to the
-    real agent, not just process env, before the prompt is dispatched.
-    """
-
-    agent_ready = threading.Event()
-    agent = types.SimpleNamespace(model="old/model", provider="old-provider")
-    session = _session(agent=agent)
-    session["agent"] = None
-    session["agent_ready"] = agent_ready
-    server._sessions["sid"] = session
-    calls = []
-
-    def fake_start(sid, target):
-        calls.append(("start", sid))
-        target["agent"] = agent
-        agent_ready.set()
-
-    def fake_apply(sid, target, raw, **kwargs):
-        calls.append(("apply", sid, target.get("agent"), raw))
-        if target.get("agent") is not agent:
-            raise AssertionError("model switch ran before lazy agent was ready")
-        return {"value": "new/model", "warning": ""}
-
-    monkeypatch.setattr(server, "_start_agent_build", fake_start)
-    monkeypatch.setattr(server, "_apply_model_switch", fake_apply)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {"session_id": "sid", "key": "model", "value": "new/model"},
-            }
-        )
-
-        assert resp["result"]["value"] == "new/model"
-        assert calls == [("start", "sid"), ("apply", "sid", agent, "new/model")]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_config_set_model_requires_confirmation_for_expensive_model(monkeypatch):
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-        switched = False
-
-        def switch_model(self, **_kwargs):
-            self.switched = True
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="openai/gpt-5.5-pro",
-        target_provider="openrouter",
-        api_key="sk-or",
-        base_url="https://openrouter.ai/api/v1",
-        api_mode="chat_completions",
-        warning_message="",
-        model_info=types.SimpleNamespace(
-            has_cost_data=lambda: True,
-            cost_input=25.0,
-            cost_output=125.0,
-        ),
-    )
-
-    agent = _Agent()
-    server._sessions["sid"] = _session(agent=agent)
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-            },
-        }
-    )
-
-    assert resp["result"]["confirm_required"] is True
-    assert agent.switched is False
-
-    confirmed = server.handle_request(
-        {
-            "id": "2",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "openai/gpt-5.5-pro --provider openrouter",
-                "confirm_expensive_model": True,
-            },
-        }
-    )
-
-    assert confirmed["result"]["confirm_required"] is False
-    assert confirmed["result"]["value"] == "openai/gpt-5.5-pro"
-    assert agent.switched is True
-
-
-def test_config_set_model_global_persists(monkeypatch):
-    from hermes_cli.config import get_config_path, read_user_config_raw
-
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-old"
-
-        def switch_model(self, **kwargs):
-            return None
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="anthropic/claude-sonnet-4.6",
-        target_provider="anthropic",
-        api_key="sk-new",
-        base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
-        warning_message="",
-    )
-    switch = Mock(return_value=result)
-    config_path = get_config_path()
-
-    server._sessions["sid"] = _session(agent=_Agent())
-    monkeypatch.setattr("hermes_cli.model_switch.switch_model", switch)
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-    config_path.write_text("model:\n  model_slots:\n    fast: keep\n", encoding="utf-8")
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "anthropic/claude-sonnet-4.6 --global",
-            },
-        }
-    )
-
-    assert resp["result"]["value"] == "anthropic/claude-sonnet-4.6"
-    assert switch.call_args.kwargs["is_global"] is True
-    saved_values = read_user_config_raw(config_path)["model"]
-    assert saved_values["default"] == "anthropic/claude-sonnet-4.6"
-    assert saved_values["provider"] == "anthropic"
-    assert saved_values["base_url"] == "https://api.anthropic.com"
-    assert saved_values["model_slots"] == {"fast": "keep"}
-
-
-def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatch):
-    seen = {"build": 0, "wait": 0, "requested": []}
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"default": "broken/model", "provider": "openrouter"}})
-    monkeypatch.setattr(server, "_start_agent_build", lambda *_args: seen.__setitem__("build", seen["build"] + 1))
-    monkeypatch.setattr(server, "_wait_agent", lambda *_args: seen.__setitem__("wait", seen["wait"] + 1))
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
-
-    def fake_runtime_provider(*, requested=None, target_model=None, **_kwargs):
-        seen["requested"].append((requested, target_model))
-        if requested is None:
-            raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
-            return {
-                "api_key": "sk-anthropic",
-                "api_mode": "anthropic_messages",
-                "base_url": "https://api.anthropic.com",
-            }
-        raise RuntimeError(f"unexpected provider {requested}")
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
-                },
-            }
-        )
-
-        assert resp["result"]["value"] == "claude-sonnet-4-6"
-        assert seen["build"] == 0
-        assert seen["wait"] == 0
-        assert seen["requested"] == [("anthropic", "claude-sonnet-4.6")]
-        assert session["model_override"]["provider"] == "anthropic"
-        assert session["model_override"]["model"] == "claude-sonnet-4-6"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-@pytest.mark.parametrize(
-    ("provider_flag", "failure_text"),
-    [
-        (" --provider custom:new-provider", "Unknown provider 'removed-provider'"),
-        ("", ""),
-    ],
-)
-def test_config_set_model_recovers_failed_profile_resume_after_build_completes(
-    monkeypatch, tmp_path, provider_flag, failure_text
-):
-    """Recovery waits for the real failed build and uses its owning profile.
-
-    Both the failed and replacement generations cross the real deferred-build
-    boundary. Provider resolution is the only model-switch leaf replaced.
-    """
-    from agent.secret_scope import current_secret_scope
-    from hermes_constants import get_hermes_home
-
-    launch_url = "https://launch.example/v1"
-    profile_url = "https://profile.example/v1"
-    launch_home = tmp_path / "launch"
-    profile_home = tmp_path / "profiles" / "work"
-    launch_home.mkdir()
-    profile_home.mkdir(parents=True)
-    (launch_home / "config.yaml").write_text(
-        "model:\n"
-        "  default: launch/model\n"
-        "  provider: custom:new-provider\n"
-        "providers:\n"
-        "  new-provider:\n"
-        f"    base_url: {launch_url}\n"
-        "    key_env: LAUNCH_API_KEY\n",
-        encoding="utf-8",
-    )
-    (launch_home / ".env").write_text(
-        "LAUNCH_API_KEY=launch-secret\n", encoding="utf-8"
-    )
-    (profile_home / "config.yaml").write_text(
-        "model:\n"
-        "  default: old/model\n"
-        "  provider: custom:new-provider\n"
-        "providers:\n"
-        "  new-provider:\n"
-        f"    base_url: {profile_url}\n"
-        "    key_env: PROFILE_API_KEY\n",
-        encoding="utf-8",
-    )
-    (profile_home / ".env").write_text(
-        "PROFILE_API_KEY=profile-secret\n", encoding="utf-8"
-    )
-    monkeypatch.setenv("HERMES_HOME", str(launch_home))
-    monkeypatch.delenv("HERMES_MODEL", raising=False)
-    monkeypatch.delenv("HERMES_INFERENCE_MODEL", raising=False)
-
-    class ControlledReady:
-        def __init__(self):
-            self._event = threading.Event()
-            self.wait_entered = threading.Event()
-
-        def wait(self, timeout=None):
-            self.wait_entered.set()
-            return self._event.wait(timeout)
-
-        def is_set(self):
-            return self._event.is_set()
-
-        def set(self):
-            self._event.set()
-
-    old_ready = ControlledReady()
-    reasoning = {"effort": "high"}
-    old_override = {"model": "old/model", "provider": "removed-provider"}
-    session = _session(
-        agent_ready=old_ready,
-        agent_error=None,
-        model_override=old_override,
-        resume_runtime_overrides={
-            "model_override": old_override,
-            "provider_override": "removed-provider",
-            "reasoning_config_override": reasoning,
-        },
-        profile_home=str(profile_home),
-    )
-    session["agent"] = None
-    server._sessions["sid"] = session
-    old_finally_entered = threading.Event()
-    release_old_finally = threading.Event()
-    switch_called = threading.Event()
-    seen = {"switch": None, "build": None, "persisted": []}
-    make_calls = 0
-
-    def fake_switch_model(**kwargs):
-        provider = kwargs["user_providers"]["new-provider"]
-        secrets = dict(current_secret_scope() or {})
-        api_key = secrets[provider["key_env"]]
-        seen["switch"] = {
-            "home": get_hermes_home(),
-            "secrets": secrets,
-            "base_url": provider["base_url"],
-            "api_key": api_key,
-            "current_provider": kwargs["current_provider"],
-            "current_api_key": kwargs["current_api_key"],
-        }
-        switch_called.set()
-        return types.SimpleNamespace(
-            success=True,
-            new_model="new/model",
-            target_provider="custom:new-provider",
-            api_key=api_key,
-            base_url=provider["base_url"],
-            api_mode="chat_completions",
-            warning_message="",
-            model_info=None,
-            error_message="",
-        )
-
-    class FakeDb:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def close(self):
-            pass
-
-    class FakeSessions:
-        def get(self, _key):
-            return types.SimpleNamespace(model_config={})
-
-        def replace_session_config(self, key, command):
-            seen["persisted"].append(
-                {
-                    "key": key,
-                    "model": command.model,
-                    "config": dict(command.model_config),
-                }
-            )
-
-    persistence = types.SimpleNamespace(sessions=FakeSessions())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, FakeDb) else None))
-
-    def fake_make_agent(_sid, _key, **kwargs):
-        nonlocal make_calls
-        make_calls += 1
-        if make_calls == 1:
-            raise RuntimeError(failure_text)
-        override = kwargs["model_override"]
-        seen["build"] = {
-            "home": get_hermes_home(),
-            "secrets": dict(current_secret_scope() or {}),
-            "overrides": kwargs,
-        }
-        return types.SimpleNamespace(
-            model=override["model"],
-            provider="custom",
-            base_url=override["base_url"],
-            api_key=override["api_key"],
-            api_mode=override["api_mode"],
-            reasoning_config=kwargs.get("reasoning_config_override"),
-            service_tier=None,
-            _session_db=kwargs.get("session_db"),
-        )
-
-    real_transfer = server._transfer_db_to_agent
-
-    def barrier_transfer(agent, db):
-        if agent is None and not old_finally_entered.is_set():
-            old_finally_entered.set()
-            assert release_old_finally.wait(timeout=10)
-        return real_transfer(agent, db)
-
-    monkeypatch.setattr("hermes_cli.model_switch.switch_model", fake_switch_model)
-    monkeypatch.setattr(
-        "hermes_cli.model_selection_guards.combined_selection_warning",
-        lambda *args, **kwargs: None,
-    )
-    _stores_open_as(monkeypatch, FakeDb)
-    monkeypatch.setattr(server, "_make_agent", fake_make_agent)
-    monkeypatch.setattr(server, "_transfer_db_to_agent", barrier_transfer)
-    monkeypatch.setattr(
-        "tui_gateway.entry.ensure_mcp_discovery_started", lambda: None
-    )
-    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
-    monkeypatch.setattr(server, "_start_notification_poller", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_notify_session_boundary", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_session_info", lambda *a, **k: {})
-    monkeypatch.setattr(server, "_probe_config_health", lambda *_args: None)
-    monkeypatch.setattr(server, "_schedule_mcp_late_refresh", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
-
-    response = {}
-
-    def run_request():
-        try:
-            response["value"] = server.handle_request(
-                {
-                    "id": "1",
-                    "method": "config.set",
-                    "params": {
-                        "session_id": "sid",
-                        "key": "model",
-                        "value": f"new/model{provider_flag}",
-                    },
-                }
-            )
-        except BaseException as exc:
-            response["error"] = exc
-
-    request_thread = threading.Thread(target=run_request)
-    old_build_thread = None
-    try:
-        server._start_agent_build("sid", session)
-        old_build_thread = session["_agent_build_thread"]
-        assert old_finally_entered.wait(timeout=10)
-        assert session["agent_error"] == failure_text
-        assert not old_ready.is_set()
-
-        request_thread.start()
-        assert old_ready.wait_entered.wait(timeout=2), (
-            "model recovery did not wait for the failed build generation"
-        )
-        assert not switch_called.is_set()
-        release_old_finally.set()
-        request_thread.join(timeout=10)
-
-        assert not request_thread.is_alive()
-        assert "error" not in response
-        assert response["value"]["result"]["value"] == "new/model"
-        assert make_calls == 2
-        assert seen["switch"] == {
-            "home": profile_home,
-            "secrets": {"PROFILE_API_KEY": "profile-secret"},
-            "base_url": profile_url,
-            "api_key": "profile-secret",
-            "current_provider": (
-                "custom:new-provider" if provider_flag else "custom"
-            ),
-            "current_api_key": "profile-secret" if not provider_flag else "",
-        }
-        assert seen["build"]["home"] == profile_home
-        assert seen["build"]["secrets"] == {
-            "PROFILE_API_KEY": "profile-secret"
-        }
-        overrides = seen["build"]["overrides"]
-        assert overrides["model_override"] == session["model_override"]
-        assert overrides["provider_override"] == "custom:new-provider"
-        assert overrides["reasoning_config_override"] == reasoning
-        assert session["agent_error"] is None
-        assert session["agent"].model == "new/model"
-        assert session["agent"].base_url == profile_url
-        assert session["agent"].api_key == "profile-secret"
-        assert seen["persisted"] == [
-            {
-                "key": "session-key",
-                "model": "new/model",
-                "config": {
-                    "model": "new/model",
-                    "provider": "custom:new-provider",
-                    "base_url": profile_url,
-                    "api_mode": "chat_completions",
-                    "reasoning_config": reasoning,
-                },
-            }
-        ]
-    finally:
-        release_old_finally.set()
-        old_ready.set()
-        request_thread.join(timeout=10)
-        if old_build_thread is not None:
-            old_build_thread.join(timeout=10)
-        new_build_thread = session.get("_agent_build_thread")
-        if new_build_thread is not None:
-            new_build_thread.join(timeout=10)
-        server._sessions.pop("sid", None)
-
-
-def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(monkeypatch):
-    seen = {"build": 0, "wait": 0}
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"default": "broken/model", "provider": "openrouter"}})
-    monkeypatch.setattr(server, "_start_agent_build", lambda *_args: seen.__setitem__("build", seen["build"] + 1))
-    monkeypatch.setattr(server, "_wait_agent", lambda *_args: seen.__setitem__("wait", seen["wait"] + 1))
-
-    def fake_runtime_provider(*, requested=None, **_kwargs):
-        if requested is None:
-            raise RuntimeError("broken default provider should not be initialized")
-        if requested == "anthropic":
-            raise RuntimeError("missing anthropic API key")
-        raise RuntimeError(f"unexpected provider {requested}")
-
-    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
-                },
-            }
-        )
-
-        assert resp["error"]["code"] == 5001
-        assert "anthropic" in resp["error"]["message"].lower()
-        assert "missing anthropic api key" in resp["error"]["message"].lower()
-        assert seen["build"] == 0
-        assert seen["wait"] == 0
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_config_set_model_does_not_leak_inference_provider_env(monkeypatch):
-    """A /model switch must NOT mutate process-global env vars. The desktop /
-    dashboard tui_gateway backend hosts every same-profile session in one
-    process; writing HERMES_INFERENCE_PROVIDER on a switch leaked the new
-    provider into every other live session's next agent rebuild. The switch
-    must instead record a per-session override and leave shared env untouched.
-
-    (Was test_config_set_model_syncs_inference_provider_env, which asserted the
-    leaky env-sync contract that caused the cross-session contamination bug.)
-    """
-
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-
-        def switch_model(self, **_kwargs):
-            return None
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="claude-sonnet-4.6",
-        target_provider="anthropic",
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
-        warning_message="",
-    )
-
-    session = _session(agent=_Agent())
-    server._sessions["sid"] = session
-    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "openrouter")
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    try:
-        server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic",
-                },
-            }
-        )
-
-        # Shared process env is UNCHANGED (the contamination vector is gone).
-        assert os.environ["HERMES_INFERENCE_PROVIDER"] == "openrouter"
-        # The switch was recorded as a per-session override instead.
-        assert session["model_override"]["provider"] == "anthropic"
-        assert session["model_override"]["model"] == "claude-sonnet-4.6"
-    finally:
-        server._sessions.clear()
-
-
-def test_config_set_model_records_per_session_override_not_env(monkeypatch):
-    """Regression for #16857 via the per-session override (not env vars):
-    /model must record the user's explicit provider on the session so a later
-    /new (which rebuilds via _make_agent honoring model_override) honours that
-    choice — WITHOUT writing process-global env vars that would leak into
-    sibling sessions.
-
-    (Was test_config_set_model_syncs_tui_provider_unconditionally.)
-    """
-
-    class _Agent:
-        provider = "openrouter"
-        model = "old/model"
-        base_url = ""
-        api_key = "sk-or"
-
-        def switch_model(self, **_kwargs):
-            return None
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="deepseek-v4-pro",
-        target_provider="custom:xuanji",
-        api_key="sk-xuanji",
-        base_url="https://xuanji.example/v1",
-        api_mode="chat_completions",
-        warning_message="",
-    )
-
-    session = _session(agent=_Agent())
-    server._sessions["sid"] = session
-    monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
-    monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    try:
-        server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "deepseek-v4-pro --provider custom:xuanji",
-                },
-            }
-        )
-
-        # No process-global env mutation.
-        assert "HERMES_TUI_PROVIDER" not in os.environ
-        assert "HERMES_INFERENCE_PROVIDER" not in os.environ
-        # The user's explicit provider + resolved endpoint live on the session,
-        # carried into the next /new rebuild by _make_agent.
-        override = session["model_override"]
-        assert override["provider"] == "custom:xuanji"
-        assert override["model"] == "deepseek-v4-pro"
-        assert override["base_url"] == "https://xuanji.example/v1"
-        assert override["api_key"] == "sk-xuanji"
-        assert override["api_mode"] == "chat_completions"
-    finally:
-        server._sessions.clear()
-
-
-def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
-    """A /model switch mutates the target session's agent in place and records
-    a per-session override; it does NOT write HERMES_MODEL / HERMES_TUI_PROVIDER
-    etc. into the shared process environment.
-
-    (Was test_config_set_model_syncs_tui_provider_env.)
-    """
-
-    class Agent:
-        model = "gpt-5.3-codex"
-        provider = "openai-codex"
-        base_url = ""
-        api_key = ""
-        session_id = "sid"
-        _cached_system_prompt = "Model: gpt-5.3-codex\nProvider: openai-codex"
-
-        def switch_model(self, **kwargs):
-            self.model = kwargs["new_model"]
-            self.provider = kwargs["new_provider"]
-
-        def _build_system_prompt(self, _system_message=None):
-            return f"Model: {self.model}\nProvider: {self.provider}"
-
-    class _Store:
-        def __init__(self):
-            self.model_config = None
-            self.system_prompt = None
-            self.messages = []
-
-    class Sessions:
-        def get(self, _session_id):
-            return types.SimpleNamespace(model_config=db.model_config or {})
-
-        def replace_session_config(self, _session_id, command):
-            db.model_config = dict(command.model_config)
-
-        def update_system_prompt(self, _session_id, system_prompt):
-            db.system_prompt = system_prompt
-
-    class Messages:
-        def append(self, session_id, message):
-            db.messages.append(
-                {"session_id": session_id, "role": message.role, "content": message.content}
-            )
-
-        def deactivate_messages_by_display_kind(self, _session_id, _display_kind):
-            return 0
-
-    agent = Agent()
-    db = _Store()
-    agent._session_db = db
-    persistence = types.SimpleNamespace(sessions=Sessions(), messages=Messages())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda store: contextlib.nullcontext(persistence if store is db else None))
-    session = _session(agent=agent)
-    server._sessions["sid"] = session
-    monkeypatch.setenv("HERMES_TUI_PROVIDER", "openai-codex")
-    monkeypatch.delenv("HERMES_MODEL", raising=False)
-    monkeypatch.delenv("HERMES_INFERENCE_MODEL", raising=False)
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    def fake_switch_model(**kwargs):
-        return types.SimpleNamespace(
-            success=True,
-            new_model="anthropic/claude-sonnet-4.6",
-            target_provider="anthropic",
-            api_key="key",
-            base_url="https://api.anthropic.com",
-            api_mode="anthropic_messages",
-            warning_message="",
-        )
-
-    monkeypatch.setattr("hermes_cli.model_switch.switch_model", fake_switch_model)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "anthropic/claude-sonnet-4.6 --provider anthropic",
-                },
-            }
-        )
-
-        assert resp["result"]["value"] == "anthropic/claude-sonnet-4.6"
-        # Agent switched in place...
-        assert agent.model == "anthropic/claude-sonnet-4.6"
-        assert agent.provider == "anthropic"
-        # ...override recorded on the session...
-        assert session["model_override"]["model"] == "anthropic/claude-sonnet-4.6"
-        assert session["model_override"]["provider"] == "anthropic"
-        # ...the persisted prompt snapshot tracks the new runtime identity too.
-        # Without this, the next turn restored the old system prompt from the DB:
-        # API calls went to the new model, but "what model are you?" still read
-        # "Model: old/model" from the stored prompt.
-        assert db.system_prompt == (
-            "Model: anthropic/claude-sonnet-4.6\nProvider: anthropic"
-        )
-        assert agent._cached_system_prompt == db.system_prompt
-        assert session["history"][-1]["role"] == "user"
-        assert "changed to anthropic/claude-sonnet-4.6" in session["history"][-1]["content"]
-        assert db.messages[-1] == {
-            # The agent's own db handle belongs to the agent's live session id, not the gateway's
-            # session_key — the same `getattr(agent, "session_id", None) or session_key` the sibling
-            # system-prompt persist uses one screen up (#123545: these two must not diverge).
-            "session_id": agent.session_id,
-            "role": "user",
-            "content": session["history"][-1]["content"],
-        }
-        # ...and the shared process env was NOT touched.
-        assert os.environ["HERMES_TUI_PROVIDER"] == "openai-codex"
-        assert "HERMES_MODEL" not in os.environ
-        assert "HERMES_INFERENCE_MODEL" not in os.environ
-    finally:
-        server._sessions.clear()
-
-
-def test_config_set_model_once_keeps_env_and_records_restore(monkeypatch):
-    class Agent:
-        model = "old/model"
-        provider = "openrouter"
-        base_url = "https://openrouter.ai/api/v1"
-        api_key = "sk-old"
-        api_mode = "chat_completions"
-
-        def switch_model(self, **kwargs):
-            self.model = kwargs["new_model"]
-            self.provider = kwargs["new_provider"]
-            self.api_key = kwargs["api_key"]
-            self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="claude-sonnet-4.6",
-        target_provider="anthropic",
-        api_key="sk-ant",
-        base_url="https://api.anthropic.com",
-        api_mode="anthropic_messages",
-        warning_message="",
-    )
-    seen = {}
-    agent = Agent()
-    session = _session(agent=agent)
-    server._sessions["sid"] = session
-    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "openrouter")
-    monkeypatch.setenv("HERMES_MODEL", "old/model")
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model",
-        lambda **kwargs: seen.update(kwargs) or result,
-    )
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "claude-sonnet-4.6 --provider anthropic --once",
-                },
-            }
-        )
-
-        assert resp["result"]["scope"] == "once"
-        assert seen["is_global"] is False
-        assert agent.model == "claude-sonnet-4.6"
-        assert session["one_turn_model_restore"]["model"] == "old/model"
-        assert os.environ["HERMES_INFERENCE_PROVIDER"] == "openrouter"
-        assert os.environ["HERMES_MODEL"] == "old/model"
-    finally:
-        server._sessions.clear()
-
-
-def test_config_set_model_once_requires_live_session(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model",
-        lambda **_: (_ for _ in ()).throw(AssertionError("switch should not run")),
-    )
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {
-                "key": "model",
-                "value": "claude-sonnet-4.6 --provider anthropic --once",
-            },
-        }
-    )
-
-    assert resp["error"]["code"] == 5001
-
-
-def test_config_set_model_sessionless_rejected(monkeypatch):
-    """Sessionless config.set model must 4001 before _apply_model_switch.
-
-    Missing session_id and a stale session_id miss both take the sessionless
-    branch; unscoped values and legacy --global must be rejected the same way
-    so a Desktop client cannot persist model.default before session.create.
-    """
-    called = {"n": 0}
-
-    def boom(*a, **k):
-        called["n"] += 1
-        raise AssertionError("_apply_model_switch must not run")
-
-    monkeypatch.setattr(server, "_apply_model_switch", boom)
-    for value in ["some-model", "some-model --provider openai-codex --global"]:
-        resp = server.handle_request({
-            "id": "1", "method": "config.set",
-            "params": {"key": "model", "value": value},
-        })
-        assert resp["error"]["code"] == 4001
-        assert called["n"] == 0
-
-    resp = server.handle_request({
-        "id": "1", "method": "config.set",
-        "params": {"session_id": "missing-sid", "key": "model", "value": "some-model --global"},
-    })
-    assert resp["error"]["code"] == 4001
-    assert called["n"] == 0
-
-
-def test_config_set_model_live_session_still_applies_switch(monkeypatch):
-    """CONTROL: a live session still reaches _apply_model_switch, including --global."""
-    called = {"raw": []}
-
-    def fake_apply(sid, session, raw, **_kwargs):
-        called["raw"].append(raw)
-        return {"value": "some-model", "warning": "", "scope": "global"}
-
-    server._sessions["sid"] = _session()
-    monkeypatch.setattr(server, "_apply_model_switch", fake_apply)
-    try:
-        resp = server.handle_request({
-            "id": "1", "method": "config.set",
-            "params": {
-                "session_id": "sid",
-                "key": "model",
-                "value": "some-model --provider openai-codex --global",
-            },
-        })
-        assert "error" not in resp
-        assert called["raw"] == ["some-model --provider openai-codex --global"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch):
-    class Agent:
-        model = "temp/model"
-        provider = "anthropic"
-        base_url = "https://api.anthropic.com"
-        api_key = "sk-temp"
-        api_mode = "anthropic_messages"
-
-        def switch_model(self, **kwargs):
-            self.model = kwargs["new_model"]
-            self.provider = kwargs["new_provider"]
-            self.api_key = kwargs["api_key"]
-            self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
-
-    result = types.SimpleNamespace(
-        success=True,
-        new_model="new/model",
-        target_provider="openrouter",
-        api_key="sk-new",
-        base_url="https://openrouter.ai/api/v1",
-        api_mode="chat_completions",
-        warning_message="",
-    )
-    session = _session(agent=Agent())
-    session["one_turn_model_restore"] = {"model": "old/model"}
-    server._sessions["sid"] = session
-    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **_kwargs: result)
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "config.set",
-                "params": {
-                    "session_id": "sid",
-                    "key": "model",
-                    "value": "new/model --provider openrouter --session",
-                },
-            }
-        )
-
-        assert resp["result"]["scope"] == "session"
-        assert "one_turn_model_restore" not in session
-    finally:
-        server._sessions.clear()
-
-
-def test_restore_agent_model_runtime_falls_back_to_switch_model():
-    class Agent:
-        model = "temp/model"
-        provider = "anthropic"
-        base_url = "https://api.anthropic.com"
-        api_key = "sk-temp"
-        api_mode = "anthropic_messages"
-
-        def switch_model(self, **kwargs):
-            self.model = kwargs["new_model"]
-            self.provider = kwargs["new_provider"]
-            self.api_key = kwargs["api_key"]
-            self.base_url = kwargs["base_url"]
-            self.api_mode = kwargs["api_mode"]
-
-    agent = Agent()
-
-    server._restore_agent_model_runtime(
-        agent,
-        {
-            "model": "old/model",
-            "provider": "openrouter",
-            "api_key": "sk-old",
-            "base_url": "https://openrouter.ai/api/v1",
-            "api_mode": "chat_completions",
-        },
-    )
-
-    assert agent.model == "old/model"
-    assert agent.provider == "openrouter"
-    assert agent.base_url == "https://openrouter.ai/api/v1"
-
-
-def test_config_set_personality_rejects_unknown_name(monkeypatch):
-    monkeypatch.setattr(
-        server,
-        "_available_personalities",
-        lambda cfg=None: {"helpful": "You are helpful."},
-    )
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {"key": "personality", "value": "bogus"},
-        }
-    )
-
-    assert "error" in resp
-
-
-def test_config_set_personality_preserves_history_and_returns_info(monkeypatch):
-    agent = types.SimpleNamespace(
-        ephemeral_system_prompt=None, _cached_system_prompt="old"
-    )
-    session = _session(
-        agent=agent,
-        history=[{"role": "user", "text": "hi"}],
-        history_version=4,
-    )
-    emits = []
-    writes = []
-
-    server._sessions["sid"] = session
-    monkeypatch.setattr(
-        server,
-        "_available_personalities",
-        lambda cfg=None: {"helpful": "You are helpful."},
-    )
-    monkeypatch.setattr(
-        server, "_session_info", lambda agent, *a: {"model": getattr(agent, "model", "?")}
-    )
-    monkeypatch.setattr(server, "_emit", lambda *args: emits.append(args))
-    # Persistence now flows through the single owner (hermes_cli.personality),
-    # never _write_config_key / agent.system_prompt.
-    import hermes_cli.personality as personality_mod
-
-    monkeypatch.setattr(
-        personality_mod,
-        "persist_personality",
-        lambda name: writes.append(("display.personality", name)) or True,
-    )
-    monkeypatch.setattr(
-        server,
-        "_write_config_key",
-        lambda path, value: writes.append((path, value)),
-    )
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "config.set",
-            "params": {"session_id": "sid", "key": "personality", "value": "helpful"},
-        }
-    )
-
-    assert resp["result"]["history_reset"] is False
-    assert resp["result"]["info"] == {"model": "?"}
-    # History is preserved with a pivot marker appended
-    assert len(session["history"]) == 2
-    assert session["history"][0] == {"role": "user", "text": "hi"}
-    assert session["history"][1]["role"] == "user"
-    assert "personality" in session["history"][1]["content"].lower()
-    assert "You are helpful." in session["history"][1]["content"]
-    assert session["history_version"] == 5
-    # Agent's system prompt was updated in-place; cached prompt untouched
-    assert agent.ephemeral_system_prompt == "You are helpful."
-    assert agent._cached_system_prompt == "old"
-    assert ("session.info", "sid", {"model": "?"}) in emits
-    assert ("display.personality", "helpful") in writes
-    assert not any(path == "agent.system_prompt" for path, _ in writes)
-
-
-def test_compress_session_history_passes_force():
-    """_compress_session_history is manual-only (session.compress RPC, slash
-    compress/compact, slash-worker mirror) — it must bypass the
-    summary-failure cooldown via force=True, matching the CLI and gateway
-    manual-compress handlers."""
-    from unittest.mock import MagicMock
-
-    agent = MagicMock()
-    agent.context_compressor = None  # keep _get_usage on the simple path
-    compressed = [{"role": "user", "content": "summary"}]
-    agent._compress_context.return_value = (compressed, "")
-    # Explicit non-lock-skip: MagicMock getattr would return a truthy mock.
-    agent._compression_skipped_due_to_lock = False
-    session = _session(
-        agent=agent,
-        history=[
-            {"role": "user", "content": "one"},
-            {"role": "assistant", "content": "two"},
-            {"role": "user", "content": "three"},
-            {"role": "assistant", "content": "four"},
-        ],
-    )
-
-    removed, _usage = server._compress_session_history(session)
-
-    assert removed == 3
-    assert session["history"] == compressed
-    assert agent._compress_context.call_args.kwargs.get("force") is True
-
-
-def test_compress_session_history_works_when_auto_compaction_disabled():
-    """compression.enabled: false disables *automatic* compaction only —
-    manual /compress must still work on every TUI route (session.compress
-    RPC, slash compress/compact, slash-worker mirror), all of which converge
-    on _compress_session_history. Pin that the helper never gates on
-    agent.compression_enabled (#64438)."""
-    from unittest.mock import MagicMock
-
-    agent = MagicMock()
-    agent.compression_enabled = False
-    agent.context_compressor = None  # keep _get_usage on the simple path
-    compressed = [{"role": "user", "content": "summary"}]
-    agent._compress_context.return_value = (compressed, "")
-    # Explicit non-lock-skip: MagicMock getattr would return a truthy mock.
-    agent._compression_skipped_due_to_lock = False
-    session = _session(
-        agent=agent,
-        history=[
-            {"role": "user", "content": "one"},
-            {"role": "assistant", "content": "two"},
-            {"role": "user", "content": "three"},
-            {"role": "assistant", "content": "four"},
-        ],
-    )
-
-    removed, _usage = server._compress_session_history(session)
-
-    assert removed == 3
-    assert session["history"] == compressed
-    agent._compress_context.assert_called_once()
-    assert agent._compress_context.call_args.kwargs.get("force") is True
-
-
-def test_session_compress_uses_compress_helper(monkeypatch):
-    agent = types.SimpleNamespace()
-    server._sessions["sid"] = _session(agent=agent)
-
-    monkeypatch.setattr(
-        server,
-        "_compress_session_history",
-        lambda session, focus_topic=None, **_kw: (2, {"total": 42, "compressions": 2}),
-    )
-    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
-
-    with patch("tui_gateway.server._emit") as emit:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-
-    assert resp["result"]["removed"] == 2
-    assert resp["result"]["usage"] == {"total": 42, "compressions": 2}
-    emit.assert_any_call("session.info", "sid", {"model": "x"})
-    # Final status.update clears the pinned "compressing" indicator so the
-    # status bar can revert to the neutral state when compaction finishes.
-    emit.assert_any_call("status.update", "sid", {"kind": "status", "text": "ready"})
-
-
-def test_session_compress_normalizes_messages_for_desktop_transcript(monkeypatch):
-    history = [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "call-1",
-                    "function": {"name": "read_file", "arguments": '{"path":"secret.txt"}'},
-                }
-            ],
-        },
-        {"role": "tool", "tool_call_id": "call-1", "content": "very sensitive tool output"},
-    ]
-    agent = types.SimpleNamespace()
-    server._sessions["sid"] = _session(agent=agent, history=history)
-    monkeypatch.setattr(server, "_compress_session_history", lambda *_args, **_kwargs: (0, {}))
-    monkeypatch.setattr(server, "_session_info", lambda *_args: {})
-
-    try:
-        response = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert response["result"]["messages"] == server._history_to_messages(history)
-    assert "very sensitive tool output" not in str(response["result"]["messages"])
-
-
-def test_session_compress_returns_compute_host_history(monkeypatch):
-    session = _session(agent=None, _compute_host_active=True)
-    server._sessions["sid"] = session
-    ack = {
-        "type": "control.ack",
-        "output": "Compressed 4 → 2 messages",
-        "messages": [{"role": "user", "content": "compressed context"}],
-        "session_info": {"usage": {"total": 42}},
-    }
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
-    monkeypatch.setattr(server, "_send_compute_host_control", lambda *args, **kwargs: ack)
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {
-        "status": "compressed",
-        "turn_isolation": True,
-        "host_ack": {key: value for key, value in ack.items() if key != "messages"},
-        "info": {"usage": {"total": 42}},
-        "messages": [{"role": "user", "text": "compressed context"}],
-        "usage": {"total": 42},
-    }
-
-
-def test_session_compress_forwards_config_ceiling_budget_to_compute_host(monkeypatch):
-    session = _session(agent=None, _compute_host_active=True)
-    server._sessions["sid"] = session
-    calls = []
-
-    def send_control(*args, **kwargs):
-        calls.append((args, kwargs))
-        return {
-            "type": "control.ack",
-            "result": {
-                "status": "compressed",
-                "messages": [],
-                "removed": 0,
-                "summary": {"headline": "Already compressed", "noop": True},
-            },
-        }
-
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
-    monkeypatch.setattr(server, "_send_compute_host_control", send_control)
-    monkeypatch.setattr(
-        server, "_load_cfg", lambda: {"compression": {"context_total_ceiling_seconds": 300}}
-    )
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"]["status"] == "compressed"
-    assert len(calls) == 1
-    (sid_arg,), kwargs = calls[0]
-    assert sid_arg == "sid"
-    assert kwargs["route_name"] == "session.compress"
-    assert kwargs["command"] == "/compress"
-    assert kwargs["wait"] is True
-    # #97948: the waiter follows compression.context_total_ceiling_seconds
-    # (+30s slack) instead of a hard-coded 120s, and registers a late-ack
-    # handler so a compress that outlives it is still adopted.
-    assert kwargs["timeout"] == 330.0
-    assert callable(kwargs["on_late_ack"])
-
-
-def test_session_compress_preserves_compute_host_aborted_summary(monkeypatch):
-    session = _session(agent=None, _compute_host_active=True)
-    server._sessions["sid"] = session
-    result = {
-        "status": "aborted",
-        "messages": [{"role": "user", "content": "preserved context"}],
-        "removed": 0,
-        "summary": {
-            "aborted": True,
-            "headline": "Compression aborted: 6 messages preserved",
-            "note": "No compression provider is configured.",
-        },
-    }
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
-    monkeypatch.setattr(
-        server,
-        "_send_compute_host_control",
-        lambda *args, **kwargs: {
-            "type": "control.ack",
-            "result": result,
-            "session_key": "rotated-host-key",
-            "history_version": 7,
-            "message_count": 1,
-            "session_info": {"model": "host-model"},
-        },
-    )
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {**result, "turn_isolation": True}
-    assert session["session_key"] == "rotated-host-key"
-    assert session["history_version"] == 7
-    assert session["_metadata_message_count"] == 1
-    assert session["_metadata_mirror"]["model"] == "host-model"
-
-
-def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
-    compression_state = types.SimpleNamespace(
-        _last_compress_aborted=True,
-        _last_summary_fallback_used=False,
-        _last_summary_error=(
-            "Provider 'opencode-zen' is set in config.yaml but no API key was found."
-        ),
-    )
-    agent = types.SimpleNamespace(
-        context_compressor=compression_state,
-        _cached_system_prompt="",
-        tools=None,
-    )
-    history = [{"role": "user", "content": f"m{i}"} for i in range(6)]
-    server._sessions["sid"] = _session(agent=agent, history=history)
-
-    monkeypatch.setattr(
-        server,
-        "_compress_session_history",
-        lambda session, focus_topic=None, **_kw: (0, {"total": 42}),
-    )
-    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
-
-    try:
-        with patch("tui_gateway.server._emit"):
-            resp = server.handle_request(
-                {
-                    "id": "1",
-                    "method": "session.compress",
-                    "params": {"session_id": "sid"},
-                }
-            )
-
-        result = resp["result"]
-        assert result["status"] == "aborted"
-        assert result["removed"] == 0
-        assert result["summary"]["aborted"] is True
-        assert "no API key was found" in result["summary"]["note"]
-        assert "Compressed:" not in result["summary"]["headline"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
-    """LCM notification follows the TUI's final session-key transition."""
-    from agent.conversation_compression import (
-        _queue_context_engine_compression_notification,
-    )
-
-    events = []
-    agent = types.SimpleNamespace(
-        session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
-    )
-    server._sessions["sid"] = _session(agent=agent)
-    server._sessions["sid"]["session_key"] = "old-key"
-    server._sessions["sid"]["pending_title"] = "stale title"
-
-    def _compress(session, focus_topic=None, **_kw):
-        _queue_context_engine_compression_notification(
-            session["agent"],
-            new_session_id="rotated-id",
-            old_session_id="old-key",
-        )
-        return 2, {"total": 42}
-
-    monkeypatch.setattr(server, "_compress_session_history", _compress)
-    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
-    restart_calls = []
-    monkeypatch.setattr(
-        server,
-        "_restart_slash_worker",
-        lambda sid, s: (restart_calls.append(s), events.append("sync")),
-    )
-
-    try:
-        with patch("tui_gateway.server._emit"):
-            server.handle_request(
-                {
-                    "id": "1",
-                    "method": "session.compress",
-                    "params": {"session_id": "sid"},
-                }
-            )
-
-        assert server._sessions["sid"]["session_key"] == "rotated-id"
-        assert server._sessions["sid"]["pending_title"] is None
-        assert len(restart_calls) == 1
-        assert events == ["sync", "notify"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_session_compress_sync_failure_discards_lcm_notification(monkeypatch):
-    from agent.conversation_compression import (
-        _queue_context_engine_compression_notification,
-    )
-
-    events = []
-    agent = types.SimpleNamespace(
-        session_id="rotated-id",
-        context_compressor=types.SimpleNamespace(
-            on_session_start=lambda *_args, **_kwargs: events.append("notify")
-        ),
-    )
-    server._sessions["sid"] = _session(agent=agent)
-    server._sessions["sid"]["session_key"] = "old-key"
-
-    def _compress(session, focus_topic=None, **_kw):
-        _queue_context_engine_compression_notification(
-            session["agent"],
-            new_session_id="rotated-id",
-            old_session_id="old-key",
-        )
-        return 2, {"total": 42}
-
-    monkeypatch.setattr(server, "_compress_session_history", _compress)
-    monkeypatch.setattr(
-        server,
-        "_session_info",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("finalization failed")),
-    )
-
-    try:
-        with patch("tui_gateway.server._emit"):
-            resp = server.handle_request(
-                {
-                    "id": "1",
-                    "method": "session.compress",
-                    "params": {"session_id": "sid"},
-                }
-            )
-        assert resp["error"]["code"] == 5005
-        assert events == []
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_slash_exec_r7_read_commands_use_metadata_mirror_flag_on(monkeypatch):
-    class _ExplodingWorker:
-        def __init__(self, *args, **kwargs):
-            raise AssertionError("slash worker should not run for isolated read commands")
-
-    history_from_db = [
-        {"role": "user", "content": "live question from state db"},
-        {"role": "assistant", "content": "live answer from state db"},
-    ]
-
-    class _DB:
-        def get_session(self, key):
-            assert key == "session-key"
-            return {
-                "title": "Live title",
-                "started_at": 1_700_000_000,
-                "updated_at": 1_700_000_060,
-                "pinned": True,
-            }
-
-        def get_resume_conversations(self, session_id):
-            return (
-                self.get_messages_as_conversation(session_id, repair_alternation=True),
-                self.get_messages_as_conversation(session_id, include_ancestors=True),
-            )
-
-        def get_ancestor_display_prefix(self, _sid):
-            return []
-
-        def get_messages_as_conversation(self, key, include_ancestors=True, repair_alternation=False, **_kwargs):
-            assert key == "session-key"
-            assert include_ancestors is True
-            return list(history_from_db)
-
-    server._sessions["sid"] = _session(
-        agent=None,
-        history=[{"role": "user", "content": "stale parent mirror"}],
-        _compute_host_active=True,
-        _metadata_mirror={
-            "model": "host-model",
-            "provider": "host-provider",
-            "system_prompt": "host system prompt",
-            "tools": {"core": ["terminal", "read_file"]},
-            "usage": {
-                "model": "host-model",
-                "input": 100,
-                "output": 20,
-                "reasoning": 5,
-                "prompt": 120,
-                "completion": 20,
-                "total": 140,
-                "calls": 2,
-                "context_used": 80,
-                "context_max": 1000,
-                "context_percent": 8,
-                "compressions": 1,
-            },
-        },
-        _metadata_message_count=2,
-    )
-    monkeypatch.setattr(server, "_SlashWorker", _ExplodingWorker)
-    monkeypatch.setattr(server, "_get_db", lambda: _DB())
-
-    def read_conversation(key, request):
-        assert key == "session-key"
-        assert request.include_lineage is True
-        return tuple(ConversationMessage(role=m["role"], content=m["content"], db_persisted=False)
-                     for m in history_from_db)
-
-    _route_store(monkeypatch, messages=types.SimpleNamespace(read_conversation=read_conversation))
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"dashboard": {"turn_isolation": True}})
-
-    cases = {
-        "usage": "140",
-        "history": "live question from state db",
-        "status": "140",
-        "context": "Context usage: 80 / 1,000 tokens",
-        "tools": "terminal",
-        "help": "/status",
-    }
-
-    try:
-        for command, expected in cases.items():
-            resp = server.handle_request(
-                {
-                    "id": command,
-                    "method": "slash.exec",
-                    "params": {"command": command, "session_id": "sid"},
-                }
-            )
-            assert "result" in resp, (command, resp)
-            assert expected in resp["result"]["output"]
-            assert "stale parent mirror" not in resp["result"]["output"]
-            assert "(._.)" not in resp["result"]["output"]
-        mirrored_usage = server._sessions["sid"]["_metadata_mirror"]["usage"]
-        for estimated in (True, False):
-            mirrored_usage["context_estimated"] = estimated
-            mirrored_usage["context_source"] = "local_estimate" if estimated else "provider_usage"
-            response = server.handle_request({
-                "id": "context-provenance", "method": "slash.exec",
-                "params": {"command": "context", "session_id": "sid"},
-            })
-            mark = "~" if estimated else ""
-            assert f"Context usage: {mark}80 / 1,000 tokens ({mark}8.0%)" in response["result"]["output"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_sets_approval_session_key(monkeypatch):
-    from tools.approval import get_current_session_key
-
-    captured = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            captured["session_key"] = get_current_session_key(default="")
-            return {
-                "final_response": "ok",
-                "messages": [{"role": "assistant", "content": "ok"}],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    server._sessions["sid"] = _session(agent=_Agent())
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
-    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "prompt.submit",
-            "params": {"session_id": "sid", "text": "ping"},
-        }
-    )
-
-    assert resp["result"]["status"] == "streaming"
-    assert captured["session_key"] == "session-key"
-
-
-def test_prompt_submit_expands_context_refs(monkeypatch):
-    captured = {}
-
-    class _Agent:
-        model = "test/model"
-        base_url = ""
-        api_key = ""
-
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            captured["prompt"] = prompt
-            return {
-                "final_response": "ok",
-                "messages": [{"role": "assistant", "content": "ok"}],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    fake_ctx = types.ModuleType("agent.context_references")
-    fake_ctx.preprocess_context_references = (
-        lambda message, **kwargs: types.SimpleNamespace(
-            blocked=False,
-            message="expanded prompt",
-            warnings=[],
-            references=[],
-            injected_tokens=0,
-        )
-    )
-    fake_meta = types.ModuleType("agent.model_metadata")
-    fake_meta.get_model_context_length = lambda *args, **kwargs: 100000
-
-    server._sessions["sid"] = _session(agent=_Agent())
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
-    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
-    monkeypatch.setitem(sys.modules, "agent.context_references", fake_ctx)
-    monkeypatch.setitem(sys.modules, "agent.model_metadata", fake_meta)
-
-    server.handle_request(
-        {
-            "id": "1",
-            "method": "prompt.submit",
-            "params": {"session_id": "sid", "text": "@diff"},
-        }
-    )
-
-    assert captured["prompt"] == "expanded prompt"
-
-
-def test_image_attach_appends_local_image(monkeypatch):
-    fake_cli = types.ModuleType("cli")
-    fake_cli._IMAGE_EXTENSIONS = {".png"}
-    fake_cli._detect_file_drop = lambda raw: {
-        "path": Path("/tmp/cat.png"),
-        "is_image": True,
-        "remainder": "",
-    }
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: Path("/tmp/cat.png")
-
-    server._sessions["sid"] = _session()
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "image.attach",
-            "params": {"session_id": "sid", "path": "/tmp/cat.png"},
-        }
-    )
-
-    assert resp["result"]["attached"] is True
-    assert resp["result"]["name"] == "cat.png"
-    assert len(server._sessions["sid"]["attached_images"]) == 1
-
-
-def test_image_attach_accepts_unquoted_screenshot_path_with_spaces(monkeypatch):
-    screenshot = Path("/tmp/Screenshot 2026-04-21 at 1.04.43 PM.png")
-    fake_cli = types.ModuleType("cli")
-    fake_cli._IMAGE_EXTENSIONS = {".png"}
-    fake_cli._detect_file_drop = lambda raw: {
-        "path": screenshot,
-        "is_image": True,
-        "remainder": "",
-    }
-    fake_cli._split_path_input = lambda raw: (
-        "/tmp/Screenshot",
-        "2026-04-21 at 1.04.43 PM.png",
-    )
-    fake_cli._resolve_attachment_path = lambda raw: None
-
-    server._sessions["sid"] = _session()
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "image.attach",
-            "params": {"session_id": "sid", "path": str(screenshot)},
-        }
-    )
-
-    assert resp["result"]["attached"] is True
-    assert resp["result"]["path"] == str(screenshot)
-    assert resp["result"]["remainder"] == ""
-    assert len(server._sessions["sid"]["attached_images"]) == 1
-
-
-def test_file_attach_uploads_remote_file_into_session_workspace(monkeypatch, tmp_path):
-    """Remote case: client path doesn't exist on gateway → decode data_url bytes.
-
-    Staged into the session home's ``attachments/`` dir (bind-mounted into
-    container backends) rather than the workspace (#76577).
-    """
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    home = tmp_path / "home"
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: None
-
-    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(home))
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {
-                    "session_id": "sid",
-                    "path": "/Users/alice/Downloads/report.txt",
-                    "name": "report.txt",
-                    "data_url": "data:text/plain;base64,aGVsbG8gd29ybGQ=",
-                },
-            }
-        )
-
-        stored = home / "attachments" / "report.txt"
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["uploaded"] is True
-        assert resp["result"]["path"] == str(stored)
-        assert resp["result"]["ref_text"] == f"@file:{stored}"
-        assert stored.read_text(encoding="utf-8-sig") == "hello world"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_file_attach_copies_gateway_visible_file_outside_workspace(monkeypatch, tmp_path):
-    """Local case: gateway can see the file but it's outside the workspace → copy in."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    home = tmp_path / "home"
-    source = tmp_path / "outside.txt"
-    source.write_text("outside workspace", encoding="utf-8")
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: source
-
-    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(home))
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {"session_id": "sid", "path": str(source)},
-            }
-        )
-
-        stored = home / "attachments" / "outside.txt"
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["uploaded"] is True
-        assert resp["result"]["ref_text"] == f"@file:{stored}"
-        assert stored.read_text(encoding="utf-8-sig") == "outside workspace"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_file_attach_uses_in_workspace_file_without_copying(monkeypatch, tmp_path):
-    """Local case: file already inside the workspace → ref it directly, no copy."""
-    workspace = tmp_path / "workspace"
-    (workspace / "data").mkdir(parents=True)
-    source = workspace / "data" / "exam.csv"
-    source.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: source
-
-    server._sessions["sid"] = _session(cwd=str(workspace))
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {"session_id": "sid", "path": str(source)},
-            }
-        )
-
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["uploaded"] is False
-        assert resp["result"]["ref_text"] == "@file:data/exam.csv"
-        # No copy: nothing staged under desktop-attachments or the home
-        # attachments dir.
-        assert not (workspace / ".hermes" / "desktop-attachments").exists()
-        assert not (tmp_path / "home" / "attachments").exists()
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_file_attach_errors_when_unresolvable_and_no_bytes(monkeypatch, tmp_path):
-    """Remote path not on gateway and no data_url → actionable error, not a stage."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: None
-
-    server._sessions["sid"] = _session(cwd=str(workspace))
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {"session_id": "sid", "path": "/Users/alice/missing.txt"},
-            }
-        )
-
-        assert "error" in resp
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_file_attach_quotes_ref_with_spaces(monkeypatch, tmp_path):
-    """Staged names with spaces must be backtick-quoted so the @file: ref parses."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: None
-
-    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(tmp_path / "home"))
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {
-                    "session_id": "sid",
-                    "name": "my exam schedule.csv",
-                    "data_url": "data:text/csv;base64,YSxiCg==",
-                },
-            }
-        )
-
-        stored = tmp_path / "home" / "attachments" / "my exam schedule.csv"
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["ref_text"] == f"@file:`{stored}`"
-        assert stored.read_text(encoding="utf-8-sig") == "a,b\n"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_file_attach_workspace_storage_follows_the_owning_profiles_config(monkeypatch, tmp_path):
-    """``attachments.storage: workspace`` is read from the SESSION's profile config.
-
-    Opt-in profiles stage under ``<workspace>/.hermes/attachments`` (inside the
-    allowed ref root, #110662); a profile without the opt-in keeps the
-    bind-mounted ``<profile home>/attachments`` — one serve process, two homes,
-    each session follows its own profile's config.
-    """
-    workspace_a = tmp_path / "work-a"
-    workspace_a.mkdir()
-    home_a = tmp_path / "home-a"
-    home_a.mkdir()
-    (home_a / "config.yaml").write_text("attachments:\n  storage: workspace\n", encoding="utf-8")
-
-    def fake_resolve(raw):
-        return None
-
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = fake_resolve
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    def attach(sid: str, params: dict) -> dict:
-        return server.handle_request(
-            {"id": "1", "method": "file.attach", "params": {"session_id": sid, **params}}
-        )
-
-    try:
-        server._sessions["sid-a"] = _session(cwd=str(workspace_a), profile_home=str(home_a))
-        resp = attach(
-            "sid-a",
-            {
-                "path": "/Users/alice/Downloads/report.txt",
-                "name": "report.txt",
-                "data_url": "data:text/plain;base64,aGVsbG8=",
-            },
-        )
-
-        staged_a = workspace_a / ".hermes" / "attachments" / "report.txt"
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["path"] == str(staged_a)
-        assert staged_a.read_text(encoding="utf-8") == "hello"
-        # Workspace staging lands inside the allowed ref root: the ref is
-        # workspace-relative, not an absolute out-of-workspace path.
-        assert resp["result"]["ref_text"] == "@file:.hermes/attachments/report.txt"
-        assert not (home_a / "attachments").exists()
-
-        # Same serve process, second profile WITHOUT the opt-in: staging stays
-        # on that profile's hermes-home attachments dir.
-        workspace_b = tmp_path / "work-b"
-        workspace_b.mkdir()
-        home_b = tmp_path / "home-b"
-        home_b.mkdir()
-        server._sessions["sid-b"] = _session(cwd=str(workspace_b), profile_home=str(home_b))
-        resp = attach(
-            "sid-b",
-            {
-                "path": "/Users/alice/Downloads/report.txt",
-                "name": "report.txt",
-                "data_url": "data:text/plain;base64,aGVsbG8=",
-            },
-        )
-
-        staged_b = home_b / "attachments" / "report.txt"
-        assert resp["result"]["path"] == str(staged_b)
-        assert staged_b.read_text(encoding="utf-8") == "hello"
-        assert not (workspace_b / ".hermes").exists()
-    finally:
-        server._sessions.pop("sid-a", None)
-        server._sessions.pop("sid-b", None)
-
-
-def test_file_attach_workspace_storage_falls_back_for_non_local_workspace(monkeypatch, tmp_path):
-    """Workspace storage only applies to a workspace on THIS host.
-
-    A session bound to a remote cwd (ssh profile) can't be written from the
-    gateway; those attachments keep the bind-mounted ``<profile home>/attachments``
-    so container/remote backends still receive them (#76577).
-    """
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "config.yaml").write_text("attachments:\n  storage: workspace\n", encoding="utf-8")
-    remote_cwd = str(tmp_path / "remote-host" / "agent-a")  # does not exist here
-    fake_cli = types.ModuleType("cli")
-    fake_cli._detect_file_drop = lambda raw: None
-    fake_cli._split_path_input = lambda raw: (raw, "")
-    fake_cli._resolve_attachment_path = lambda raw: None
-    monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
-    server._sessions["sid"] = _session(cwd=remote_cwd, profile_home=str(home))
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "file.attach",
-                "params": {
-                    "session_id": "sid",
-                    "path": "/Users/alice/Downloads/report.txt",
-                    "name": "report.txt",
-                    "data_url": "data:text/plain;base64,aGVsbG8=",
-                },
-            }
-        )
-
-        stored = home / "attachments" / "report.txt"
-        assert resp["result"]["attached"] is True
-        assert resp["result"]["path"] == str(stored)
-        assert stored.read_text(encoding="utf-8") == "hello"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_commands_catalog_surfaces_quick_commands(monkeypatch):
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "quick_commands": {
-                "build": {"type": "exec", "command": "npm run build"},
-                "git": {"type": "alias", "target": "/shell git"},
-                "notes": {
-                    "type": "exec",
-                    "command": "cat NOTES.md",
-                    "description": "Open design notes",
-                },
-            }
-        },
-    )
-
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    pairs = dict(resp["result"]["pairs"])
-    assert "npm run build" in pairs["/build"]
-    assert pairs["/git"].startswith("alias →")
-    assert pairs["/notes"] == "Open design notes"
-
-    user_cat = next(
-        c for c in resp["result"]["categories"] if c["name"] == "User commands"
-    )
-    user_pairs = dict(user_cat["pairs"])
-    assert set(user_pairs) == {"/build", "/git", "/notes"}
-
-    assert resp["result"]["canon"]["/build"] == "/build"
-    assert resp["result"]["canon"]["/notes"] == "/notes"
-
-
-def test_commands_catalog_ranks_skill_commands_by_recorded_usage(monkeypatch):
-    """Skill entries carry the usage + origin the `/` menu ranks on.
-
-    Without it the menu is alphabetical, so a bundled skill the user has never
-    opened outranks the one they invoke daily.
-    """
-    monkeypatch.setattr(
-        "tui_gateway.command_discovery._skill_usage_lookup",
-        lambda: (
-            lambda name: {"research": 60, "work": 172}.get(name, 0),
-            lambda name: "bundled" if name == "research-paper-writing" else "local",
-        ),
-    )
-    monkeypatch.setattr(
-        "agent.skill_commands.scan_skill_commands",
-        lambda: {
-            "/research": {"name": "research", "description": "Look it up"},
-            "/research-paper-writing": {
-                "name": "research-paper-writing",
-                "description": "Write a paper",
-            },
-            "/work": {"name": "work", "description": "Fresh worktree"},
-        },
-    )
-
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    skills = resp["result"]["skills"]
-    assert skills["/work"] == {"usage": 172, "origin": "local"}
-    assert skills["/research"] == {"usage": 60, "origin": "local"}
-    assert skills["/research-paper-writing"] == {"usage": 0, "origin": "bundled"}
-
-    # Every advertised skill command is rankable — a missing entry silently
-    # sorts that skill to the bottom of the menu.
-    advertised = {name for name, _ in resp["result"]["pairs"]}
-    assert set(skills) <= advertised
-    assert resp["result"]["skill_count"] == len(skills)
-
-
-def test_commands_catalog_survives_an_unreadable_usage_sidecar(monkeypatch):
-    """A broken/absent .usage.json degrades to no ranking, never a broken menu."""
-    monkeypatch.setattr(
-        "tools.skill_usage.load_usage",
-        lambda: (_ for _ in ()).throw(OSError("sidecar is gone")),
-    )
-
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    assert "error" not in resp
-    assert all(
-        entry == {"usage": 0, "origin": "local"}
-        for entry in resp["result"]["skills"].values()
-    )
-
-
-def test_commands_catalog_has_no_duplicate_or_alias_colliding_names():
-    """No command may be advertised twice, and no advertised command may
-    shadow an alias of a different command (e.g. the historical /compact
-    collision where the registry aliased compact -> compress while the TUI
-    also registered its own /compact display toggle; see #57133)."""
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    names = [name for name, _ in resp["result"]["pairs"]]
-    dupes = {n for n in names if names.count(n) > 1}
-    assert not dupes, f"duplicate commands advertised in catalog: {sorted(dupes)}"
-
-    canon = resp["result"]["canon"]
-    colliding = {
-        name
-        for name in names
-        if canon.get(name.lower(), name) != name
-    }
-    assert not colliding, (
-        f"catalog commands shadow aliases of other commands: {sorted(colliding)}"
-    )
-
-
-def test_commands_catalog_filters_gateway_only_commands_and_keeps_status_visible():
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    pairs = dict(resp["result"]["pairs"])
-    canon = resp["result"]["canon"]
-
-    assert "/status" in pairs
-    assert canon["/status"] == "/status"
-    assert "/approvals" in pairs
-
-    assert "/topic" not in pairs
-    assert "/approve" not in pairs
-    assert "/deny" not in pairs
-    assert "/sethome" not in pairs
-
-    assert "/update" in pairs
-    assert canon["/update"] == "/update"
-
-    assert "/topic" not in canon
-    assert "/approve" not in canon
-    assert "/deny" not in canon
-    assert "/set-home" not in canon
-
-
-def test_commands_catalog_includes_desktop_meta_without_skills():
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    commands = resp["result"]["commands"]
-    assert commands["/compact"]["argument_mode"] == commands["/compress"]["argument_mode"]
-
-    for skill in resp["result"]["skills"]:
-        assert skill not in commands
-
-
-def test_commands_catalog_includes_plugin_commands(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.plugins.get_plugin_commands",
-        lambda: {
-            "lcm": {
-                "description": "Latent consistency",
-                "args_hint": "<prompt>",
-                "argument_mode": "text",
-            }
-        },
-    )
-
-    resp = server.handle_request(
-        {"id": "1", "method": "commands.catalog", "params": {}}
-    )
-
-    assert resp["result"]["commands"]["/lcm"] == {
-        "argument_mode": "text",
-        "desktop": None,
-    }
-    pairs = dict(resp["result"]["pairs"])
-    assert "/lcm" in pairs
-    plugin_cat = next(
-        c for c in resp["result"]["categories"] if c["name"] == "Plugin commands"
-    )
-    assert "/lcm" in dict(plugin_cat["pairs"])
-
-
-def test_plugin_slash_command_runs_under_the_session_env(monkeypatch):
-    # TUI/Desktop sibling of #108698: command.dispatch and slash.exec ran plugin handlers on the RPC
-    # thread with no HERMES_SESSION_* binding, so a handler reading get_session_env() saw "" (or the
-    # launch process's inherited values) instead of the session it was invoked from.
-    from gateway.session_context import get_session_env
-
-    seen = {}
-
-    def handler(arg):
-        seen["key"] = get_session_env("HERMES_SESSION_KEY")
-        return f"ok:{arg}"
-
-    monkeypatch.setattr("hermes_cli.plugins.get_plugin_command_handler",
-                        lambda name: handler if name == "whoami" else None)
-    monkeypatch.setattr(server, "_sessions", {"sid-p": {"session_key": "agent:tui:key-p", "cwd": ""}})
-
-    res = server._methods["command.dispatch"]("d", {"name": "whoami", "arg": "x", "session_id": "sid-p"})
-
-    assert res["result"] == {"type": "plugin", "output": "ok:x"}
-    assert seen["key"] == "agent:tui:key-p"
-    # Nothing leaks past the RPC.
-    assert get_session_env("HERMES_SESSION_KEY") in ("", None)
-
-
-def test_session_status_reads_live_gateway_agent(monkeypatch):
-    agent = types.SimpleNamespace(
-        model="live-model",
-        provider="live-provider",
-        session_total_tokens=1234,
-    )
-    server._sessions["sid"] = _session(agent=agent, running=True)
-
-    class _DB(_HandleRepositories):
-        def get(self, key):
-            assert key == "session-key"
-            return _stored({
-                "title": "Live TUI",
-                "started_at": 1_700_000_000,
-                "updated_at": 1_700_000_060,
-            })
-
-    monkeypatch.setattr(server, "_get_db", lambda: _DB())
-    _fakes_are_handles(monkeypatch, _DB)
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    out = resp["result"]["output"]
-    for value in ("session-key", "Live TUI", "live-model", "live-provider", "1,234"):
-        assert value in out
-
-
-def test_session_status_reads_live_compute_host_metadata(monkeypatch):
-    agent = types.SimpleNamespace(
-        model="stale-gateway-model",
-        provider="stale-gateway-provider",
-    )
-    server._sessions["sid"] = _session(
-        agent=agent,
-        _compute_host_active=True,
-        _metadata_mirror={
-            "model": "live-host-model",
-            "provider": "live-host-provider",
-        },
-    )
-    monkeypatch.setattr(server, "_get_db", lambda: None)
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert "Model: live-host-model (live-host-provider)" in resp["result"]["output"]
-
-
-def test_session_status_falls_back_to_agent_before_first_host_frame(monkeypatch):
-    agent = types.SimpleNamespace(model="live-model", provider="live-provider")
-    server._sessions["sid"] = _session(agent=agent, _compute_host_active=True)
-    monkeypatch.setattr(server, "_get_db", lambda: None)
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert "Model: live-model (live-provider)" in resp["result"]["output"]
-
-
-def test_skills_reload_runs_in_gateway_process(monkeypatch):
-    from agent import skill_commands
-
-    called = {}
-    monkeypatch.setattr(
-        skill_commands,
-        "reload_skills",
-        lambda: called.setdefault(
-            "result",
-            {
-                "added": [{"name": "new-skill", "description": "demo"}],
-                "removed": [],
-                "total": 42,
-            },
-        ),
-    )
-
-    resp = server.handle_request({"id": "1", "method": "skills.reload", "params": {}})
-
-    assert "new-skill" in resp["result"]["output"]
-
-
-def test_snapshot_restore_is_blocked_from_tui_worker():
-    server._sessions["sid"] = _session()
-    try:
-        worker_resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "slash.exec",
-                "params": {"command": "backup snapshot restore latest", "session_id": "sid"},
-            }
-        )
-        dispatch_resp = server.handle_request(
-            {
-                "id": "2",
-                "method": "command.dispatch",
-                "params": {
-                    "arg": "snapshot restore latest",
-                    "name": "backup",
-                    "session_id": "sid",
-                },
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert worker_resp["error"]["code"] == 4018
-    assert (
-        "snapshot restore mutates live config/state" in worker_resp["error"]["message"]
-    )
-    assert dispatch_resp["result"]["type"] == "exec"
-    assert (
-        "/backup snapshot restore is blocked in the TUI" in dispatch_resp["result"]["output"]
-    )
-
-
-def test_command_dispatch_exec_nonzero_surfaces_error(monkeypatch):
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {"quick_commands": {"boom": {"type": "exec", "command": "boom"}}},
-    )
-    monkeypatch.setattr(
-        server.subprocess,
-        "run",
-        lambda *args, **kwargs: types.SimpleNamespace(
-            returncode=1, stdout="", stderr="failed"
-        ),
-    )
-
-    resp = server.handle_request(
-        {"id": "1", "method": "command.dispatch", "params": {"name": "boom"}}
-    )
-
-    assert "error" in resp
-    assert "failed" in resp["error"]["message"]
-
-
-def test_input_detect_drop_path_with_spaces(tmp_path):
-    """input.detect_drop correctly handles image paths containing spaces."""
-    # Create a minimal PNG file with a space in its name
-    img = tmp_path / "screenshot with spaces.png"
-    img.write_bytes(b"\x89PNG\r\n\x1a\n")  # valid PNG header
-
-    server._sessions["sid"] = _session()
-
-    resp = server.handle_request(
-        {
-            "id": "2",
-            "method": "input.detect_drop",
-            "params": {"session_id": "sid", "text": str(img)},
-        }
-    )
-
-    assert resp["result"]["matched"] is True
-    assert resp["result"]["is_image"] is True
-    assert resp["result"]["path"] == str(img)
-    assert resp["result"]["text"] == f"[User attached image: {img.name}]"
-    # Verify attachment was recorded in the session
-    assert len(server._sessions["sid"]["attached_images"]) == 1
-    assert server._sessions["sid"]["attached_images"][0] == str(img)
-
-
-def test_input_detect_drop_path_with_spaces_and_remainder(tmp_path):
-    """input.detect_drop splits remainder when path contains spaces."""
-    img = tmp_path / "photo with space.jpg"
-    img.write_bytes(b"\xff\xd8\xff" + b"fakejpeg")  # minimal-ish JPEG header
-
-    server._sessions["sid"] = _session()
-
-    user_input = f"{img} describe this image"
-    resp = server.handle_request(
-        {
-            "id": "3",
-            "method": "input.detect_drop",
-            "params": {"session_id": "sid", "text": user_input},
-        }
-    )
-
-    assert resp["result"]["matched"] is True
-    assert resp["result"]["is_image"] is True
-    assert resp["result"]["path"] == str(img)
-    # Remainder becomes the text sent to the model
-    assert resp["result"]["text"] == "describe this image"
-    assert server._sessions["sid"]["attached_images"][0] == str(img)
-
-
-def test_rollback_restore_resolves_number_and_file_path():
-    calls = {}
-
-    class _Mgr:
-        enabled = True
-        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
-
-        def list_checkpoints(self, cwd):
-            return [{"hash": "aaa111"}, {"hash": "bbb222"}]
-
-        def restore(self, cwd, target, file_path=None, safe=False):
-            calls["args"] = (cwd, target, file_path)
-            return {"success": True, "message": "done"}
-
-    server._sessions["sid"] = _session(
-        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()), history=[]
-    )
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "rollback.restore",
-            "params": {"session_id": "sid", "hash": "2", "file_path": "src/app.tsx"},
-        }
-    )
-
-    assert resp["result"]["success"] is True
-    assert calls["args"][1] == "bbb222"
-    assert calls["args"][2] == "src/app.tsx"
-
-
-def test_rollback_list_carries_checkpoint_reason_as_message():
-    reason = "before write_file: a.py [nested git repos not captured: tool]"
-
-    class _Mgr:
-        enabled = True
-
-        def list_checkpoints(self, cwd):
-            return [{"hash": "aaa111", "short_hash": "aaa", "timestamp": "2026-09-29T10:00:00+00:00",
-                     "reason": reason, "files_changed": 1}]
-
-    server._sessions["sid"] = _session(
-        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()), history=[]
-    )
-    resp = server.handle_request(
-        {"id": "1", "method": "rollback.list", "params": {"session_id": "sid"}}
-    )
-
-    row = resp["result"]["checkpoints"][0]
-    assert row["hash"] == "aaa111"
-    assert row["message"] == reason
-
-
-def test_rollback_restore_truncates_from_real_user_turn_not_marker(monkeypatch):
-    """rollback.restore must truncate from the last *real* user turn,
-    not a display_kind timeline marker (same bug class as /undo).
-    """
-    from pathlib import Path as _Path
-
-    class _Mgr:
-        enabled = True
-        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
-
-        def list_checkpoints(self, cwd):
-            return [{"hash": "abc123"}]
-
-        def restore(self, cwd, target, file_path=None, safe=False):
-            return {"success": True, "message": "restored"}
-
-    history = [
-        {"role": "user", "content": "first question"},
-        {"role": "assistant", "content": "first answer"},
-        {"role": "user", "content": "second question"},
-        {"role": "assistant", "content": "second answer"},
-        {
-            "role": "user",
-            "content": "background agent finished",
-            "display_kind": "async_delegation_complete",
-        },
-    ]
-    server._sessions["sid"] = _session(
-        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()),
-        history=list(history),
-        session_key="",
-    )
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "rollback.restore",
-                "params": {"session_id": "sid", "hash": "abc123"},
-            }
-        )
-
-        assert resp["result"]["success"] is True
-        assert resp["result"]["history_removed"] == 3  # q2 + a2 + marker
-        # Only first exchange remains
-        remaining = server._sessions["sid"]["history"]
-        assert [m["content"] for m in remaining] == ["first question", "first answer"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
-    """rollback.restore must not truncate from a legacy standalone compaction
-    handoff — a durable role=user row persisted pre-#80622 with NO
-    display_kind. Same bug class as the display_kind marker above, caught
-    only by the is_user_originated_turn predicate.
-    """
-    from agent.context_compressor import (
-        COMPRESSED_SUMMARY_METADATA_KEY,
-        HISTORICAL_TASK_HEADING,
-        SUMMARY_PREFIX,
-        _SUMMARY_END_MARKER,
-    )
-
-    class _Mgr:
-        enabled = True
-        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
-
-        def list_checkpoints(self, cwd):
-            return [{"hash": "abc123"}]
-
-        def restore(self, cwd, target, file_path=None, safe=False):
-            return {"success": True, "message": "restored"}
-
-    handoff = {
-        "role": "user",
-        "content": (
-            f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n"
-            f"User asked: 'old task'\n\n{_SUMMARY_END_MARKER}"
-        ),
-        COMPRESSED_SUMMARY_METADATA_KEY: True,
-        # NOTE: no display_kind — the legacy-persistence shape (#80622).
-    }
-    history = [
-        {"role": "user", "content": "first question"},
-        {"role": "assistant", "content": "first answer"},
-        {"role": "user", "content": "second question"},
-        {"role": "assistant", "content": "second answer"},
-        handoff,
-    ]
-    server._sessions["sid"] = _session(
-        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()),
-        history=list(history),
-        session_key="",
-    )
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "rollback.restore",
-                "params": {"session_id": "sid", "hash": "abc123"},
-            }
-        )
-
-        assert resp["result"]["success"] is True
-        # Truncation lands on "second question", not the handoff row.
-        assert resp["result"]["history_removed"] == 3  # q2 + a2 + handoff
-        remaining = server._sessions["sid"]["history"]
-        assert [m["content"] for m in remaining] == ["first question", "first answer"]
-    finally:
-        server._sessions.pop("sid", None)
-
-
 # ── session.steer ────────────────────────────────────────────────────
-
-
-def test_rollback_restore_preserves_composite_carrier_scaffold(monkeypatch, tmp_path):
-    """A checkpoint restore drops the live ask but keeps compacted context."""
-    from agent.context_compressor import (
-        HISTORICAL_TASK_HEADING,
-        SUMMARY_PREFIX,
-        _SUMMARY_END_MARKER,
-    )
-
-    class _Mgr:
-        enabled = True
-        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
-
-        def list_checkpoints(self, cwd):
-            return [{"hash": "abc123"}]
-
-        def restore(self, cwd, target, file_path=None, safe=False):
-            return {"success": True, "message": "restored"}
-
-    carrier = {
-        "role": "user",
-        "content": (
-            f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n"
-            f"{_SUMMARY_END_MARKER}\n\nREAL ASK"
-        ),
-    }
-    db = storage_handle(tmp_path)
-    seed_session(db, "rollback-carrier", "tui")
-    seed_messages(db, "rollback-carrier", {"role": "user", "content": carrier["content"]},
-                  {"role": "assistant", "content": "answer"})
-    durable = conversation(db, "rollback-carrier")
-    agent = types.SimpleNamespace(
-        _checkpoint_mgr=_Mgr(),
-        _session_messages=list(durable),
-        _last_flushed_db_idx=len(durable),
-        _db_flush_scan_prefix=list(durable),
-    )
-    server._sessions["sid"] = _session(
-        agent=agent,
-        history=list(durable),
-        session_key="rollback-carrier",
-    )
-    monkeypatch.setattr(server, "_get_db", lambda: db)
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "rollback.restore",
-                "params": {"session_id": "sid", "hash": "abc123"},
-            }
-        )
-
-        assert "result" in resp, resp
-        assert resp["result"]["success"] is True
-        assert resp["result"]["history_removed"] == 2
-        remaining = server._sessions["sid"]["history"]
-        assert len(remaining) == 1
-        assert remaining[0]["display_kind"] == "hidden"
-        assert SUMMARY_PREFIX in remaining[0]["content"]
-        assert "REAL ASK" not in remaining[0]["content"]
-        cold = conversation(
-            db, "rollback-carrier", ConversationRequest(include_row_ids=True)
-        )
-        assert len(cold) == 1
-        assert cold[0]["content"] == remaining[0]["content"]
-        assert cold[0]["display_kind"] == "hidden"
-        assert cold[0]["_row_id"] == remaining[0]["_row_id"]
-        assert agent._session_messages == remaining
-        assert agent._last_flushed_db_idx == 1
-        assert agent._db_flush_scan_prefix == remaining
-        inactive = conversation(
-            db, "rollback-carrier", ConversationRequest(view=TranscriptView.ALL)
-        )
-        assert any("REAL ASK" in str(message.get("content")) for message in inactive)
-        assert any(message.get("content") == "answer" for message in inactive)
-    finally:
-        server._sessions.pop("sid", None)
-        db.close()
-
-
-def test_session_steer_calls_agent_steer_when_agent_supports_it():
-    """The TUI RPC method must call agent.steer(text) and return a
-    queued status without touching interrupt state.
-    """
-    calls = {}
-
-    class _Agent:
-        def steer(self, text):
-            calls["steer_text"] = text
-            return True
-
-        def interrupt(self, *args, **kwargs):
-            calls["interrupt_called"] = True
-
-    server._sessions["sid"] = _session(agent=_Agent(), running=True)
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.steer",
-                "params": {"session_id": "sid", "text": "also check auth.log"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert "result" in resp, resp
-    assert resp["result"]["status"] == "queued"
-    assert resp["result"]["text"] == "also check auth.log"
-    assert calls["steer_text"] == "also check auth.log"
-    assert "interrupt_called" not in calls  # must NOT interrupt
-
-
-class _RecordingSteerAgent:
-    def __init__(self):
-        self.steered = []
-
-    def steer(self, text):
-        self.steered.append(text)
-        return True
-
-
-def test_session_steer_on_idle_session_is_rejected_not_parked():
-    """#64578: with no live turn a steer has no tool call to ride. Accepting it parked the text in
-    the agent's pending-steer slot, where the next turn's pre-API drain spliced it after an OLD tool
-    row. It must come back 'rejected' (clients then send it as a normal prompt) and never reach
-    agent.steer()."""
-    agent = _RecordingSteerAgent()
-    server._sessions["sid"] = _session(agent=agent, running=False)
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.steer", "params": {"session_id": "sid", "text": "check the logs"}}
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"]["status"] == "rejected", resp
-    assert agent.steered == []
-
-
-def test_steer_slash_on_idle_session_sends_as_next_turn():
-    """#64578: idle `/steer <text>` via command.dispatch must go out as a normal next-turn message
-    with a notice saying so, not claim "Steer queued" while stashing the text on the agent."""
-    agent = _RecordingSteerAgent()
-    server._sessions["sid"] = _session(agent=agent, running=False)
-    try:
-        res = server._methods["command.dispatch"](
-            "1", {"name": "steer", "arg": "check the logs", "session_id": "sid"})
-    finally:
-        server._sessions.pop("sid", None)
-
-    result = res["result"]
-    assert result["type"] == "send"
-    assert result["message"] == "check the logs"
-    assert result.get("notice")
-    assert agent.steered == []
-
-
-def test_steer_slash_during_live_turn_still_steers():
-    agent = _RecordingSteerAgent()
-    server._sessions["sid"] = _session(agent=agent, running=True)
-    try:
-        res = server._methods["command.dispatch"](
-            "1", {"name": "steer", "arg": "check the logs", "session_id": "sid"})
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert res["result"]["type"] == "exec"
-    assert agent.steered == ["check the logs"]
-
-
-def test_session_steer_rejects_empty_text():
-    server._sessions["sid"] = _session(
-        agent=types.SimpleNamespace(steer=lambda t: True)
-    )
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.steer",
-                "params": {"session_id": "sid", "text": "   "},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert "error" in resp, resp
-    assert resp["error"]["code"] == 4002
-
-
-def test_session_steer_errors_when_agent_has_no_steer_method():
-    server._sessions["sid"] = _session(agent=types.SimpleNamespace())  # no steer()
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.steer",
-                "params": {"session_id": "sid", "text": "hi"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert "error" in resp, resp
-    assert resp["error"]["code"] == 4010
-
-
-def test_session_redirect_calls_capable_core_agent(monkeypatch):
-    calls = []
-    agent = types.SimpleNamespace(
-        _supports_active_turn_redirect=True,
-        redirect=lambda text: calls.append(text) or True,
-    )
-    session = _session(agent=agent)
-    session["inflight_turn"] = {"user": "original request", "assistant": "partial reply"}
-    server._sessions["sid"] = session
-    try:
-        before = session.get("last_active")
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "use Postgres"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {
-        "status": "redirected",
-        "text": "use Postgres",
-    }
-    assert calls == ["use Postgres"]
-    # The correction is recorded alongside the prompt that started the turn,
-    # never over it — resume must be able to rebuild both bubbles.
-    assert session["inflight_turn"]["user"] == "original request"
-    assert session["inflight_turn"]["corrections"] == ["use Postgres"]
-    assert session.get("last_active") is not None
-    assert before is None or session["last_active"] >= before
-
-
-def test_session_redirect_rpc_drops_queued_duplicate_of_inflight_user():
-    """#84417: Desktop ``session.redirect`` must purge stale self-duplicates.
-
-    Production path: renderer steers via ``session.redirect`` (not
-    ``prompt.submit``). A self-copy of the live original user text already in
-    the server queue must not survive a successful redirect — otherwise
-    post-turn ``_drain_queued_prompt`` restarts prompt P after Q is handled.
-    Unrelated next-turn envelopes stay.
-    """
-    original = "deepseek released a new flash model — I changed all settings to flash"
-    agent = types.SimpleNamespace(
-        _supports_active_turn_redirect=True,
-        redirect=lambda text: True,
-    )
-    session = _session(agent=agent, running=True)
-    session["inflight_turn"] = {
-        "user": original,
-        "assistant": "partial",
-        "streaming": True,
-        "error": "",
-    }
-    session["queued_prompt"] = {"text": original, "transport": "ws-1"}
-    session["queued_prompts"] = [
-        {"text": original, "transport": "ws-1"},
-        {"text": "unrelated later task", "transport": "ws-1"},
-    ]
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {
-                    "session_id": "sid",
-                    "text": "what about the pricing instead?",
-                },
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"]["status"] == "redirected"
-    assert session["inflight_turn"]["user"] == original
-    assert session["inflight_turn"]["corrections"] == [
-        "what about the pricing instead?"
-    ]
-    # Self-duplicates of the live original are gone; legitimate follow-up kept.
-    assert session.get("queued_prompt") == {
-        "text": "unrelated later task",
-        "transport": "ws-1",
-    }
-    assert not session.get("queued_prompts")
-
-
-def test_session_redirect_build_window_scrubs_stale_p_when_queuing_q():
-    """#84417: build-window queue of Q must not leave P ahead of Q."""
-    original = "live original P"
-    session = _session(running=True)
-    session["agent"] = None  # async agent build window
-    session["inflight_turn"] = {
-        "user": original,
-        "assistant": "",
-        "streaming": True,
-        "error": "",
-    }
-    session["queued_prompt"] = {"text": original, "transport": "ws-1"}
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "correction Q"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {"status": "queued", "text": "correction Q"}
-    assert session["queued_prompt"]["text"] == "correction Q"
-    assert not session.get("queued_prompts")
-
-
-def test_session_redirect_records_correction_without_erasing_prompt():
-    """A redirect must not overwrite the turn's original user text.
-
-    The inflight snapshot is the only thing session.resume can replay, so
-    overwriting ``user`` erased the prompt that started the turn and the
-    client repainted the thread with the user's message missing.
-    """
-    session = {}
-    server._start_inflight_turn(session, "remove the session counts")
-    server._append_inflight_delta(session, "Moving.")
-    server._record_inflight_correction(session, "hurry up")
-    server._record_inflight_correction(session, "and the worktree ones")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["user"] == "remove the session counts"
-    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
-
-
-def test_inflight_snapshot_carries_arrival_order_offsets():
-    """Each correction records how much assistant text had already streamed.
-
-    Resuming clients rebuild ARRIVAL order from these boundaries: the
-    correction bubble lands after the output the user had already seen and
-    before the output it redirected (#73793), instead of above the whole
-    reply.
-    """
-    session = {}
-    server._start_inflight_turn(session, "remove the session counts")
-    server._append_inflight_delta(session, "Moving.")
-    server._record_inflight_correction(session, "hurry up")
-    server._append_inflight_delta(session, "Still.")
-    server._record_inflight_correction(session, "and the worktree ones")
-    server._append_inflight_delta(session, "Done soon.")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
-    assert snapshot["correction_offsets"] == [len("Moving."), len("Moving.Still.")]
-
-
-def test_turn_admission_carries_synthetic_display_metadata_into_inflight_snapshot(monkeypatch):
-    """A reconnect must retain the typed synthetic user bubble (#112144)."""
-    monkeypatch.setattr(server, "_ensure_active_session_slot", lambda *_args: None)
-    agent = Mock()
-    session = {"agent": agent, "attached_images": [], "history_lock": threading.RLock()}
-    display_metadata = {"display_text": "Finished syncing the workspace"}
-
-    assert server._admit_prompt_turn(
-        "sid", session, "process completed", None, None, "process_complete", display_metadata,
-    ) == ([], agent)
-
-    snapshot = server._inflight_snapshot(session)
-
-    assert snapshot is not None
-    assert snapshot["display_kind"] == "process_complete"
-    assert snapshot["display_metadata"] == {"display_text": "Finished syncing the workspace"}
-
-
-def test_inflight_snapshot_omits_offsets_when_not_fully_recorded():
-    """A pre-upgrade in-memory turn may carry corrections without offsets.
-
-    The parallel list is only sent when every correction has one, so clients
-    can trust the pairing and older snapshots degrade to the no-offset path.
-    """
-    session = {}
-    server._start_inflight_turn(session, "prompt")
-    turn = session["inflight_turn"]
-    turn["corrections"] = ["legacy correction"]
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["corrections"] == ["legacy correction"]
-    assert "correction_offsets" not in snapshot
-
-
-def test_inflight_snapshot_omits_corrections_when_none_recorded():
-    session = {}
-    server._start_inflight_turn(session, "just the prompt")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-    assert "corrections" not in snapshot
-
-
-def test_new_turn_does_not_inherit_prior_turn_corrections():
-    session = {}
-    server._start_inflight_turn(session, "first prompt")
-    server._record_inflight_correction(session, "first correction")
-    server._start_inflight_turn(session, "second prompt")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["user"] == "second prompt"
-    assert "corrections" not in snapshot
-
-
-def test_session_redirect_queues_during_agent_build_window(monkeypatch):
-    # A fresh turn flips running=True and builds the agent asynchronously, so
-    # session["agent"] is briefly None. A correction landing here must queue
-    # (lossless, reaches the model next turn), not hard-reject as unsupported.
-    session = _session(running=True)
-    session["agent"] = None
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "wait, use SQLite"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {"status": "queued", "text": "wait, use SQLite"}
-    assert session["queued_prompt"]["text"] == "wait, use SQLite"
-
-
-def test_session_redirect_rejects_when_idle_without_agent(monkeypatch):
-    # No live turn and no agent: nothing to redirect, and we must not queue a
-    # phantom turn — keep the explicit unsupported rejection.
-    session = _session(running=False)
-    session["agent"] = None
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "hi"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["error"]["code"] == 4010
-    assert session.get("queued_prompt") is None
-
-
-def test_session_info_includes_session_title(monkeypatch):
-    class _FakeDB:
-        pass
-
-    class _FakeSessions:
-        def get_title(self, key):
-            assert key == "session-key"
-            return "Dashboard title"
-
-    persistence = types.SimpleNamespace(sessions=_FakeSessions())
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, _FakeDB) else None))
-
-    info = server._session_info(
-        types.SimpleNamespace(tools=[], model="test/model", provider="openai-codex"),
-        {"session_key": "session-key", "history": []},
-    )
-
-    assert info["title"] == "Dashboard title"
-
-
-def test_session_info_reports_pending_model_switch(monkeypatch):
-    """A model queued mid-turn shows as the session's model in session.info, so
-    the end-of-turn settle doesn't blip the UI back to the still-live old model
-    before the switch applies at the next turn start."""
-    agent = types.SimpleNamespace(tools=[], model="old/model", provider="openai")
-    session = {
-        "session_key": "",
-        "history": [],
-        "pending_model_switch": {
-            "raw": "new/model --provider anthropic",
-            "display_model": "new/model",
-            "display_provider": "anthropic",
-        },
-    }
-
-    info = server._session_info(agent, session)
-    assert info["model"] == "new/model"
-    assert info["provider"] == "anthropic"
-
-    # With nothing queued the live agent model wins, as before.
-    session.pop("pending_model_switch")
-    assert server._session_info(agent, session)["model"] == "old/model"
-
-
-def test_session_info_includes_turn_started_at():
-    agent = types.SimpleNamespace(tools=[], model="", provider="")
-    session = {
-        "history": [],
-        "inflight_turn": {"started_at": 1_700_000_123.5},
-        "running": True,
-    }
-
-    assert server._session_info(agent, session)["turn_started_at"] == 1_700_000_123.5
-
-    session["inflight_turn"] = None
-    session["running"] = False
-    assert server._session_info(agent, session)["turn_started_at"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -12976,689 +9323,6 @@ def test_session_info_includes_turn_started_at():
 # ---------------------------------------------------------------------------
 
 
-def test_session_undo_rejects_while_running():
-    """Fix for TUI silent-drop #1: /undo must not mutate history
-    while the agent is mid-turn — would either clobber the undo or
-    cause prompt.submit to silently drop the agent's response."""
-    server._sessions["sid"] = _session(
-        running=True,
-        history=[
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-        ],
-    )
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
-        )
-        assert resp.get("error"), "session.undo should reject while running"
-        assert resp["error"]["code"] == 4009
-        # History must be unchanged
-        assert len(server._sessions["sid"]["history"]) == 2
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_session_undo_allowed_when_idle():
-    """Regression guard: when not running, /undo still works."""
-    server._sessions["sid"] = _session(
-        running=False,
-        session_key="",
-        history=[
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-        ],
-    )
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-        assert resp["result"]["removed"] == 2
-        assert server._sessions["sid"]["history"] == []
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_session_compress_rejects_while_running(monkeypatch):
-    server._sessions["sid"] = _session(running=True)
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
-        )
-        assert resp.get("error")
-        assert resp["error"]["code"] == 4009
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_rollback_restore_rejects_full_history_while_running(monkeypatch):
-    """Full-history rollback must reject; file-scoped rollback still allowed."""
-    server._sessions["sid"] = _session(running=True)
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "rollback.restore",
-                "params": {"session_id": "sid", "hash": "abc"},
-            }
-        )
-        assert resp.get("error"), "full-history rollback should reject while running"
-        assert resp["error"]["code"] == 4009
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_history_version_mismatch_surfaces_warning(monkeypatch):
-    """Fix for TUI silent-drop #2: the defensive backstop at prompt.submit
-    must attach a 'warning' to message.complete when history was
-    mutated externally during the turn (instead of silently dropping
-    the agent's output)."""
-    # Agent bumps history_version itself mid-run to simulate an external
-    # mutation slipping past the guards.
-    session_ref = {"s": None}
-
-    class _RacyAgent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            # Simulate: something external bumped history_version
-            # while we were running.
-            with session_ref["s"]["history_lock"]:
-                session_ref["s"]["history_version"] += 1
-            return {
-                "final_response": "agent reply",
-                "messages": [{"role": "assistant", "content": "agent reply"}],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    server._sessions["sid"] = _session(agent=_RacyAgent())
-    session_ref["s"] = server._sessions["sid"]
-    emits: list[tuple] = []
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hi"},
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        # History should NOT contain the agent's output (version mismatch)
-        assert server._sessions["sid"]["history"] == []
-
-        # message.complete must carry a 'warning' so the UI / operator
-        # knows the output was not persisted.
-        complete_calls = [a for a in emits if a[0] == "message.complete"]
-        assert len(complete_calls) == 1
-        _, _, payload = complete_calls[0]
-        assert "warning" in payload, (
-            "message.complete must include a 'warning' field on "
-            "history_version mismatch — otherwise the UI silently "
-            "shows output that was never persisted"
-        )
-        assert (
-            "not saved" in payload["warning"].lower()
-            or "changed" in payload["warning"].lower()
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_merges_on_model_switch_marker(monkeypatch):
-    """#76870: when a model-switch marker is the only history mutation during
-    a turn, the agent's output must be merged into the current history (which
-    now contains the marker) instead of being discarded.
-
-    This test covers BOTH cases:
-    - No prior marker in turn-start history (first switch in a session)
-    - Prior marker existed (every subsequent switch — the original PR #77274
-      fix was dead code here because _append_model_switch_marker strips the
-      old marker before appending the new one, producing a net-zero length
-      delta that the positional slice missed).
-    """
-    from tui_gateway.server import _MODEL_SWITCH_MARKER_PREFIX
-
-    session_ref = {"s": None}
-
-    def _make_marker(model: str) -> dict:
-        return {
-            "role": "user",
-            "content": f"{_MODEL_SWITCH_MARKER_PREFIX}{model}.]",
-            "display_kind": "model_switch",
-        }
-
-    class _MarkerAgent:
-        def __init__(self, new_history_state: list):
-            self._new_history_state = new_history_state
-
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            # Simulate _append_model_switch_marker: strip prior markers, append new one.
-            with session_ref["s"]["history_lock"]:
-                hist = session_ref["s"]["history"]
-                hist[:] = [h for h in hist if not _is_marker(h)]
-                hist.append(_make_marker("new-model"))
-                session_ref["s"]["history_version"] += 1
-            # result["messages"] = conversation_history + user msg + assistant reply
-            return {
-                "final_response": "agent reply",
-                "messages": list(conversation_history) + [
-                    {"role": "user", "content": "hi"},
-                    {"role": "assistant", "content": "agent reply"},
-                ],
-            }
-
-    def _is_marker(entry) -> bool:
-        from tui_gateway.server import _is_model_switch_marker
-        return _is_model_switch_marker(entry)
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    # Test both: no prior marker, and prior marker present
-    for label, prior_history in [
-        ("no prior marker", [{"role": "user", "content": "hello"}]),
-        ("with prior marker", [
-            {"role": "user", "content": "hello"},
-            _make_marker("old-model"),
-            {"role": "assistant", "content": "hi there"},
-        ]),
-    ]:
-        server._sessions["sid"] = _session(
-            agent=_MarkerAgent([]),
-            history=list(prior_history),
-        )
-        session_ref["s"] = server._sessions["sid"]
-        emits: list[tuple] = []
-        try:
-            monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-            monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-            monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-            monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
-
-            resp = server.handle_request(
-                {
-                    "id": "1",
-                    "method": "prompt.submit",
-                    "params": {"session_id": "sid", "text": "hi"},
-                }
-            )
-            assert resp.get("result"), f"[{label}] got error: {resp.get('error')}"
-
-            final_history = server._sessions["sid"]["history"]
-
-            # The agent's new messages must be present in the persisted history.
-            assistant_msgs = [
-                e for e in final_history
-                if isinstance(e, dict) and e.get("role") == "assistant"
-                and e.get("content") == "agent reply"
-            ]
-            assert len(assistant_msgs) == 1, (
-                f"[{label}] agent output was not merged into history "
-                f"(got {len(assistant_msgs)} assistant 'agent reply' messages)"
-            )
-
-            # The model-switch marker must be present.
-            markers = [e for e in final_history if _is_marker(e)]
-            assert len(markers) == 1, (
-                f"[{label}] expected exactly 1 model-switch marker, got {len(markers)}"
-            )
-            assert "new-model" in markers[0]["content"]
-
-            # No warning should be surfaced — the merge succeeded.
-            complete_calls = [a for a in emits if a[0] == "message.complete"]
-            assert len(complete_calls) == 1
-            _, _, payload = complete_calls[0]
-            assert "warning" not in payload, (
-                f"[{label}] merge path should not surface a warning"
-            )
-        finally:
-            server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_merges_on_personality_pivot_marker(monkeypatch):
-    """A personality pivot injected mid-turn must merge like a model switch.
-
-    `/personality` applies immediately — there is no deferred queue for it the
-    way `pending_model_switch` defers a mid-turn model change — so choosing a
-    personality while a turn is running bumps `history_version` from the RPC
-    thread. The mid-turn reconciliation only recognized the model-switch
-    marker, so the pivot read as a genuine desync and the finished turn was
-    dropped from session history: the user saw the reply and it was never
-    stored (#82756).
-    """
-    session_ref: dict[str, dict | None] = {"s": None}
-
-    class _PivotAgent:
-        def run_conversation(
-            self, prompt, conversation_history=None, stream_callback=None, **_kwargs
-        ):
-            # Real injection point, mid-turn, exactly as the personality RPC
-            # would reach it from the other thread.
-            server._apply_personality_to_session(
-                "sid", session_ref["s"], "Answer tersely.", "terse"
-            )
-            return {
-                "final_response": "agent reply",
-                "messages": list(conversation_history)
-                + [
-                    {"role": "user", "content": "hi"},
-                    {"role": "assistant", "content": "agent reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    server._sessions["sid"] = _session(
-        agent=_PivotAgent(),
-        history=[{"role": "user", "content": "hello"}],
-    )
-    session_ref["s"] = server._sessions["sid"]
-    emits: list[tuple] = []
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_session_info", lambda *a, **k: {})
-        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hi"},
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        final_history = server._sessions["sid"]["history"]
-
-        assistant_msgs = [
-            e
-            for e in final_history
-            if isinstance(e, dict)
-            and e.get("role") == "assistant"
-            and e.get("content") == "agent reply"
-        ]
-        assert len(assistant_msgs) == 1, (
-            "the personality pivot discarded the finished turn instead of "
-            f"merging it (got {len(assistant_msgs)} assistant replies)"
-        )
-
-        pivots = [
-            e
-            for e in final_history
-            if isinstance(e, dict) and e.get("display_kind") == "personality_switch"
-        ]
-        assert len(pivots) == 1, f"expected exactly 1 pivot, got {len(pivots)}"
-
-        complete_calls = [a for a in emits if a[0] == "message.complete"]
-        assert len(complete_calls) == 1
-        _, _, payload = complete_calls[0]
-        assert "warning" not in payload, "merge path should not surface a warning"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_sanitizes_bracketed_paste_before_agent(monkeypatch):
-    """prompt.submit must sanitize corrupted user text before run_conversation."""
-    captured: dict[str, str] = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            captured["prompt"] = prompt
-            return {
-                "final_response": "ok",
-                "messages": [{"role": "assistant", "content": "ok"}],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **kw):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    corrupted = "hello[" + "~[[e" * 8
-    server._sessions["sid"] = _session(agent=_Agent())
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda *a, **k: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda *a, **k: None)
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": corrupted},
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-        assert captured["prompt"] == "hello"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_history_version_match_persists_normally(monkeypatch):
-    """Regression guard: the backstop does not affect the happy path."""
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            return {
-                "final_response": "reply",
-                "messages": [{"role": "assistant", "content": "reply"}],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    server._sessions["sid"] = _session(agent=_Agent())
-    emits: list[tuple] = []
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hi"},
-            }
-        )
-        assert resp.get("result")
-
-        # History was written
-        assert server._sessions["sid"]["history"] == [
-            {"role": "assistant", "content": "reply"}
-        ]
-        assert server._sessions["sid"]["history_version"] == 1
-
-        # No warning should be attached
-        complete_calls = [a for a in emits if a[0] == "message.complete"]
-        assert len(complete_calls) == 1
-        _, _, payload = complete_calls[0]
-        assert "warning" not in payload
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_snapshots_history_after_pending_model_switch(monkeypatch):
-    marker = {"role": "user", "content": "[model switched]"}
-    seen = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, **_kwargs):
-            seen["history"] = conversation_history
-            return {
-                "final_response": "reply",
-                "messages": [
-                    *(conversation_history or []),
-                    {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": "reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, **_kwargs):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    def _apply_pending(_sid, session):
-        with session["history_lock"]:
-            session["history"].append(marker)
-            session["history_version"] += 1
-
-    server._sessions["sid"] = _session(agent=_Agent())
-    server._sessions["sid"]["pending_model_switch"] = {"raw": "new-model"}
-    emits = []
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_apply_pending_model_switch", _apply_pending)
-        monkeypatch.setattr(server, "_sync_agent_model_with_config", lambda *_a: None)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda *_a: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
-
-        server.handle_request(
-            {"id": "1", "method": "prompt.submit", "params": {"session_id": "sid", "text": "hi"}}
-        )
-
-        assert seen["history"] == [marker]
-        assert server._sessions["sid"]["history"][-1] == {
-            "role": "assistant", "content": "reply"
-        }
-        complete = [a for a in emits if a[0] == "message.complete"]
-        assert "warning" not in complete[0][2]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_can_truncate_before_user_ordinal(monkeypatch):
-    """Desktop user-message edits should restart the turn from the edited user."""
-
-    seen = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            seen["prompt"] = prompt
-            seen["history"] = conversation_history
-            return {
-                "final_response": "edited reply",
-                "messages": [
-                    *(conversation_history or []),
-                    {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": "edited reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    original_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "first reply"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "second reply"},
-    ]
-    server._sessions["sid"] = _session(agent=_Agent(), history=original_history)
-
-    class _StubDb:
-        def __init__(self):
-            self.replaced = []
-
-        def read_conversation(self, *_args, **_kwargs):
-            return ()
-
-        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
-            self.replaced.append((session_id, list(messages)))
-            return ReplaceResult(rows=())
-
-    stub_db = _StubDb()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: None)
-        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
-        _route_store(monkeypatch, messages=stub_db)
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edited second",
-                    "truncate_before_user_ordinal": 1,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        assert seen["prompt"] == "edited second"
-        assert seen["history"] == original_history[:2]
-        assert server._sessions["sid"]["history"] == [
-            *original_history[:2],
-            {"role": "user", "content": "edited second"},
-            {"role": "assistant", "content": "edited reply"},
-        ]
-        assert server._sessions["sid"]["history_version"] == 2
-        assert stub_db.replaced == [("session-key", _written(original_history[:2]))]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_truncation_signals_busy_instead_of_queueing(monkeypatch):
-    """#113942: editing a message while the turn it belongs to is still running
-
-    must not be silently absorbed as a steered correction or a plain follow-up
-    queued to run AFTER the live turn — both would drop the truncation and
-    leave the original (un-edited) turn's reply intact, which reads to the
-    user as "my edit was rejected". It must surface as the same "session busy"
-    (4009) the desktop client's edit path already retries through (interrupt,
-    then poll) until the turn actually clears.
-    """
-    agent = types.SimpleNamespace()  # no redirect/steer support -> would fall to queue+interrupt
-    server._sessions["sid"] = _session(agent=agent, running=True)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edited while thinking",
-                    "truncate_before_user_ordinal": 0,
-                    "confirm_truncate": True,
-                    "confirm_empty_truncate": True,
-                },
-            }
-        )
-
-        assert resp.get("error", {}).get("code") == 4009
-        # The edit must not have been silently accepted as a queued follow-up.
-        assert server._sessions["sid"].get("queued_prompt") is None
-        assert server._sessions["sid"]["running"] is True
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_truncation_refuses_redirect_of_live_turn():
-    """The redirect-capable agent (the Desktop's normal case) is the branch that silently
-    absorbed the edit: `busy_input_mode=interrupt` turned the rewind into a mid-turn
-    redirect and left the un-edited transcript in place."""
-    redirected = []
-    agent = types.SimpleNamespace(
-        _supports_active_turn_redirect=True, redirect=lambda text: redirected.append(text) or True)
-    server._sessions["sid"] = _session(agent=agent, running=True, history=[{"role": "user", "content": "original"}])
-
-    try:
-        resp = server.handle_request({
-            "id": "1", "method": "prompt.submit",
-            "params": {"session_id": "sid", "text": "edited while thinking", "truncate_before_user_ordinal": 0,
-                       "confirm_truncate": True, "confirm_empty_truncate": True}})
-
-        assert resp.get("error", {}).get("code") == 4009
-        assert redirected == []
-        assert server._sessions["sid"]["history"] == [{"role": "user", "content": "original"}]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_refuses_turn_when_truncate_persist_fails(monkeypatch):
-    """If replace_messages fails during edit/regenerate truncate, do not run the turn.
-
-    Memory-first + fail-open left session['history'] short while state.db kept
-    the old tail. The agent flush then appends the new exchange on top of the
-    'undone' turns — durable zombie history. Write first; on failure leave
-    memory and DB unchanged and return 5008.
-    """
-    original_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "first reply"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "second reply"},
-    ]
-    sess = _session(history=list(original_history))
-    server._sessions["trunc-fail-sid"] = sess
-
-    class _FailDb:
-        def read_conversation(self, *_args, **_kwargs):
-            return ()
-
-        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
-            raise OSError("disk full")
-
-    monkeypatch.setattr(server, "_get_db", lambda: _FailDb())
-    _route_store(monkeypatch, messages=_FailDb())
-    monkeypatch.setattr(
-        server, "_start_inflight_turn", lambda *a, **k: pytest.fail("must not start a turn")
-    )
-    monkeypatch.setattr(
-        server, "_start_agent_build", lambda *a, **k: pytest.fail("must not start a turn")
-    )
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "trunc-fail-sid",
-                    "text": "edited second",
-                    "truncate_before_user_ordinal": 1,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert "error" in resp
-        assert resp["error"]["code"] == 5008
-        # Memory left intact — same list contents as before the refused cut.
-        assert sess["history"] == original_history
-        assert sess["history_version"] == 0
-        assert sess.get("running") is not True
-    finally:
-        server._sessions.pop("trunc-fail-sid", None)
-
-
 # ---------------------------------------------------------------------------
 # session.interrupt must only cancel pending prompts owned by the calling
 # session — it must not blast-resolve clarify/sudo/secret prompts on
@@ -13668,351 +9332,6 @@ def test_prompt_submit_refuses_turn_when_truncate_persist_fails(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_prompt_submit_truncate_ordinal_skips_display_kind_rows(monkeypatch):
-    """truncate_before_user_ordinal must count only real user turns.
-
-    display_kind timeline rows (model_switch, async_delegation_complete, …)
-    are role=user but no client counts them as user turns. Without the
-    filter, a trailing marker shifts the ordinal so the wrong message is
-    targeted for truncation.
-    """
-
-    seen = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            seen["prompt"] = prompt
-            seen["history"] = conversation_history
-            return {
-                "final_response": "reply",
-                "messages": [
-                    *(conversation_history or []),
-                    {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": "reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    original_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "first reply"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "second reply"},
-        {
-            "role": "user",
-            "content": "background agent finished",
-            "display_kind": "async_delegation_complete",
-        },
-    ]
-    server._sessions["sid"] = _session(agent=_Agent(), history=original_history)
-
-    class _StubDb:
-        def __init__(self):
-            self.replaced = []
-
-        def read_conversation(self, *_args, **_kwargs):
-            return ()
-
-        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
-            self.replaced.append((session_id, list(messages)))
-            return ReplaceResult(rows=())
-
-    stub_db = _StubDb()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: None)
-        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
-        _route_store(monkeypatch, messages=stub_db)
-
-        # ordinal=1 means "truncate before the 2nd-from-last real user turn"
-        # which is "first". The display_kind marker must NOT shift the ordinal.
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edited first",
-                    "truncate_before_user_ordinal": 1,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        # With display_kind filter: user_indices = [0, 2] (indices of "first" and "second").
-        # ordinal=1 → user_indices[1] = 2, truncated = history[:2] = [first, first reply].
-        # Without the filter: user_indices = [0, 2, 4] (includes the marker),
-        # ordinal=1 → user_indices[1] = 2, same result by luck — but ordinal=0
-        # would truncate to history[:0] vs history[:0], and higher ordinals shift.
-        assert seen["history"] == original_history[:2], (
-            f"Expected truncation to first 2 messages, got {seen['history']}"
-        )
-        assert stub_db.replaced == [("session-key", _written(original_history[:2]))], (
-            f"Expected DB replace with first 2 messages, got {stub_db.replaced}"
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_truncate_translates_display_prefix_ordinal(monkeypatch):
-    """Full-lineage Desktop ordinals must truncate the tip segment (#82462).
-
-    After compression, session["history"] is the tip while display_history_prefix
-    still holds ancestor user turns the UI shows. A client ordinal that includes
-    those ancestors must map into the tip, not 4018.
-    """
-
-    seen = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            seen["prompt"] = prompt
-            seen["history"] = conversation_history
-            return {
-                "final_response": "edited reply",
-                "messages": [
-                    *(conversation_history or []),
-                    {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": "edited reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    tip_history = [
-        {"role": "user", "content": "post-compress A"},
-        {"role": "assistant", "content": "reply A"},
-        {"role": "user", "content": "post-compress B"},
-        {"role": "assistant", "content": "reply B"},
-    ]
-    display_prefix = [
-        {"role": "user", "content": "pre-compress 1"},
-        {"role": "assistant", "content": "pre reply 1"},
-        {"role": "user", "content": "pre-compress 2"},
-        {"role": "assistant", "content": "pre reply 2"},
-    ]
-    # Desktop lineage: pre1=0, pre2=1, postA=2, postB=3
-    desktop_ordinal_for_post_b = 3
-
-    server._sessions["sid"] = _session(
-        agent=_Agent(),
-        history=tip_history,
-        display_history_prefix=display_prefix,
-    )
-
-    class _StubDb:
-        def __init__(self):
-            self.replaced = []
-
-        def read_conversation(self, *_args, **_kwargs):
-            # Empty durable transcript: proves this ephemeral-style session
-            # may take the ordinal-only path past the durability gate.
-            return ()
-
-        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
-            assert reject_active_turn_lease is True
-            self.replaced.append((session_id, list(messages)))
-            return ReplaceResult(rows=())
-
-    stub_db = _StubDb()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: None)
-        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
-        _route_store(monkeypatch, messages=stub_db)
-
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edited post B",
-                    "truncate_before_user_ordinal": desktop_ordinal_for_post_b,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-        assert seen["prompt"] == "edited post B"
-        assert seen["history"] == tip_history[:2]
-        assert stub_db.replaced == [("session-key", _written(tip_history[:2]))]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_truncate_oor_includes_structured_user_turn_count(monkeypatch):
-    """4018 after compaction must carry recovery fields for Desktop (#82462)."""
-
-    tip_history = [
-        {"role": "user", "content": "post-compress A"},
-        {"role": "assistant", "content": "reply A"},
-    ]
-    display_prefix = [
-        {"role": "user", "content": "pre-compress 1"},
-        {"role": "assistant", "content": "pre reply 1"},
-    ]
-    # Ordinal 0 points at the ancestor prefix — not editable from the tip.
-    server._sessions["sid"] = _session(
-        history=tip_history,
-        display_history_prefix=display_prefix,
-    )
-
-    try:
-        monkeypatch.setattr(
-            server, "_start_inflight_turn", lambda *a, **k: pytest.fail("must not start a turn")
-        )
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edit ancestor",
-                    "truncate_before_user_ordinal": 0,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        err = resp.get("error") or {}
-        assert err.get("code") == 4018
-        data = err.get("data") or {}
-        assert data.get("user_turn_count") == 1
-        assert data.get("ordinal") == 0
-        assert data.get("segment_ordinal") == -1
-        assert data.get("prefix_user_count") == 1
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_prompt_submit_row_id_accepts_full_lineage_ordinal(monkeypatch):
-    """Desktop sends rowId + a full-lineage ordinal; both must agree (#82462).
-
-    After compression the client's visible-user ordinal counts the ancestor
-    prefix turns while the gateway resolves the row id tip-relative. The
-    reconcile cross-check must treat `tip_ordinal + prefix_user_count` as
-    agreement, not #82756 drift — and the cut stays aimed by the row id.
-    """
-    from agent.context_compressor import (
-        HISTORICAL_TASK_HEADING,
-        SUMMARY_PREFIX,
-        _SUMMARY_END_MARKER,
-    )
-
-    tip_history = [
-        {"_row_id": 501, "role": "user", "content": "post-compress A"},
-        {"_row_id": 502, "role": "assistant", "content": "reply A"},
-        {"_row_id": 503, "role": "user", "content": "post-compress B"},
-        {"_row_id": 504, "role": "assistant", "content": "reply B"},
-    ]
-    display_prefix = [
-        {"role": "user", "content": "pre-compress 1"},
-        {"role": "assistant", "content": "pre reply 1"},
-        {
-            # Legacy pure handoffs did not always carry display_kind=hidden.
-            # They are physically user rows but not visible/user-originated
-            # turns, so they must not shift the Desktop lineage ordinal.
-            "role": "user",
-            "content": (
-                f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n"
-                f"{_SUMMARY_END_MARKER}"
-            ),
-        },
-        {"role": "user", "content": "pre-compress 2"},
-        {"role": "assistant", "content": "pre reply 2"},
-    ]
-
-    replaced = []
-
-    class _FakeDB:
-        def replace_messages(
-            self,
-            key,
-            messages,
-            active_only=False,
-            archive_dropped=False,
-            reject_active_turn_lease=False,
-        ):
-            assert reject_active_turn_lease is True
-            replaced.append((key, list(messages)))
-
-    sess = _session(history=list(tip_history), display_history_prefix=display_prefix)
-    server._sessions["lineage-row-sid"] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "lineage-row-sid",
-                    "text": "edited post B",
-                    # Row id resolves to tip ordinal 1; the client counted the
-                    # 2 ancestor user turns, so its lineage ordinal is 3.
-                    "truncate_before_row_id": 503,
-                    "truncate_before_user_ordinal": 3,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("error") is None, f"got error: {resp.get('error')}"
-        assert sess["history"] == tip_history[:2]
-    finally:
-        # Release the slot the first turn claimed, as _finalize_session does in
-        # production. Popping alone leaks the lease, and the second session below
-        # uses the same session_key -- so without this the test fences itself out
-        # of its own key and never reaches the mismatch it is checking.
-        server._release_active_session_slot(sess)
-        server._sessions.pop("lineage-row-sid", None)
-
-    # A genuinely stale ordinal (matches neither the tip space nor the
-    # lineage space) must still refuse with the #82756 mismatch.
-    sess2 = _session(history=list(tip_history), display_history_prefix=display_prefix)
-    server._sessions["lineage-row-sid-2"] = sess2
-    monkeypatch.setattr(
-        server, "_start_agent_build", lambda *a, **k: pytest.fail("must not start a turn")
-    )
-    try:
-        resp = server.handle_request(
-            {
-                "id": "2",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "lineage-row-sid-2",
-                    "text": "edited post B",
-                    "truncate_before_row_id": 503,
-                    "truncate_before_user_ordinal": 2,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("error") is not None
-        assert resp["error"]["code"] == 4030
-    finally:
-        server._release_active_session_slot(sess2)
-        server._sessions.pop("lineage-row-sid-2", None)
-
-
 # ---------------------------------------------------------------------------
 # session.interrupt must only cancel pending prompts owned by the calling
 # session — it must not blast-resolve clarify/sudo/secret prompts on
@@ -14020,834 +9339,6 @@ def test_prompt_submit_row_id_accepts_full_lineage_ordinal(monkeypatch):
 # session scoping the other sessions' prompts silently resolve to empty
 # strings, unblocking their agent threads as if the user cancelled.
 # ---------------------------------------------------------------------------
-
-
-def _open_request(sid, method="clarify"):
-    from tui_gateway import server_requests
-    req = server_requests.ServerRequest(sid, method, {})
-    with server_requests._lock:
-        server_requests._open[req.id] = req
-    return req
-
-
-def test_interrupt_only_clears_own_session_pending():
-    """session.interrupt on session A withdraws A's open server→client requests (a request.cancel each)
-    and must NOT touch session B's — otherwise B's clarify/sudo/secret prompt silently resolves as if
-    the user cancelled it."""
-    import types
-    from tui_gateway import server_requests
-
-    session_a = _session()
-    session_a["agent"] = types.SimpleNamespace(interrupt=lambda: None)
-    session_b = _session()
-    session_b["agent"] = types.SimpleNamespace(interrupt=lambda: None)
-    server._sessions["sid_a"] = session_a
-    server._sessions["sid_b"] = session_b
-    req_a1, req_a2, req_b = _open_request("sid_a"), _open_request("sid_a", "sudo"), _open_request("sid_b")
-
-    try:
-        resp = server.handle_request({"id": "1", "method": "session.interrupt", "params": {"session_id": "sid_a"}})
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        assert req_a1.event.is_set() and req_a2.event.is_set() and not req_a1.answered
-        assert not req_b.event.is_set(), (
-            "CRITICAL: session.interrupt on sid_a released a prompt belonging to sid_b")
-        assert server_requests.open_requests("sid_a") == []
-        assert [r["id"] for r in server_requests.open_requests("sid_b")] == [req_b.id]
-    finally:
-        server._sessions.pop("sid_a", None)
-        server._sessions.pop("sid_b", None)
-        server_requests.reset_for_tests()
-
-
-def _wake_lease_double():
-    """Owner-gated pause/resume stand-in: only the lease holder can re-arm."""
-    from speech.wake_word import listener as wake_word
-
-    state = {"lease": None, "paused": False, "resumed": []}
-
-    def pause_listening(*, owner):
-        if state["lease"] is not owner:
-            return False
-        state["paused"] = True
-        return True
-
-    def resume_listening(*, owner):
-        if state["lease"] is not owner:
-            return False
-        state["paused"] = False
-        state["resumed"].append(owner)
-        return True
-
-    return wake_word, state, pause_listening, resume_listening
-
-
-def test_accepted_interrupt_resumes_wake_mismatch_does_not(monkeypatch):
-    """An accepted interrupt re-arms the caller's paused detector; a hosted-task mismatch does not."""
-    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
-    owner = types.SimpleNamespace(_closed=False)
-    state["lease"] = owner
-    session = _session(
-        agent=types.SimpleNamespace(interrupt=lambda: None),
-        running=True,
-        _hosted_room_task={"task_id": "active"},
-    )
-    server._sessions["sid"] = session
-    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
-    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
-    monkeypatch.setattr(server, "_voice_wake_owner", None)
-    try:
-        paused = _dispatch_sync(
-            {"id": "pause", "method": "wake.pause", "params": {}}, transport=owner
-        )
-        mismatch = _dispatch_sync(
-            {
-                "id": "mismatch",
-                "method": "session.interrupt",
-                "params": {"session_id": "sid", "expected_hosted_task_id": "stale"},
-            },
-            transport=owner,
-        )
-        assert paused["result"]["paused"] is True
-        assert mismatch["result"] == {"status": "not_interrupted", "interrupted": False}
-        assert state["paused"] is True
-        assert state["resumed"] == []
-
-        accepted = _dispatch_sync(
-            {"id": "ok", "method": "session.interrupt", "params": {"session_id": "sid"}},
-            transport=owner,
-        )
-        assert accepted.get("result", {}).get("status") == "interrupted"
-        assert state == {"lease": owner, "paused": False, "resumed": [owner]}
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_interrupt_error_after_tts_stop_still_resumes_wake(monkeypatch):
-    """TTS is cut before session lookup and the compute-host call; a later error must still re-arm."""
-    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
-    owner = types.SimpleNamespace(_closed=False)
-    state["lease"] = owner
-    session = _session(agent=types.SimpleNamespace(interrupt=lambda: None), running=True)
-    server._sessions["sid"] = session
-    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
-    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
-    monkeypatch.setattr(server, "_voice_wake_owner", None)
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
-
-    def _host_failed(*_args, **_kwargs):
-        raise RuntimeError("host failed")
-
-    monkeypatch.setattr(server, "_interrupt_session_turn", _host_failed)
-    try:
-        paused = _dispatch_sync(
-            {"id": "pause", "method": "wake.pause", "params": {}}, transport=owner
-        )
-        missing = _dispatch_sync(
-            {"id": "missing", "method": "session.interrupt", "params": {"session_id": "gone"}},
-            transport=owner,
-        )
-        assert paused["result"]["paused"] is True
-        assert missing["error"]["code"] == 4001
-        assert state["paused"] is False
-        assert state["resumed"] == [owner]
-
-        _dispatch_sync({"id": "pause-2", "method": "wake.pause", "params": {}}, transport=owner)
-        failed = _dispatch_sync(
-            {"id": "host", "method": "session.interrupt", "params": {"session_id": "sid"}},
-            transport=owner,
-        )
-        assert failed["result"] == {"status": "interrupted", "turn_isolation": True}
-        assert state["paused"] is False
-        assert state["resumed"] == [owner, owner]
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_interrupt_resumes_voice_wake_owner_not_a_foreign_lease(monkeypatch):
-    """Interrupt resumes a voice-owned pause even when the caller differs, and leaves a foreign lease paused."""
-    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
-    voice_owner = types.SimpleNamespace(_closed=False, role="voice")
-    caller = types.SimpleNamespace(_closed=False, role="caller")
-    foreign = types.SimpleNamespace(_closed=False, role="foreign")
-    state["lease"] = voice_owner
-    session = _session(agent=types.SimpleNamespace(interrupt=lambda: None), running=True)
-    server._sessions["sid"] = session
-    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
-    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
-    monkeypatch.setattr(server, "_voice_wake_owner", voice_owner)
-    try:
-        paused = _dispatch_sync(
-            {"id": "pause", "method": "wake.pause", "params": {}}, transport=voice_owner
-        )
-        accepted = _dispatch_sync(
-            {"id": "ok", "method": "session.interrupt", "params": {"session_id": "sid"}},
-            transport=caller,
-        )
-        assert paused["result"]["paused"] is True
-        assert accepted.get("result", {}).get("status") == "interrupted"
-        assert state["paused"] is False
-        assert any(item is voice_owner for item in state["resumed"])
-        assert all(item is not caller for item in state["resumed"])
-
-        state["lease"] = foreign
-        state["paused"] = True
-        state["resumed"] = []
-        monkeypatch.setattr(server, "_voice_wake_owner", None)
-        foreign_held = _dispatch_sync(
-            {"id": "foreign", "method": "session.interrupt", "params": {"session_id": "sid"}},
-            transport=caller,
-        )
-        assert foreign_held.get("result", {}).get("status") == "interrupted"
-        assert state["paused"] is True
-        assert state["resumed"] == []
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_run_prompt_submit_registers_turn_thread_for_interrupt(monkeypatch):
-    """_run_prompt_submit must expose the actual turn thread to session.interrupt.
-
-    prompt.submit's outer wrapper only waits for agent initialization, then
-    _run_prompt_submit starts the real conversation thread. If the session keeps
-    the wrapper thread handle, stop/esc sees a dead thread and never calls
-    agent.interrupt() on the live turn.
-    """
-    calls = {"interrupted": False, "started": False}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-
-        def start(self):
-            calls["started"] = True
-
-        def is_alive(self):
-            return True
-
-    agent = types.SimpleNamespace(
-        interrupt=lambda: calls.__setitem__("interrupted", True),
-        run_conversation=lambda *args, **kwargs: {},
-    )
-    session = _session(agent=agent, running=True)
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-
-        server._run_prompt_submit("1", "sid", session, "hello")
-
-        assert session.get("_run_thread") is not None
-        resp = server.handle_request(
-            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
-        )
-
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-        assert calls["interrupted"] is True
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_interrupt_drops_queued_prompt_for_session():
-    """Explicit stop cancels a queued next turn instead of auto-draining it."""
-    calls = {"interrupted": False}
-
-    class _LiveThread:
-        def is_alive(self):
-            return True
-
-    session = _session(
-        agent=types.SimpleNamespace(
-            interrupt=lambda: calls.__setitem__("interrupted", True)
-        ),
-        running=True,
-        queued_prompt={"text": "next prompt", "transport": None},
-        queued_prompts=[{"text": "later prompt", "image_paths": ["/tmp/later.png"], "transport": None}],
-        _run_thread=_LiveThread(),
-    )
-    server._sessions["sid"] = session
-
-    try:
-        resp = server.handle_request(
-            {"id": "1", "method": "session.interrupt", "params": {"session_id": "sid"}}
-        )
-
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-        assert calls["interrupted"] is True
-        assert session.get("queued_prompt") is None
-        assert session.get("queued_prompts") is None
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_interrupt_before_agent_ready_prevents_late_turn_start(monkeypatch):
-    """Stop during lazy agent startup must not start the turn after init finishes."""
-    threads = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hello"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-        assert session["running"] is True
-        turn_thread(session, threads)  # exactly one turn thread was started
-
-        stop = server.handle_request(
-            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
-        )
-        assert stop.get("result"), f"got error: {stop.get('error')}"
-
-        turn_thread(session, threads).target()
-
-        assert calls["run_prompt"] == 0
-        assert session["running"] is False
-        assert session.get("inflight_turn") is None
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_cancelled_turn_before_agent_ready_emits_error_event(monkeypatch):
-    """A turn cancelled during lazy agent startup must surface an error event.
-
-    Sibling of test_interrupt_before_agent_ready_prevents_late_turn_start: that
-    test only asserts `_run_prompt_submit` is skipped, mocking `_emit` to a
-    no-op so it cannot catch a silent drop. This test captures `_emit` and
-    asserts the client receives an `error` event with a human-readable message,
-    so the Desktop composer can show feedback instead of hanging on a
-    `{"status":"streaming"}` reply that never produces a turn (issue #63078
-    server-side half).
-    """
-    threads = []
-    emitted = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hello"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-        assert session["running"] is True
-
-        # User hits Stop while the agent is still building.
-        stop = server.handle_request(
-            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
-        )
-        assert stop.get("result"), f"got error: {stop.get('error')}"
-        assert session.get("_turn_cancel_requested") is True
-
-        # The deferred run thread now wakes up; without the emit it would bail
-        # silently and the Desktop would never learn the turn was dropped.
-        turn_thread(session, threads).target()
-
-        assert calls["run_prompt"] == 0
-        assert session["running"] is False
-        assert session.get("inflight_turn") is None
-        # Exactly one error event addressed to this session.
-        error_events = [e for e in emitted if e and len(e) >= 2 and e[0] == "error" and e[1] == "sid"]
-        assert len(error_events) == 1, f"expected one error event, got: {emitted}"
-        msg = error_events[0][2].get("message", "")
-        assert "cancelled" in msg.lower(), f"unexpected message: {msg}"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_session_not_running_before_agent_ready_emits_error_event(monkeypatch):
-    """When `running` is cleared by something other than an explicit interrupt
-    (e.g. a concurrent session.create race that resets the flag), the deferred
-    run thread must still emit an error event rather than disappearing silently.
-    """
-    threads = []
-    emitted = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hello"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-        assert session["running"] is True
-
-        # Simulate a concurrent path clearing `running` without setting the
-        # cancel flag (the other branch of the guard).
-        with session["history_lock"]:
-            session["running"] = False
-
-        turn_thread(session, threads).target()
-
-        assert calls["run_prompt"] == 0
-        assert session.get("inflight_turn") is None
-        error_events = [e for e in emitted if e and len(e) >= 2 and e[0] == "error" and e[1] == "sid"]
-        assert len(error_events) == 1, f"expected one error event, got: {emitted}"
-        msg = error_events[0][2].get("message", "")
-        assert msg.strip(), f"empty error message: {emitted}"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_slow_agent_build_delivers_prompt_instead_of_timing_out(monkeypatch):
-    """#63078 server-side half: a deferred build slower than the old 30s
-    ``_wait_agent`` cliff must NOT eat the first message. The patient wait
-    keeps the pending prompt attached and delivers it as soon as the
-    still-running build completes."""
-    threads = []
-    emitted = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    ready = threading.Event()
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    # The build "completes" only after the wait loop has already gone through
-    # several empty slices — i.e. well past what a single fixed-timeout wait
-    # slice would tolerate.
-    slices = {"n": 0}
-
-    class _SlowReady:
-        def wait(self, timeout=None):
-            slices["n"] += 1
-            if slices["n"] >= 3:
-                ready.set()
-                session["agent"] = types.SimpleNamespace()
-                return True
-            return False
-
-        def is_set(self):
-            return ready.is_set()
-
-    session["agent_ready"] = _SlowReady()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "first message"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-
-        turn_thread(session, threads).target()
-
-        # The message was DELIVERED, not dropped, and no error event fired.
-        assert calls["run_prompt"] == 1
-        error_events = [e for e in emitted if e and e[0] == "error"]
-        assert not error_events, f"unexpected error events: {error_events}"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_slow_agent_build_emits_keyed_progress_notice(monkeypatch):
-    """Past the slow threshold the patient wait must tell the user once
-    (keyed notification.show) and clear the notice when the build lands —
-    a long wait is acceptable, a silent one is not."""
-    threads = []
-    emitted = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    ready = threading.Event()
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    slices = {"n": 0}
-
-    class _SlowReady:
-        def wait(self, timeout=None):
-            slices["n"] += 1
-            if slices["n"] >= 3:
-                ready.set()
-                session["agent"] = types.SimpleNamespace()
-                return True
-            return False
-
-        def is_set(self):
-            return ready.is_set()
-
-    session["agent_ready"] = _SlowReady()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        # Every wait slice lands past the slow threshold.
-        monkeypatch.setattr(server, "_AGENT_BUILD_SLOW_NOTICE_AFTER", 0.0)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "first message"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-
-        turn_thread(session, threads).target()
-
-        assert calls["run_prompt"] == 1
-        shows = [e for e in emitted if e and e[0] == "notification.show" and e[1] == "sid"]
-        clears = [e for e in emitted if e and e[0] == "notification.clear" and e[1] == "sid"]
-        # Exactly one keyed notice, replaced-in-place semantics, then cleared.
-        assert len(shows) == 1, f"expected one slow-build notice, got: {shows}"
-        assert shows[0][2].get("key") == server._AGENT_BUILD_SLOW_NOTICE_KEY
-        assert len(clears) == 1 and clears[0][2].get("key") == server._AGENT_BUILD_SLOW_NOTICE_KEY
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_agent_build_failure_surfaces_error_and_drops_turn(monkeypatch):
-    """When the build itself FAILS (agent_error set when ready fires), the
-    prompt must not run and the failure must reach the client as a visible
-    error event — never a silent drop.
-
-    prompt.submit retries a completed failed build once (fresh provider
-    resolution un-wedges sessions whose failure cause was fixed), so the
-    build stub here is a faithful failing build: it sets agent_error and
-    fires the session's CURRENT ready event (the retry installs a new one).
-    A no-op stub would leave that event unset and hang the patient wait."""
-    threads = []
-    emitted = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    ready = threading.Event()
-    ready.set()  # build finished...
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    session["agent_error"] = "No LLM provider configured"  # ...but failed
-    server._sessions["sid"] = session
-
-    def _failing_build(sid, session):
-        session["agent_error"] = "No LLM provider configured"
-        session["agent_ready"].set()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", _failing_build)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "first message"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-
-        turn_thread(session, threads).target()
-
-        assert calls["run_prompt"] == 0
-        assert session["running"] is False
-        # #71184 upgraded failure delivery from a bare "error" event to a
-        # terminal message.complete frame (status=error, recoverable) so
-        # failed turns are retained as replayable inflight snapshots. The
-        # contract this test pins is unchanged: the build failure must reach
-        # the client VISIBLY — never a silent drop.
-        failure_frames = [
-            e
-            for e in emitted
-            if e
-            and e[0] in ("error", "message.complete")
-            and e[1] == "sid"
-            and (
-                "No LLM provider configured" in str(e[2].get("message", ""))
-                or "No LLM provider configured" in str(e[2].get("error", ""))
-                or "No LLM provider configured" in str(e[2].get("text", ""))
-            )
-        ]
-        assert len(failure_frames) == 1, f"expected one visible failure frame, got: {emitted}"
-        frame = failure_frames[0]
-        if frame[0] == "message.complete":
-            assert frame[2].get("status") == "error"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_dead_build_thread_fails_fast_not_full_cap(monkeypatch):
-    """A build thread that died without setting agent_ready means the build
-    died hard — the waiter must fail promptly with a visible error instead of
-    sitting out the full wait cap on a corpse."""
-    emitted = []
-
-    class _DeadThread:
-        def is_alive(self):
-            return False
-
-    ready = threading.Event()  # never set
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    session["running"] = True
-    session["_agent_build_thread"] = _DeadThread()
-    session["agent_error"] = "agent init failed: boom"
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
-        # Short slices so the test is fast; the dead-thread check fires on the
-        # first empty slice, far below the cap.
-        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
-
-        start = time.monotonic()
-        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
-        elapsed = time.monotonic() - start
-
-        assert err is not None
-        assert "boom" in (err.get("error") or {}).get("message", "")
-        assert elapsed < 5.0, f"dead-thread detection took {elapsed:.1f}s"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_wait_agent_for_prompt_honors_cancel_mid_wait(monkeypatch):
-    """A cancel arriving during the patient wait must end it promptly and
-    return None (the caller's cancel branch owns the user-visible event)."""
-    ready = threading.Event()  # never set
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    session["running"] = True
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
-
-        def cancel_soon():
-            time.sleep(0.05)
-            with session["history_lock"]:
-                session["_turn_cancel_requested"] = True
-
-        canceller = threading.Thread(target=cancel_soon)
-        canceller.start()
-        start = time.monotonic()
-        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
-        elapsed = time.monotonic() - start
-        canceller.join()
-
-        assert err is None
-        assert elapsed < 5.0, f"cancel honored only after {elapsed:.1f}s"
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_agent_build_wait_cap_config_override(monkeypatch):
-    """agent.build_wait_timeout in config.yaml overrides the default cap;
-    invalid/absent values fall back to 600s."""
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": 90}})
-    assert server._agent_build_wait_cap() == 90.0
-
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {}})
-    default_cap = server._agent_build_wait_cap()
-    assert default_cap > 0 and default_cap != 90.0
-
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": 0}})
-    assert server._agent_build_wait_cap() == default_cap
-
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": "nonsense"}})
-    assert server._agent_build_wait_cap() == default_cap
-
-
-def test_wait_agent_for_prompt_expires_at_cap(monkeypatch):
-    """A genuinely hung build (thread alive, never ready) still fails at the
-    bounded cap with a message that tells the user their text was not sent."""
-    class _AliveThread:
-        def is_alive(self):
-            return True
-
-    ready = threading.Event()  # never set
-    session = _session(agent_ready=ready)
-    session["agent"] = None
-    session["running"] = True
-    session["_agent_build_thread"] = _AliveThread()
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
-        monkeypatch.setattr(server, "_agent_build_wait_cap", lambda: 0.05)
-
-        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
-
-        assert err is not None
-        message = (err.get("error") or {}).get("message", "")
-        assert "timed out" in message and "was not sent" in message
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_clear_pending_without_sid_clears_all():
-    """_clear_pending(None) is the process-exit path — every open request is withdrawn, and a response for
-    a withdrawn id is dropped quietly (no error frame back to the client)."""
-    from tui_gateway import server_requests
-    reqs = [_open_request("sid-x"), _open_request("sid-y", "sudo")]
-    try:
-        server._clear_pending(None)
-        assert all(r.event.is_set() and not r.answered for r in reqs)
-        assert server.dispatch({"jsonrpc": "2.0", "id": reqs[0].id, "result": {"answer": "late"}}) is None
-    finally:
-        server_requests.reset_for_tests()
 
 
 # ---------------------------------------------------------------------------
@@ -15288,7 +9779,7 @@ def test_session_create_close_race_does_not_orphan_resources(monkeypatch):
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
     # Shim register/unregister to observe leaks
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(
         _approval,
@@ -15406,7 +9897,7 @@ def test_session_create_no_race_keeps_worker_alive(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(
@@ -15554,7 +10045,7 @@ def test_session_create_continues_when_state_db_is_unavailable(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: emits.append(a))
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -15651,6 +10142,5469 @@ def test_session_list_returns_clean_error_when_state_db_is_unavailable(monkeypat
 # --------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------
+# model.options — curated-list parity with `hermes model` and classic /model
+# --------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# prompt.submit — auto-title
+# ---------------------------------------------------------------------------
+
+
+class _ImmediateThread:
+    """Runs the target callable synchronously so assertions can follow."""
+
+    def __init__(self, target=None, daemon=None, **_thread_options):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+# ── active live TUI sessions ─────────────────────────────────────────
+
+
+# ── session.most_recent ──────────────────────────────────────────────
+
+
+# ── verification.status ──────────────────────────────────────────────
+
+
+# ── config.get indicator normalization ───────────────────────────────
+
+
+# ── config.set indicator validation ──────────────────────────────────
+
+
+# ── reload.env ───────────────────────────────────────────────────────
+
+
+# ── max_iterations config reading ─────────────────────────────────────
+
+
+def _setup_make_agent_mocks(monkeypatch, cfg):
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr(
+        server, "_resolve_startup_runtime", lambda: ("test-model", None)
+    )
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, target_model=None: {
+            "provider": None,
+            "base_url": None,
+            "api_key": None,
+            "api_mode": None,
+            "command": None,
+            "args": None,
+            "credential_pool": None,
+        },
+    )
+    monkeypatch.setattr(server, "_load_tool_progress_mode", lambda: "off")
+    monkeypatch.setattr(server, "_load_reasoning_config", lambda model="": None)
+    monkeypatch.setattr(server, "_load_service_tier", lambda: None)
+    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_agent_cbs", lambda sid: {})
+
+
+# --- image.attach_bytes / pdf.attach (remote-client byte upload) -------------
+
+# Smallest valid 1x1 PNG, base64-encoded.
+
+
+# ── billing/subscription state + error serialization ─────────────────
+
+
+# ── subscription change RPCs (V3): preview + pending-change + upgrade ──
+
+
+# ── _get_usage active_subagents (TUI status-bar ⛓ indicator) ──────────────
+# Mirrors the classic CLI status bar: _get_usage embeds a live count of
+# background/async subagents from agent.subagents.background.active_count() so the
+# Ink status bar can render ⛓ N. Source of truth is the same registry the CLI
+# reads; the field rides the existing per-update `usage` payload.
+
+
+# ---------------------------------------------------------------------------
+# _resolve_runtime_with_fallback — init-time provider fallback
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Streaming TTS — per-turn pipeline + barge-in
+# ---------------------------------------------------------------------------
+
+
+# ── _save_cfg comment-preservation regression tests ────────────────────────
+#
+# Until ~mid-2026 _save_cfg used yaml.safe_dump on a deep-loaded config dict.
+# Every /personality (or /reasoning, /details_mode, /prompt, ...) write
+# silently rewrote ~/.hermes/config.yaml top-to-bottom — top-level keys
+# reordered alphabetically, comments stripped, kaomoji/Chinese in stored
+# personality prompts mangled to \uXXXX escapes. These tests pin the
+# user-visible behavior of the comment-preserving replacement so we don't
+# regress.
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def test_setup_runtime_check_rejects_empty_runtime_key(monkeypatch):
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("openrouter/test-model", None))
+    # No pin anywhere (startup pin None, config model pin absent): the failure keeps naming the
+    # resolved route's provider.
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {}})
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **_kw: {
+            "provider": "openrouter",
+            "api_key": "",
+            "source": "env/config",
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    result = resp["result"]
+    assert result["ok"] is False
+    assert (result["provider"], result["model"], result["source"]) == (
+        "openrouter", "openrouter/test-model", "env/config"
+    )
+    assert result["error"]
+
+def test_setup_runtime_check_failure_names_the_configured_pin_not_the_chain_tail(monkeypatch):
+    """#124939: without an explicit ``provider`` the probe runs the startup pin and then the
+    fallback chain. When the chain only resolves at its tail (BWS secrets not yet hydrated at
+    boot), the runtime stops on the tail provider and the failure used to blame it — pointing
+    the user at a provider they never pinned. The failure must name the pin."""
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("glm-5.3", None))
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "zai"}})
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **_kw: {
+            "provider": "openrouter",  # the chain tail that "resolved"
+            "api_key": "",
+            "source": "pool",
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    result = resp["result"]
+    assert result["ok"] is False
+    assert result["provider"] == "zai"
+    assert result["error"] == "No usable credentials found for zai."
+    assert "openrouter" not in result["error"]
+
+def test_setup_runtime_check_failure_names_startup_env_pin(monkeypatch):
+    """The startup env pin (HERMES_TUI_PROVIDER) outranks the config model pin."""
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("glm-5.3", "zai"))
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"provider": "openai-api"}})
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **_kw: {
+            "provider": "openrouter",
+            "api_key": "",
+            "source": "pool",
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    result = resp["result"]
+    assert result["ok"] is False
+    assert result["error"] == "No usable credentials found for zai."
+
+def test_setup_runtime_check_allows_no_key_custom_runtime(monkeypatch):
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **_kw: {
+            "provider": "custom",
+            "api_key": "no-key-required",
+            "source": "env/config",
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    assert resp["result"]["ok"] is True
+    assert resp["result"]["provider"] == "custom"
+
+def test_setup_runtime_check_rejects_implicit_bedrock_when_unconfigured(monkeypatch):
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: False)
+    monkeypatch.setattr(server, "_load_cfg", dict)
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **_kw: {
+            "provider": "bedrock",
+            "api_key": "aws-sdk",
+            "source": "iam-role",
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    assert resp["result"]["ok"] is False
+    assert resp["result"]["provider"] == "bedrock"
+
+def test_setup_runtime_check_honors_requested_provider(monkeypatch):
+    """Onboarding must be able to validate the provider the user just connected."""
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_load_cfg", dict)
+
+    def fake_resolve(requested=None, **kwargs):
+        if requested == "nous":
+            return {
+                "provider": "nous",
+                "api_key": "invoke-jwt",
+                "source": "portal",
+            }
+        return {
+            "provider": "anthropic",
+            "api_key": "",
+            "source": "config",
+        }
+
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        fake_resolve,
+    )
+
+    scoped = server.handle_request(
+        {"id": "1", "method": "setup.runtime_check", "params": {"provider": "nous"}}
+    )
+    assert scoped["result"]["ok"] is True
+    assert scoped["result"]["provider"] == "nous"
+
+    default = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+    assert default["result"]["ok"] is False
+    assert default["result"]["provider"] == "anthropic"
+
+def test_setup_runtime_check_agrees_with_session_fallback_chain(monkeypatch):
+    """#111775: with the primary blocked and a complete fallback entry, the probe answers what
+    ``_make_agent`` would build (fallback provider + model); an explicit ``provider`` stays strict
+    so another provider's fallback cannot mask a failed connection."""
+    from hermes_cli.auth import AuthError
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("claude-sonnet-4-5", None))
+    monkeypatch.setattr(server, "_load_fallback_model",
+                        lambda: [{"provider": "openrouter", "model": "openai/gpt-4.1-mini", "api_key": "sk-or-fb"}])
+
+    def fake_resolve(*, requested=None, target_model=None, explicit_api_key=None, **_kw):
+        if requested == "openrouter":
+            return {"provider": "openrouter", "api_key": explicit_api_key, "source": "explicit"}
+        raise AuthError("No Anthropic credentials found.", provider="anthropic")
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
+
+    default = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+    assert default["result"]["ok"] is True
+    assert (default["result"]["provider"], default["result"]["model"]) == ("openrouter", "openai/gpt-4.1-mini")
+
+    strict = server.handle_request(
+        {"id": "2", "method": "setup.runtime_check", "params": {"provider": "anthropic"}})
+    assert strict["result"]["ok"] is False
+    assert "Anthropic" in strict["result"]["error"]
+
+def test_setup_runtime_check_reports_target_model_on_credential_failure(monkeypatch):
+    """#111775: the probe names the model session creation would use, never ``model: null``."""
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("z-ai/glm-5.2", None))
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda *, requested=None, target_model=None: {
+            "provider": "zai", "api_key": "", "source": "env/config"
+        },
+    )
+
+    resp = server.handle_request({"id": "1", "method": "setup.runtime_check", "params": {}})
+
+    assert resp["result"]["ok"] is False
+    assert resp["result"]["model"] == "z-ai/glm-5.2"
+
+def test_setup_runtime_check_scopes_launch_profile_in_multiplex_backend(monkeypatch, tmp_path):
+    """The launch profile needs a scope too when its Codex route reads an override."""
+    from agent import secret_scope
+    from tui_gateway import launch_profile_policy
+
+    launch_home = tmp_path / ".hermes"
+    launch_home.mkdir()
+    monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://codex.launch.test/v1")
+    monkeypatch.setattr(server, "_hermes_home", launch_home)
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(server, "_resolve_startup_runtime", lambda: ("gpt-5.3-codex", None))
+
+    def resolve_codex(requested=None, **_kwargs):
+        assert requested == "openai-codex"
+        return {
+            "provider": "openai-codex",
+            "api_key": "codex-oauth-token",
+            "base_url": secret_scope.get_secret("HERMES_CODEX_BASE_URL"),
+            "source": "credential-pool",
+        }
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve_codex)
+    secret_scope.set_multiplex_active(True)
+    try:
+        response = server.handle_request(
+            {"id": "1", "method": "setup.runtime_check", "params": {"provider": "openai-codex"}}
+        )
+    finally:
+        secret_scope.set_multiplex_active(False)
+
+    assert response["result"] == {
+        "ok": True,
+        "provider": "openai-codex",
+        "model": "gpt-5.3-codex",
+        "source": "credential-pool",
+        "free_tier_route": False,
+    }
+
+def test_setup_readiness_scopes_to_requested_profile(monkeypatch, tmp_path):
+    """#94071: the Desktop preflights a freshly created bot on its target
+    backend. ``profile`` binds THAT profile's home + .env — launch-process
+    credentials must not make an unconfigured bot look ready, and the bot's
+    own .env must be what the strict check sees."""
+    from agent import secret_scope
+    from hermes_constants import get_hermes_home
+
+    bot_home = tmp_path / "profiles" / "bot"
+    bot_home.mkdir(parents=True)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-launch-profile-secret-0000")
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda name: name == "bot")
+    monkeypatch.setattr(server, "_profile_home", lambda profile: bot_home if profile == "bot" else None)
+    seen = {}
+
+    def fake_resolve(requested=None, **kwargs):
+        seen["home"] = Path(str(get_hermes_home())).resolve()
+        seen["secret"] = secret_scope.get_secret("OPENROUTER_API_KEY")
+        return {"provider": "openrouter", "api_key": seen["secret"] or "", "source": "env"}
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_resolve)
+
+    secret_scope.set_multiplex_active(True)
+    try:
+        status = server.handle_request(
+            {"id": "1", "method": "setup.status", "params": {"profile": "bot"}}
+        )
+        assert status["result"] == {"provider_configured": False, "profile": "bot"}
+
+        (bot_home / ".env").write_text("OPENROUTER_API_KEY=sk-or-bot-profile-secret-00001\n", encoding="utf-8")
+        status = server.handle_request(
+            {"id": "2", "method": "setup.status", "params": {"profile": "bot"}}
+        )
+        runtime = server.handle_request(
+            {"id": "3", "method": "setup.runtime_check", "params": {"profile": "bot"}}
+        )
+    finally:
+        secret_scope.set_multiplex_active(False)
+
+    assert status["result"] == {"provider_configured": True, "profile": "bot"}
+    assert runtime["result"]["ok"] is True
+    assert runtime["result"]["profile"] == "bot"
+    assert seen == {"home": bot_home.resolve(), "secret": "sk-or-bot-profile-secret-00001"}
+    assert Path(str(get_hermes_home())).resolve() != bot_home.resolve()
+
+def test_setup_readiness_unknown_profile_never_answers_for_launch_profile(monkeypatch):
+    monkeypatch.setattr("hermes_cli.main._has_any_provider_configured", lambda **_kw: True)
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda requested=None, **kw: {"provider": "openrouter", "api_key": "sk-or-launch-0000000000", "source": "env"},
+    )
+    monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda name: False)
+
+    for method in ("setup.status", "setup.runtime_check"):
+        resp = server.handle_request({"id": "1", "method": method, "params": {"profile": "ghost"}})
+        assert resp["result"]["ok"] is False
+        assert resp["result"]["profile"] == "ghost"
+
+def test_complete_slash_returns_plain_string_fields():
+    # prompt_toolkit hands us FormattedText (a list subclass) for
+    # display/display_meta; the TUI's CompletionItem contract is plain
+    # strings, and shipping the raw list trips Ink's row layout into
+    # 1-char truncation of the next column (/goal → /goa).
+    resp = server.handle_request(
+        {"id": "1", "method": "complete.slash", "params": {"text": "/g"}}
+    )
+
+    items = resp["result"]["items"]
+    goal = next((it for it in items if it["text"] == "goal"), None)
+    assert goal is not None
+    assert isinstance(goal["display"], str), goal["display"]
+    assert isinstance(goal["meta"], str), goal["meta"]
+    assert goal["display"] == "/goal"
+    for item in items:
+        assert isinstance(item["display"], str), item
+        assert isinstance(item["meta"], str), item
+
+def test_complete_slash_details_args():
+    resp_root = server.handle_request(
+        {"id": "0", "method": "complete.slash", "params": {"text": "/verbose details"}}
+    )
+    resp_section = server.handle_request(
+        {"id": "1", "method": "complete.slash", "params": {"text": "/verbose details t"}}
+    )
+    resp_mode = server.handle_request(
+        {
+            "id": "2",
+            "method": "complete.slash",
+            "params": {"text": "/verbose details thinking e"},
+        }
+    )
+
+    assert resp_root["result"]["replace_from"] == len("/verbose details")
+    assert any(item["text"] == " thinking" for item in resp_root["result"]["items"])
+    assert any(item["text"] == "thinking" for item in resp_section["result"]["items"])
+    assert any(item["text"] == "expanded" for item in resp_mode["result"]["items"])
+
+_SLASH_FILLER_COUNT = 60
+
+def _slash_skill_fixtures(monkeypatch):
+    """Stub a skill install big enough that a flat cap would truncate it."""
+    filler = {f"/filler-{i:03d}": 0 for i in range(_SLASH_FILLER_COUNT)}
+    usage = {"work": 297, "research": 84, "clean": 12}
+
+    monkeypatch.setattr(
+        "tui_gateway.command_discovery._skill_usage_lookup",
+        lambda: (
+            lambda name: usage.get(name, 0),
+            lambda name: "bundled" if name.startswith("unused-") else "local",
+        ),
+    )
+    monkeypatch.setattr(
+        "agent.skill_commands.get_skill_commands",
+        lambda: {
+            "/work": {"description": "Fresh worktree"},
+            "/research": {"description": "Look it up"},
+            "/clean": {"description": "Polish the diff"},
+            "/unused-bundled": {"description": "Shipped, never opened"},
+            **{cmd: {"description": "Filler"} for cmd in filler},
+        },
+    )
+    monkeypatch.setattr("agent.skill_bundles.get_skill_bundles", dict)
+
+def _slash_completions(text: str) -> list[dict]:
+    resp = server.handle_request(
+        {"id": "1", "method": "complete.slash", "params": {"text": text}}
+    )
+    return resp["result"]["items"]
+
+def test_complete_slash_offers_skills_alongside_commands(monkeypatch):
+    """A bare `/` must reach the skills, not just the registry.
+
+    The completer emits every registry command before the first skill, so one
+    flat cap spent every row on commands and no skill was reachable at all.
+    """
+    _slash_skill_fixtures(monkeypatch)
+
+    kinds = {item["kind"] for item in _slash_completions("/")}
+
+    assert kinds == {"command", "skill"}
+
+def test_complete_slash_ranks_skills_by_recorded_usage(monkeypatch):
+    """The skills someone actually invokes lead the ones they never opened."""
+    _slash_skill_fixtures(monkeypatch)
+
+    skills = [
+        item["text"].strip() for item in _slash_completions("/") if item["kind"] == "skill"
+    ]
+
+    assert skills[:3] == ["work", "research", "clean"]
+
+def test_complete_slash_prunes_unused_builtins_only_while_browsing(monkeypatch):
+    """A bare `/` is browsing and may prune; a typed query is a search.
+
+    A search that hides a match is broken, so the never-opened bundled skill
+    disappears from `/` and comes straight back the moment it is typed for.
+    """
+    _slash_skill_fixtures(monkeypatch)
+
+    browsing = {item["text"].strip() for item in _slash_completions("/")}
+    searching = {item["text"].strip() for item in _slash_completions("/unused")}
+
+    assert "unused-bundled" not in browsing
+    assert "unused-bundled" in searching
+
+def test_complete_slash_leaves_argument_stages_alone(monkeypatch):
+    """Ranking applies to the command token, never to a command's own args.
+
+    `/verbose details c` completes that command's modes; a skill named /clean also
+    starts with a `c` and must not be offered as one of them.
+    """
+    _slash_skill_fixtures(monkeypatch)
+
+    items = _slash_completions("/verbose details c")
+
+    assert [item["text"] for item in items] == ["collapsed", "cycle"]
+
+def test_config_get_reasoning_renders_dict_form_custom_tier(tmp_path, monkeypatch):
+    """`agent.reasoning_effort: {enabled: true, effort: thinking}` (a provider's bespoke tier)
+    must read back as the tier name, not `str(dict)`."""
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        "agent:\n  reasoning_effort:\n    enabled: true\n    effort: thinking\n", encoding="utf-8"
+    )
+
+    resp = server.handle_request({"id": "1", "method": "config.get", "params": {"key": "reasoning"}})
+
+    assert resp["result"]["value"] == "thinking"
+
+def test_config_set_reasoning_updates_live_session_and_agent(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    (tmp_path / "config.yaml").write_text("agent:\n  reasoning_effort: medium\n", encoding="utf-8")
+    agent = types.SimpleNamespace(reasoning_config=None)
+    server._sessions["sid"] = _session(agent=agent)
+
+    resp_effort = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "reasoning",
+                "value": "low",
+            },
+        }
+    )
+    assert resp_effort["result"]["value"] == "low"
+    assert agent.reasoning_config == {"enabled": True, "effort": "low"}
+    assert server._sessions["sid"]["create_reasoning_override"] == {"enabled": True, "effort": "low"}
+    assert server._load_cfg()["agent"]["reasoning_effort"] == "medium"
+
+    resp_status = server.handle_request(
+        {
+            "id": "5",
+            "method": "config.get",
+            "params": {"session_id": "sid", "key": "reasoning"},
+        }
+    )
+    assert resp_status["result"]["value"] == "low"
+
+    resp_global_status = server.handle_request(
+        {"id": "6", "method": "config.get", "params": {"key": "reasoning"}}
+    )
+    assert resp_global_status["result"]["value"] == "medium"
+
+    del server._sessions["sid"]["create_reasoning_override"]
+    agent.reasoning_config = {"enabled": True, "effort": "high"}
+    resp_agent_status = server.handle_request(
+        {
+            "id": "7",
+            "method": "config.get",
+            "params": {"session_id": "sid", "key": "reasoning"},
+        }
+    )
+    assert resp_agent_status["result"]["value"] == "high"
+
+    resp_show = server.handle_request(
+        {
+            "id": "2",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "reasoning", "value": "show"},
+        }
+    )
+    assert resp_show["result"]["value"] == "show"
+    assert server._sessions["sid"]["show_reasoning"] is True
+    assert server._load_cfg()["display"]["sections"]["thinking"] == "expanded"
+
+    resp_hide = server.handle_request(
+        {
+            "id": "3",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "reasoning", "value": "hide"},
+        }
+    )
+    assert resp_hide["result"]["value"] == "hide"
+    assert server._sessions["sid"]["show_reasoning"] is False
+    assert server._load_cfg()["display"]["sections"]["thinking"] == "hidden"
+
+    # /reasoning full | clamp — parity with the classic CLI reasoning_full
+    # toggle. In the TUI these map to the thinking section's expand/collapse
+    # rendering (no fixed 10-line recap exists here).
+    resp_full = server.handle_request(
+        {
+            "id": "4",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "reasoning", "value": "full"},
+        }
+    )
+    assert resp_full["result"]["value"] == "full"
+    cfg_full = server._load_cfg()
+    assert cfg_full["display"]["reasoning_full"] is True
+    assert cfg_full["display"]["sections"]["thinking"] == "expanded"
+
+    resp_clamp = server.handle_request(
+        {
+            "id": "5",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "reasoning", "value": "clamp"},
+        }
+    )
+    assert resp_clamp["result"]["value"] == "clamp"
+    cfg_clamp = server._load_cfg()
+    assert cfg_clamp["display"]["reasoning_full"] is False
+    assert cfg_clamp["display"]["sections"]["thinking"] == "collapsed"
+
+def test_config_set_reasoning_global_scope_clears_session_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    (tmp_path / "config.yaml").write_text("agent:\n  reasoning_effort: medium\n", encoding="utf-8")
+    agent = types.SimpleNamespace(reasoning_config=None)
+    server._sessions["sid"] = _session(agent=agent)
+    server._sessions["sid"]["create_reasoning_override"] = {"enabled": True, "effort": "low"}
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "reasoning",
+                "value": "high",
+                "scope": "global",
+            },
+        }
+    )
+
+    assert resp["result"]["value"] == "high"
+    assert server._load_cfg()["agent"]["reasoning_effort"] == "high"
+    assert "create_reasoning_override" not in server._sessions["sid"]
+
+    status = server.handle_request(
+        {"id": "2", "method": "config.get", "params": {"session_id": "sid", "key": "reasoning"}}
+    )
+    assert status["result"]["value"] == "high"
+
+def test_config_set_verbose_updates_session_mode_and_agent(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    agent = types.SimpleNamespace(verbose_logging=False)
+    server._sessions["sid"] = _session(agent=agent)
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "verbose", "value": "cycle"},
+        }
+    )
+
+    assert resp["result"]["value"] == "verbose"
+    assert server._sessions["sid"]["tool_progress_mode"] == "verbose"
+    assert agent.verbose_logging is True
+
+def test_config_set_model_waits_for_lazy_agent_before_switch(monkeypatch):
+    """A model switch against a lazy-created live session must apply to the
+    real agent, not just process env, before the prompt is dispatched.
+    """
+
+    agent_ready = threading.Event()
+    agent = types.SimpleNamespace(model="old/model", provider="old-provider")
+    session = _session(agent=agent)
+    session["agent"] = None
+    session["agent_ready"] = agent_ready
+    server._sessions["sid"] = session
+    calls = []
+
+    def fake_start(sid, target):
+        calls.append(("start", sid))
+        target["agent"] = agent
+        agent_ready.set()
+
+    def fake_apply(sid, target, raw, **kwargs):
+        calls.append(("apply", sid, target.get("agent"), raw))
+        if target.get("agent") is not agent:
+            raise AssertionError("model switch ran before lazy agent was ready")
+        return {"value": "new/model", "warning": ""}
+
+    monkeypatch.setattr(server, "_start_agent_build", fake_start)
+    monkeypatch.setattr(server, "_apply_model_switch", fake_apply)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {"session_id": "sid", "key": "model", "value": "new/model"},
+            }
+        )
+
+        assert resp["result"]["value"] == "new/model"
+        assert calls == [("start", "sid"), ("apply", "sid", agent, "new/model")]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_config_set_model_requires_confirmation_for_expensive_model(monkeypatch):
+    class _Agent:
+        provider = "openrouter"
+        model = "old/model"
+        base_url = ""
+        api_key = "sk-or"
+        switched = False
+
+        def switch_model(self, **_kwargs):
+            self.switched = True
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="openai/gpt-5.5-pro",
+        target_provider="openrouter",
+        api_key="sk-or",
+        base_url="https://openrouter.ai/api/v1",
+        api_mode="chat_completions",
+        warning_message="",
+        model_info=types.SimpleNamespace(
+            has_cost_data=lambda: True,
+            cost_input=25.0,
+            cost_output=125.0,
+        ),
+    )
+
+    agent = _Agent()
+    server._sessions["sid"] = _session(agent=agent)
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
+    )
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "model",
+                "value": "openai/gpt-5.5-pro --provider openrouter",
+            },
+        }
+    )
+
+    assert resp["result"]["confirm_required"] is True
+    assert agent.switched is False
+
+    confirmed = server.handle_request(
+        {
+            "id": "2",
+            "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "model",
+                "value": "openai/gpt-5.5-pro --provider openrouter",
+                "confirm_expensive_model": True,
+            },
+        }
+    )
+
+    assert confirmed["result"]["confirm_required"] is False
+    assert confirmed["result"]["value"] == "openai/gpt-5.5-pro"
+    assert agent.switched is True
+
+def test_config_set_model_global_persists(monkeypatch):
+    from hermes_cli.config import get_config_path, read_user_config_raw
+
+    class _Agent:
+        provider = "openrouter"
+        model = "old/model"
+        base_url = ""
+        api_key = "sk-old"
+
+        def switch_model(self, **kwargs):
+            return None
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="anthropic/claude-sonnet-4.6",
+        target_provider="anthropic",
+        api_key="sk-new",
+        base_url="https://api.anthropic.com",
+        api_mode="anthropic_messages",
+        warning_message="",
+    )
+    switch = Mock(return_value=result)
+    config_path = get_config_path()
+
+    server._sessions["sid"] = _session(agent=_Agent())
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", switch)
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    config_path.write_text("model:\n  model_slots:\n    fast: keep\n", encoding="utf-8")
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "model",
+                "value": "anthropic/claude-sonnet-4.6 --global",
+            },
+        }
+    )
+
+    assert resp["result"]["value"] == "anthropic/claude-sonnet-4.6"
+    assert switch.call_args.kwargs["is_global"] is True
+    saved_values = read_user_config_raw(config_path)["model"]
+    assert saved_values["default"] == "anthropic/claude-sonnet-4.6"
+    assert saved_values["provider"] == "anthropic"
+    assert saved_values["base_url"] == "https://api.anthropic.com"
+    assert saved_values["model_slots"] == {"fast": "keep"}
+
+def test_config_set_model_explicit_provider_skips_broken_default_init(monkeypatch):
+    seen = {"build": 0, "wait": 0, "requested": []}
+    session = _session()
+    session["agent"] = None
+    server._sessions["sid"] = session
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"default": "broken/model", "provider": "openrouter"}})
+    monkeypatch.setattr(server, "_start_agent_build", lambda *_args: seen.__setitem__("build", seen["build"] + 1))
+    monkeypatch.setattr(server, "_wait_agent", lambda *_args: seen.__setitem__("wait", seen["wait"] + 1))
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
+
+    def fake_runtime_provider(*, requested=None, target_model=None, **_kwargs):
+        seen["requested"].append((requested, target_model))
+        if requested is None:
+            raise RuntimeError("broken default provider should not be initialized")
+        if requested == "anthropic":
+            return {
+                "api_key": "sk-anthropic",
+                "api_mode": "anthropic_messages",
+                "base_url": "https://api.anthropic.com",
+            }
+        raise RuntimeError(f"unexpected provider {requested}")
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "claude-sonnet-4.6 --provider anthropic",
+                },
+            }
+        )
+
+        assert resp["result"]["value"] == "claude-sonnet-4-6"
+        assert seen["build"] == 0
+        assert seen["wait"] == 0
+        assert seen["requested"] == [("anthropic", "claude-sonnet-4.6")]
+        assert session["model_override"]["provider"] == "anthropic"
+        assert session["model_override"]["model"] == "claude-sonnet-4-6"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_config_set_model_recovers_failed_profile_resume_after_build_completes(
+    monkeypatch, tmp_path, provider_flag, failure_text
+):
+    """Recovery waits for the real failed build and uses its owning profile.
+
+    Both the failed and replacement generations cross the real deferred-build
+    boundary. Provider resolution is the only model-switch leaf replaced.
+    """
+    from agent.secret_scope import current_secret_scope
+    from hermes_constants import get_hermes_home
+
+    launch_url = "https://launch.example/v1"
+    profile_url = "https://profile.example/v1"
+    launch_home = tmp_path / "launch"
+    profile_home = tmp_path / "profiles" / "work"
+    launch_home.mkdir()
+    profile_home.mkdir(parents=True)
+    (launch_home / "config.yaml").write_text(
+        "model:\n"
+        "  default: launch/model\n"
+        "  provider: custom:new-provider\n"
+        "providers:\n"
+        "  new-provider:\n"
+        f"    base_url: {launch_url}\n"
+        "    key_env: LAUNCH_API_KEY\n",
+        encoding="utf-8",
+    )
+    (launch_home / ".env").write_text(
+        "LAUNCH_API_KEY=launch-secret\n", encoding="utf-8"
+    )
+    (profile_home / "config.yaml").write_text(
+        "model:\n"
+        "  default: old/model\n"
+        "  provider: custom:new-provider\n"
+        "providers:\n"
+        "  new-provider:\n"
+        f"    base_url: {profile_url}\n"
+        "    key_env: PROFILE_API_KEY\n",
+        encoding="utf-8",
+    )
+    (profile_home / ".env").write_text(
+        "PROFILE_API_KEY=profile-secret\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(launch_home))
+    monkeypatch.delenv("HERMES_MODEL", raising=False)
+    monkeypatch.delenv("HERMES_INFERENCE_MODEL", raising=False)
+
+    class ControlledReady:
+        def __init__(self):
+            self._event = threading.Event()
+            self.wait_entered = threading.Event()
+
+        def wait(self, timeout=None):
+            self.wait_entered.set()
+            return self._event.wait(timeout)
+
+        def is_set(self):
+            return self._event.is_set()
+
+        def set(self):
+            self._event.set()
+
+    old_ready = ControlledReady()
+    reasoning = {"effort": "high"}
+    old_override = {"model": "old/model", "provider": "removed-provider"}
+    session = _session(
+        agent_ready=old_ready,
+        agent_error=None,
+        model_override=old_override,
+        resume_runtime_overrides={
+            "model_override": old_override,
+            "provider_override": "removed-provider",
+            "reasoning_config_override": reasoning,
+        },
+        profile_home=str(profile_home),
+    )
+    session["agent"] = None
+    server._sessions["sid"] = session
+    old_finally_entered = threading.Event()
+    release_old_finally = threading.Event()
+    switch_called = threading.Event()
+    seen = {"switch": None, "build": None, "persisted": []}
+    make_calls = 0
+
+    def fake_switch_model(**kwargs):
+        provider = kwargs["user_providers"]["new-provider"]
+        secrets = dict(current_secret_scope() or {})
+        api_key = secrets[provider["key_env"]]
+        seen["switch"] = {
+            "home": get_hermes_home(),
+            "secrets": secrets,
+            "base_url": provider["base_url"],
+            "api_key": api_key,
+            "current_provider": kwargs["current_provider"],
+            "current_api_key": kwargs["current_api_key"],
+        }
+        switch_called.set()
+        return types.SimpleNamespace(
+            success=True,
+            new_model="new/model",
+            target_provider="custom:new-provider",
+            api_key=api_key,
+            base_url=provider["base_url"],
+            api_mode="chat_completions",
+            warning_message="",
+            model_info=None,
+            error_message="",
+        )
+
+    class FakeDb:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeSessions:
+        def get(self, _key):
+            return types.SimpleNamespace(model_config={})
+
+        def replace_session_config(self, key, command):
+            seen["persisted"].append(
+                {
+                    "key": key,
+                    "model": command.model,
+                    "config": dict(command.model_config),
+                }
+            )
+
+    persistence = types.SimpleNamespace(sessions=FakeSessions())
+    monkeypatch.setattr(
+        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, FakeDb) else None))
+
+    def fake_make_agent(_sid, _key, **kwargs):
+        nonlocal make_calls
+        make_calls += 1
+        if make_calls == 1:
+            raise RuntimeError(failure_text)
+        override = kwargs["model_override"]
+        seen["build"] = {
+            "home": get_hermes_home(),
+            "secrets": dict(current_secret_scope() or {}),
+            "overrides": kwargs,
+        }
+        return types.SimpleNamespace(
+            model=override["model"],
+            provider="custom",
+            base_url=override["base_url"],
+            api_key=override["api_key"],
+            api_mode=override["api_mode"],
+            reasoning_config=kwargs.get("reasoning_config_override"),
+            service_tier=None,
+            _session_db=kwargs.get("session_db"),
+        )
+
+    real_transfer = server._transfer_db_to_agent
+
+    def barrier_transfer(agent, db):
+        if agent is None and not old_finally_entered.is_set():
+            old_finally_entered.set()
+            assert release_old_finally.wait(timeout=10)
+        return real_transfer(agent, db)
+
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", fake_switch_model)
+    monkeypatch.setattr(
+        "hermes_cli.model_selection_guards.combined_selection_warning",
+        lambda *args, **kwargs: None,
+    )
+    _stores_open_as(monkeypatch, FakeDb)
+    monkeypatch.setattr(server, "_make_agent", fake_make_agent)
+    monkeypatch.setattr(server, "_transfer_db_to_agent", barrier_transfer)
+    monkeypatch.setattr(
+        "tui_gateway.entry.ensure_mcp_discovery_started", lambda: None
+    )
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_start_notification_poller", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_notify_session_boundary", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_session_info", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_probe_config_health", lambda *_args: None)
+    monkeypatch.setattr(server, "_schedule_mcp_late_refresh", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
+
+    response = {}
+
+    def run_request():
+        try:
+            response["value"] = server.handle_request(
+                {
+                    "id": "1",
+                    "method": "config.set",
+                    "params": {
+                        "session_id": "sid",
+                        "key": "model",
+                        "value": f"new/model{provider_flag}",
+                    },
+                }
+            )
+        except BaseException as exc:
+            response["error"] = exc
+
+    request_thread = threading.Thread(target=run_request)
+    old_build_thread = None
+    try:
+        server._start_agent_build("sid", session)
+        old_build_thread = session["_agent_build_thread"]
+        assert old_finally_entered.wait(timeout=10)
+        assert session["agent_error"] == failure_text
+        assert not old_ready.is_set()
+
+        request_thread.start()
+        assert old_ready.wait_entered.wait(timeout=2), (
+            "model recovery did not wait for the failed build generation"
+        )
+        assert not switch_called.is_set()
+        release_old_finally.set()
+        request_thread.join(timeout=10)
+
+        assert not request_thread.is_alive()
+        assert "error" not in response
+        assert response["value"]["result"]["value"] == "new/model"
+        assert make_calls == 2
+        assert seen["switch"] == {
+            "home": profile_home,
+            "secrets": {"PROFILE_API_KEY": "profile-secret"},
+            "base_url": profile_url,
+            "api_key": "profile-secret",
+            "current_provider": (
+                "custom:new-provider" if provider_flag else "custom"
+            ),
+            "current_api_key": "profile-secret" if not provider_flag else "",
+        }
+        assert seen["build"]["home"] == profile_home
+        assert seen["build"]["secrets"] == {
+            "PROFILE_API_KEY": "profile-secret"
+        }
+        overrides = seen["build"]["overrides"]
+        assert overrides["model_override"] == session["model_override"]
+        assert overrides["provider_override"] == "custom:new-provider"
+        assert overrides["reasoning_config_override"] == reasoning
+        assert session["agent_error"] is None
+        assert session["agent"].model == "new/model"
+        assert session["agent"].base_url == profile_url
+        assert session["agent"].api_key == "profile-secret"
+        assert seen["persisted"] == [
+            {
+                "key": "session-key",
+                "model": "new/model",
+                "config": {
+                    "model": "new/model",
+                    "provider": "custom:new-provider",
+                    "base_url": profile_url,
+                    "api_mode": "chat_completions",
+                    "reasoning_config": reasoning,
+                },
+            }
+        ]
+    finally:
+        release_old_finally.set()
+        old_ready.set()
+        request_thread.join(timeout=10)
+        if old_build_thread is not None:
+            old_build_thread.join(timeout=10)
+        new_build_thread = session.get("_agent_build_thread")
+        if new_build_thread is not None:
+            new_build_thread.join(timeout=10)
+        server._sessions.pop("sid", None)
+
+def test_config_set_model_explicit_provider_surfaces_selected_provider_errors(monkeypatch):
+    seen = {"build": 0, "wait": 0}
+    session = _session()
+    session["agent"] = None
+    server._sessions["sid"] = session
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"model": {"default": "broken/model", "provider": "openrouter"}})
+    monkeypatch.setattr(server, "_start_agent_build", lambda *_args: seen.__setitem__("build", seen["build"] + 1))
+    monkeypatch.setattr(server, "_wait_agent", lambda *_args: seen.__setitem__("wait", seen["wait"] + 1))
+
+    def fake_runtime_provider(*, requested=None, **_kwargs):
+        if requested is None:
+            raise RuntimeError("broken default provider should not be initialized")
+        if requested == "anthropic":
+            raise RuntimeError("missing anthropic API key")
+        raise RuntimeError(f"unexpected provider {requested}")
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", fake_runtime_provider)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "claude-sonnet-4.6 --provider anthropic",
+                },
+            }
+        )
+
+        assert resp["error"]["code"] == 5001
+        assert "anthropic" in resp["error"]["message"].lower()
+        assert "missing anthropic api key" in resp["error"]["message"].lower()
+        assert seen["build"] == 0
+        assert seen["wait"] == 0
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_config_set_model_does_not_leak_inference_provider_env(monkeypatch):
+    """A /model switch must NOT mutate process-global env vars. The desktop /
+    dashboard tui_gateway backend hosts every same-profile session in one
+    process; writing HERMES_INFERENCE_PROVIDER on a switch leaked the new
+    provider into every other live session's next agent rebuild. The switch
+    must instead record a per-session override and leave shared env untouched.
+
+    (Was test_config_set_model_syncs_inference_provider_env, which asserted the
+    leaky env-sync contract that caused the cross-session contamination bug.)
+    """
+
+    class _Agent:
+        provider = "openrouter"
+        model = "old/model"
+        base_url = ""
+        api_key = "sk-or"
+
+        def switch_model(self, **_kwargs):
+            return None
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="claude-sonnet-4.6",
+        target_provider="anthropic",
+        api_key="sk-ant",
+        base_url="https://api.anthropic.com",
+        api_mode="anthropic_messages",
+        warning_message="",
+    )
+
+    session = _session(agent=_Agent())
+    server._sessions["sid"] = session
+    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "openrouter")
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
+    )
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    try:
+        server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "claude-sonnet-4.6 --provider anthropic",
+                },
+            }
+        )
+
+        # Shared process env is UNCHANGED (the contamination vector is gone).
+        assert os.environ["HERMES_INFERENCE_PROVIDER"] == "openrouter"
+        # The switch was recorded as a per-session override instead.
+        assert session["model_override"]["provider"] == "anthropic"
+        assert session["model_override"]["model"] == "claude-sonnet-4.6"
+    finally:
+        server._sessions.clear()
+
+def test_config_set_model_records_per_session_override_not_env(monkeypatch):
+    """Regression for #16857 via the per-session override (not env vars):
+    /model must record the user's explicit provider on the session so a later
+    /new (which rebuilds via _make_agent honoring model_override) honours that
+    choice — WITHOUT writing process-global env vars that would leak into
+    sibling sessions.
+
+    (Was test_config_set_model_syncs_tui_provider_unconditionally.)
+    """
+
+    class _Agent:
+        provider = "openrouter"
+        model = "old/model"
+        base_url = ""
+        api_key = "sk-or"
+
+        def switch_model(self, **_kwargs):
+            return None
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="deepseek-v4-pro",
+        target_provider="custom:xuanji",
+        api_key="sk-xuanji",
+        base_url="https://xuanji.example/v1",
+        api_mode="chat_completions",
+        warning_message="",
+    )
+
+    session = _session(agent=_Agent())
+    server._sessions["sid"] = session
+    monkeypatch.delenv("HERMES_TUI_PROVIDER", raising=False)
+    monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model", lambda **_kwargs: result
+    )
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    try:
+        server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "deepseek-v4-pro --provider custom:xuanji",
+                },
+            }
+        )
+
+        # No process-global env mutation.
+        assert "HERMES_TUI_PROVIDER" not in os.environ
+        assert "HERMES_INFERENCE_PROVIDER" not in os.environ
+        # The user's explicit provider + resolved endpoint live on the session,
+        # carried into the next /new rebuild by _make_agent.
+        override = session["model_override"]
+        assert override["provider"] == "custom:xuanji"
+        assert override["model"] == "deepseek-v4-pro"
+        assert override["base_url"] == "https://xuanji.example/v1"
+        assert override["api_key"] == "sk-xuanji"
+        assert override["api_mode"] == "chat_completions"
+    finally:
+        server._sessions.clear()
+
+def test_config_set_model_switches_agent_without_touching_env(monkeypatch):
+    """A /model switch mutates the target session's agent in place and records
+    a per-session override; it does NOT write HERMES_MODEL / HERMES_TUI_PROVIDER
+    etc. into the shared process environment.
+
+    (Was test_config_set_model_syncs_tui_provider_env.)
+    """
+
+    class Agent:
+        model = "gpt-5.3-codex"
+        provider = "openai-codex"
+        base_url = ""
+        api_key = ""
+        session_id = "sid"
+        _cached_system_prompt = "Model: gpt-5.3-codex\nProvider: openai-codex"
+
+        def switch_model(self, **kwargs):
+            self.model = kwargs["new_model"]
+            self.provider = kwargs["new_provider"]
+
+        def _build_system_prompt(self, _system_message=None):
+            return f"Model: {self.model}\nProvider: {self.provider}"
+
+    class _Store:
+        def __init__(self):
+            self.model_config = None
+            self.system_prompt = None
+            self.messages = []
+
+    class Sessions:
+        def get(self, _session_id):
+            return types.SimpleNamespace(model_config=db.model_config or {})
+
+        def replace_session_config(self, _session_id, command):
+            db.model_config = dict(command.model_config)
+
+        def update_system_prompt(self, _session_id, system_prompt):
+            db.system_prompt = system_prompt
+
+    class Messages:
+        def append(self, session_id, message):
+            db.messages.append(
+                {"session_id": session_id, "role": message.role, "content": message.content}
+            )
+
+        def deactivate_messages_by_display_kind(self, _session_id, _display_kind):
+            return 0
+
+    agent = Agent()
+    db = _Store()
+    agent._session_db = db
+    persistence = types.SimpleNamespace(sessions=Sessions(), messages=Messages())
+    monkeypatch.setattr(
+        server, "_persistence_for", lambda store: contextlib.nullcontext(persistence if store is db else None))
+    session = _session(agent=agent)
+    server._sessions["sid"] = session
+    monkeypatch.setenv("HERMES_TUI_PROVIDER", "openai-codex")
+    monkeypatch.delenv("HERMES_MODEL", raising=False)
+    monkeypatch.delenv("HERMES_INFERENCE_MODEL", raising=False)
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda sid, session: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    def fake_switch_model(**kwargs):
+        return types.SimpleNamespace(
+            success=True,
+            new_model="anthropic/claude-sonnet-4.6",
+            target_provider="anthropic",
+            api_key="key",
+            base_url="https://api.anthropic.com",
+            api_mode="anthropic_messages",
+            warning_message="",
+        )
+
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", fake_switch_model)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "anthropic/claude-sonnet-4.6 --provider anthropic",
+                },
+            }
+        )
+
+        assert resp["result"]["value"] == "anthropic/claude-sonnet-4.6"
+        # Agent switched in place...
+        assert agent.model == "anthropic/claude-sonnet-4.6"
+        assert agent.provider == "anthropic"
+        # ...override recorded on the session...
+        assert session["model_override"]["model"] == "anthropic/claude-sonnet-4.6"
+        assert session["model_override"]["provider"] == "anthropic"
+        # ...the persisted prompt snapshot tracks the new runtime identity too.
+        # Without this, the next turn restored the old system prompt from the DB:
+        # API calls went to the new model, but "what model are you?" still read
+        # "Model: old/model" from the stored prompt.
+        assert db.system_prompt == (
+            "Model: anthropic/claude-sonnet-4.6\nProvider: anthropic"
+        )
+        assert agent._cached_system_prompt == db.system_prompt
+        assert session["history"][-1]["role"] == "user"
+        assert "changed to anthropic/claude-sonnet-4.6" in session["history"][-1]["content"]
+        assert db.messages[-1] == {
+            # The agent's own db handle belongs to the agent's live session id, not the gateway's
+            # session_key — the same `getattr(agent, "session_id", None) or session_key` the sibling
+            # system-prompt persist uses one screen up (#123545: these two must not diverge).
+            "session_id": agent.session_id,
+            "role": "user",
+            "content": session["history"][-1]["content"],
+        }
+        # ...and the shared process env was NOT touched.
+        assert os.environ["HERMES_TUI_PROVIDER"] == "openai-codex"
+        assert "HERMES_MODEL" not in os.environ
+        assert "HERMES_INFERENCE_MODEL" not in os.environ
+    finally:
+        server._sessions.clear()
+
+def test_config_set_model_once_keeps_env_and_records_restore(monkeypatch):
+    class Agent:
+        model = "old/model"
+        provider = "openrouter"
+        base_url = "https://openrouter.ai/api/v1"
+        api_key = "sk-old"
+        api_mode = "chat_completions"
+
+        def switch_model(self, **kwargs):
+            self.model = kwargs["new_model"]
+            self.provider = kwargs["new_provider"]
+            self.api_key = kwargs["api_key"]
+            self.base_url = kwargs["base_url"]
+            self.api_mode = kwargs["api_mode"]
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="claude-sonnet-4.6",
+        target_provider="anthropic",
+        api_key="sk-ant",
+        base_url="https://api.anthropic.com",
+        api_mode="anthropic_messages",
+        warning_message="",
+    )
+    seen = {}
+    agent = Agent()
+    session = _session(agent=agent)
+    server._sessions["sid"] = session
+    monkeypatch.setenv("HERMES_INFERENCE_PROVIDER", "openrouter")
+    monkeypatch.setenv("HERMES_MODEL", "old/model")
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model",
+        lambda **kwargs: seen.update(kwargs) or result,
+    )
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "claude-sonnet-4.6 --provider anthropic --once",
+                },
+            }
+        )
+
+        assert resp["result"]["scope"] == "once"
+        assert seen["is_global"] is False
+        assert agent.model == "claude-sonnet-4.6"
+        assert session["one_turn_model_restore"]["model"] == "old/model"
+        assert os.environ["HERMES_INFERENCE_PROVIDER"] == "openrouter"
+        assert os.environ["HERMES_MODEL"] == "old/model"
+    finally:
+        server._sessions.clear()
+
+def test_config_set_model_once_requires_live_session(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model",
+        lambda **_: (_ for _ in ()).throw(AssertionError("switch should not run")),
+    )
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {
+                "key": "model",
+                "value": "claude-sonnet-4.6 --provider anthropic --once",
+            },
+        }
+    )
+
+    assert resp["error"]["code"] == 5001
+
+def test_config_set_model_sessionless_rejected(monkeypatch):
+    """Sessionless config.set model must 4001 before _apply_model_switch.
+
+    Missing session_id and a stale session_id miss both take the sessionless
+    branch; unscoped values and legacy --global must be rejected the same way
+    so a Desktop client cannot persist model.default before session.create.
+    """
+    called = {"n": 0}
+
+    def boom(*a, **k):
+        called["n"] += 1
+        raise AssertionError("_apply_model_switch must not run")
+
+    monkeypatch.setattr(server, "_apply_model_switch", boom)
+    for value in ["some-model", "some-model --provider openai-codex --global"]:
+        resp = server.handle_request({
+            "id": "1", "method": "config.set",
+            "params": {"key": "model", "value": value},
+        })
+        assert resp["error"]["code"] == 4001
+        assert called["n"] == 0
+
+    resp = server.handle_request({
+        "id": "1", "method": "config.set",
+        "params": {"session_id": "missing-sid", "key": "model", "value": "some-model --global"},
+    })
+    assert resp["error"]["code"] == 4001
+    assert called["n"] == 0
+
+def test_config_set_model_live_session_still_applies_switch(monkeypatch):
+    """CONTROL: a live session still reaches _apply_model_switch, including --global."""
+    called = {"raw": []}
+
+    def fake_apply(sid, session, raw, **_kwargs):
+        called["raw"].append(raw)
+        return {"value": "some-model", "warning": "", "scope": "global"}
+
+    server._sessions["sid"] = _session()
+    monkeypatch.setattr(server, "_apply_model_switch", fake_apply)
+    try:
+        resp = server.handle_request({
+            "id": "1", "method": "config.set",
+            "params": {
+                "session_id": "sid",
+                "key": "model",
+                "value": "some-model --provider openai-codex --global",
+            },
+        })
+        assert "error" not in resp
+        assert called["raw"] == ["some-model --provider openai-codex --global"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_config_set_model_session_switch_clears_pending_once_restore(monkeypatch):
+    class Agent:
+        model = "temp/model"
+        provider = "anthropic"
+        base_url = "https://api.anthropic.com"
+        api_key = "sk-temp"
+        api_mode = "anthropic_messages"
+
+        def switch_model(self, **kwargs):
+            self.model = kwargs["new_model"]
+            self.provider = kwargs["new_provider"]
+            self.api_key = kwargs["api_key"]
+            self.base_url = kwargs["base_url"]
+            self.api_mode = kwargs["api_mode"]
+
+    result = types.SimpleNamespace(
+        success=True,
+        new_model="new/model",
+        target_provider="openrouter",
+        api_key="sk-new",
+        base_url="https://openrouter.ai/api/v1",
+        api_mode="chat_completions",
+        warning_message="",
+    )
+    session = _session(agent=Agent())
+    session["one_turn_model_restore"] = {"model": "old/model"}
+    server._sessions["sid"] = session
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **_kwargs: result)
+    monkeypatch.setattr(server, "_restart_slash_worker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {
+                    "session_id": "sid",
+                    "key": "model",
+                    "value": "new/model --provider openrouter --session",
+                },
+            }
+        )
+
+        assert resp["result"]["scope"] == "session"
+        assert "one_turn_model_restore" not in session
+    finally:
+        server._sessions.clear()
+
+def test_restore_agent_model_runtime_falls_back_to_switch_model():
+    class Agent:
+        model = "temp/model"
+        provider = "anthropic"
+        base_url = "https://api.anthropic.com"
+        api_key = "sk-temp"
+        api_mode = "anthropic_messages"
+
+        def switch_model(self, **kwargs):
+            self.model = kwargs["new_model"]
+            self.provider = kwargs["new_provider"]
+            self.api_key = kwargs["api_key"]
+            self.base_url = kwargs["base_url"]
+            self.api_mode = kwargs["api_mode"]
+
+    agent = Agent()
+
+    server._restore_agent_model_runtime(
+        agent,
+        {
+            "model": "old/model",
+            "provider": "openrouter",
+            "api_key": "sk-old",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
+        },
+    )
+
+    assert agent.model == "old/model"
+    assert agent.provider == "openrouter"
+    assert agent.base_url == "https://openrouter.ai/api/v1"
+
+def test_config_set_personality_rejects_unknown_name(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_available_personalities",
+        lambda cfg=None: {"helpful": "You are helpful."},
+    )
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {"key": "personality", "value": "bogus"},
+        }
+    )
+
+    assert "error" in resp
+
+def test_config_set_personality_preserves_history_and_returns_info(monkeypatch):
+    agent = types.SimpleNamespace(
+        ephemeral_system_prompt=None, _cached_system_prompt="old"
+    )
+    session = _session(
+        agent=agent,
+        history=[{"role": "user", "text": "hi"}],
+        history_version=4,
+    )
+    emits = []
+    writes = []
+
+    server._sessions["sid"] = session
+    monkeypatch.setattr(
+        server,
+        "_available_personalities",
+        lambda cfg=None: {"helpful": "You are helpful."},
+    )
+    monkeypatch.setattr(
+        server, "_session_info", lambda agent, *a: {"model": getattr(agent, "model", "?")}
+    )
+    monkeypatch.setattr(server, "_emit", lambda *args: emits.append(args))
+    # Persistence now flows through the single owner (hermes_cli.personality),
+    # never _write_config_key / agent.system_prompt.
+    import hermes_cli.personality as personality_mod
+
+    monkeypatch.setattr(
+        personality_mod,
+        "persist_personality",
+        lambda name: writes.append(("display.personality", name)) or True,
+    )
+    monkeypatch.setattr(
+        server,
+        "_write_config_key",
+        lambda path, value: writes.append((path, value)),
+    )
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "config.set",
+            "params": {"session_id": "sid", "key": "personality", "value": "helpful"},
+        }
+    )
+
+    assert resp["result"]["history_reset"] is False
+    assert resp["result"]["info"] == {"model": "?"}
+    # History is preserved with a pivot marker appended
+    assert len(session["history"]) == 2
+    assert session["history"][0] == {"role": "user", "text": "hi"}
+    assert session["history"][1]["role"] == "user"
+    assert "personality" in session["history"][1]["content"].lower()
+    assert "You are helpful." in session["history"][1]["content"]
+    assert session["history_version"] == 5
+    # Agent's system prompt was updated in-place; cached prompt untouched
+    assert agent.ephemeral_system_prompt == "You are helpful."
+    assert agent._cached_system_prompt == "old"
+    assert ("session.info", "sid", {"model": "?"}) in emits
+    assert ("display.personality", "helpful") in writes
+    assert not any(path == "agent.system_prompt" for path, _ in writes)
+
+def test_compress_session_history_passes_force():
+    """_compress_session_history is manual-only (session.compress RPC, slash
+    compress/compact, slash-worker mirror) — it must bypass the
+    summary-failure cooldown via force=True, matching the CLI and gateway
+    manual-compress handlers."""
+    from unittest.mock import MagicMock
+
+    agent = MagicMock()
+    agent.context_compressor = None  # keep _get_usage on the simple path
+    compressed = [{"role": "user", "content": "summary"}]
+    agent._compress_context.return_value = (compressed, "")
+    # Explicit non-lock-skip: MagicMock getattr would return a truthy mock.
+    agent._compression_skipped_due_to_lock = False
+    session = _session(
+        agent=agent,
+        history=[
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+            {"role": "assistant", "content": "four"},
+        ],
+    )
+
+    removed, _usage = server._compress_session_history(session)
+
+    assert removed == 3
+    assert session["history"] == compressed
+    assert agent._compress_context.call_args.kwargs.get("force") is True
+
+def test_compress_session_history_works_when_auto_compaction_disabled():
+    """compression.enabled: false disables *automatic* compaction only —
+    manual /compress must still work on every TUI route (session.compress
+    RPC, slash compress/compact, slash-worker mirror), all of which converge
+    on _compress_session_history. Pin that the helper never gates on
+    agent.compression_enabled (#64438)."""
+    from unittest.mock import MagicMock
+
+    agent = MagicMock()
+    agent.compression_enabled = False
+    agent.context_compressor = None  # keep _get_usage on the simple path
+    compressed = [{"role": "user", "content": "summary"}]
+    agent._compress_context.return_value = (compressed, "")
+    # Explicit non-lock-skip: MagicMock getattr would return a truthy mock.
+    agent._compression_skipped_due_to_lock = False
+    session = _session(
+        agent=agent,
+        history=[
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+            {"role": "assistant", "content": "four"},
+        ],
+    )
+
+    removed, _usage = server._compress_session_history(session)
+
+    assert removed == 3
+    assert session["history"] == compressed
+    agent._compress_context.assert_called_once()
+    assert agent._compress_context.call_args.kwargs.get("force") is True
+
+def test_session_compress_uses_compress_helper(monkeypatch):
+    agent = types.SimpleNamespace()
+    server._sessions["sid"] = _session(agent=agent)
+
+    monkeypatch.setattr(
+        server,
+        "_compress_session_history",
+        lambda session, focus_topic=None, **_kw: (2, {"total": 42, "compressions": 2}),
+    )
+    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
+
+    with patch("tui_gateway.server._emit") as emit:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+
+    assert resp["result"]["removed"] == 2
+    assert resp["result"]["usage"] == {"total": 42, "compressions": 2}
+    emit.assert_any_call("session.info", "sid", {"model": "x"})
+    # Final status.update clears the pinned "compressing" indicator so the
+    # status bar can revert to the neutral state when compaction finishes.
+    emit.assert_any_call("status.update", "sid", {"kind": "status", "text": "ready"})
+
+def test_session_compress_normalizes_messages_for_desktop_transcript(monkeypatch):
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "function": {"name": "read_file", "arguments": '{"path":"secret.txt"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "very sensitive tool output"},
+    ]
+    agent = types.SimpleNamespace()
+    server._sessions["sid"] = _session(agent=agent, history=history)
+    monkeypatch.setattr(server, "_compress_session_history", lambda *_args, **_kwargs: (0, {}))
+    monkeypatch.setattr(server, "_session_info", lambda *_args: {})
+
+    try:
+        response = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert response["result"]["messages"] == server._history_to_messages(history)
+    assert "very sensitive tool output" not in str(response["result"]["messages"])
+
+def test_session_compress_returns_compute_host_history(monkeypatch):
+    session = _session(agent=None, _compute_host_active=True)
+    server._sessions["sid"] = session
+    ack = {
+        "type": "control.ack",
+        "output": "Compressed 4 → 2 messages",
+        "messages": [{"role": "user", "content": "compressed context"}],
+        "session_info": {"usage": {"total": 42}},
+    }
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+    monkeypatch.setattr(server, "_send_compute_host_control", lambda *args, **kwargs: ack)
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"] == {
+        "status": "compressed",
+        "turn_isolation": True,
+        "host_ack": {key: value for key, value in ack.items() if key != "messages"},
+        "info": {"usage": {"total": 42}},
+        "messages": [{"role": "user", "text": "compressed context"}],
+        "usage": {"total": 42},
+    }
+
+def test_session_compress_forwards_config_ceiling_budget_to_compute_host(monkeypatch):
+    session = _session(agent=None, _compute_host_active=True)
+    server._sessions["sid"] = session
+    calls = []
+
+    def send_control(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {
+            "type": "control.ack",
+            "result": {
+                "status": "compressed",
+                "messages": [],
+                "removed": 0,
+                "summary": {"headline": "Already compressed", "noop": True},
+            },
+        }
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+    monkeypatch.setattr(server, "_send_compute_host_control", send_control)
+    monkeypatch.setattr(
+        server, "_load_cfg", lambda: {"compression": {"context_total_ceiling_seconds": 300}}
+    )
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"]["status"] == "compressed"
+    assert len(calls) == 1
+    (sid_arg,), kwargs = calls[0]
+    assert sid_arg == "sid"
+    assert kwargs["route_name"] == "session.compress"
+    assert kwargs["command"] == "/compress"
+    assert kwargs["wait"] is True
+    # #97948: the waiter follows compression.context_total_ceiling_seconds
+    # (+30s slack) instead of a hard-coded 120s, and registers a late-ack
+    # handler so a compress that outlives it is still adopted.
+    assert kwargs["timeout"] == 330.0
+    assert callable(kwargs["on_late_ack"])
+
+def test_session_compress_preserves_compute_host_aborted_summary(monkeypatch):
+    session = _session(agent=None, _compute_host_active=True)
+    server._sessions["sid"] = session
+    result = {
+        "status": "aborted",
+        "messages": [{"role": "user", "content": "preserved context"}],
+        "removed": 0,
+        "summary": {
+            "aborted": True,
+            "headline": "Compression aborted: 6 messages preserved",
+            "note": "No compression provider is configured.",
+        },
+    }
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+    monkeypatch.setattr(
+        server,
+        "_send_compute_host_control",
+        lambda *args, **kwargs: {
+            "type": "control.ack",
+            "result": result,
+            "session_key": "rotated-host-key",
+            "history_version": 7,
+            "message_count": 1,
+            "session_info": {"model": "host-model"},
+        },
+    )
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"] == {**result, "turn_isolation": True}
+    assert session["session_key"] == "rotated-host-key"
+    assert session["history_version"] == 7
+    assert session["_metadata_message_count"] == 1
+    assert session["_metadata_mirror"]["model"] == "host-model"
+
+def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
+    compression_state = types.SimpleNamespace(
+        _last_compress_aborted=True,
+        _last_summary_fallback_used=False,
+        _last_summary_error=(
+            "Provider 'opencode-zen' is set in config.yaml but no API key was found."
+        ),
+    )
+    agent = types.SimpleNamespace(
+        context_compressor=compression_state,
+        _cached_system_prompt="",
+        tools=None,
+    )
+    history = [{"role": "user", "content": f"m{i}"} for i in range(6)]
+    server._sessions["sid"] = _session(agent=agent, history=history)
+
+    monkeypatch.setattr(
+        server,
+        "_compress_session_history",
+        lambda session, focus_topic=None, **_kw: (0, {"total": 42}),
+    )
+    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
+
+    try:
+        with patch("tui_gateway.server._emit"):
+            resp = server.handle_request(
+                {
+                    "id": "1",
+                    "method": "session.compress",
+                    "params": {"session_id": "sid"},
+                }
+            )
+
+        result = resp["result"]
+        assert result["status"] == "aborted"
+        assert result["removed"] == 0
+        assert result["summary"]["aborted"] is True
+        assert "no API key was found" in result["summary"]["note"]
+        assert "Compressed:" not in result["summary"]["headline"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
+    """LCM notification follows the TUI's final session-key transition."""
+    from agent.conversation_compression import (
+        _queue_context_engine_compression_notification,
+    )
+
+    events = []
+    agent = types.SimpleNamespace(
+        session_id="rotated-id",
+        context_compressor=types.SimpleNamespace(
+            on_session_start=lambda *_args, **_kwargs: events.append("notify")
+        ),
+    )
+    server._sessions["sid"] = _session(agent=agent)
+    server._sessions["sid"]["session_key"] = "old-key"
+    server._sessions["sid"]["pending_title"] = "stale title"
+
+    def _compress(session, focus_topic=None, **_kw):
+        _queue_context_engine_compression_notification(
+            session["agent"],
+            new_session_id="rotated-id",
+            old_session_id="old-key",
+        )
+        return 2, {"total": 42}
+
+    monkeypatch.setattr(server, "_compress_session_history", _compress)
+    monkeypatch.setattr(server, "_session_info", lambda _agent, *a: {"model": "x"})
+    restart_calls = []
+    monkeypatch.setattr(
+        server,
+        "_restart_slash_worker",
+        lambda sid, s: (restart_calls.append(s), events.append("sync")),
+    )
+
+    try:
+        with patch("tui_gateway.server._emit"):
+            server.handle_request(
+                {
+                    "id": "1",
+                    "method": "session.compress",
+                    "params": {"session_id": "sid"},
+                }
+            )
+
+        assert server._sessions["sid"]["session_key"] == "rotated-id"
+        assert server._sessions["sid"]["pending_title"] is None
+        assert len(restart_calls) == 1
+        assert events == ["sync", "notify"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_session_compress_sync_failure_discards_lcm_notification(monkeypatch):
+    from agent.conversation_compression import (
+        _queue_context_engine_compression_notification,
+    )
+
+    events = []
+    agent = types.SimpleNamespace(
+        session_id="rotated-id",
+        context_compressor=types.SimpleNamespace(
+            on_session_start=lambda *_args, **_kwargs: events.append("notify")
+        ),
+    )
+    server._sessions["sid"] = _session(agent=agent)
+    server._sessions["sid"]["session_key"] = "old-key"
+
+    def _compress(session, focus_topic=None, **_kw):
+        _queue_context_engine_compression_notification(
+            session["agent"],
+            new_session_id="rotated-id",
+            old_session_id="old-key",
+        )
+        return 2, {"total": 42}
+
+    monkeypatch.setattr(server, "_compress_session_history", _compress)
+    monkeypatch.setattr(
+        server,
+        "_session_info",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("finalization failed")),
+    )
+
+    try:
+        with patch("tui_gateway.server._emit"):
+            resp = server.handle_request(
+                {
+                    "id": "1",
+                    "method": "session.compress",
+                    "params": {"session_id": "sid"},
+                }
+            )
+        assert resp["error"]["code"] == 5005
+        assert events == []
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_slash_exec_r7_read_commands_use_metadata_mirror_flag_on(monkeypatch):
+    class _ExplodingWorker:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("slash worker should not run for isolated read commands")
+
+    history_from_db = [
+        {"role": "user", "content": "live question from state db"},
+        {"role": "assistant", "content": "live answer from state db"},
+    ]
+
+    class _DB:
+        def get_session(self, key):
+            assert key == "session-key"
+            return {
+                "title": "Live title",
+                "started_at": 1_700_000_000,
+                "updated_at": 1_700_000_060,
+                "pinned": True,
+            }
+
+        def get_resume_conversations(self, session_id):
+            return (
+                self.get_messages_as_conversation(session_id, repair_alternation=True),
+                self.get_messages_as_conversation(session_id, include_ancestors=True),
+            )
+
+        def get_ancestor_display_prefix(self, _sid):
+            return []
+
+        def get_messages_as_conversation(self, key, include_ancestors=True, repair_alternation=False, **_kwargs):
+            assert key == "session-key"
+            assert include_ancestors is True
+            return list(history_from_db)
+
+    server._sessions["sid"] = _session(
+        agent=None,
+        history=[{"role": "user", "content": "stale parent mirror"}],
+        _compute_host_active=True,
+        _metadata_mirror={
+            "model": "host-model",
+            "provider": "host-provider",
+            "system_prompt": "host system prompt",
+            "tools": {"core": ["terminal", "read_file"]},
+            "usage": {
+                "model": "host-model",
+                "input": 100,
+                "output": 20,
+                "reasoning": 5,
+                "prompt": 120,
+                "completion": 20,
+                "total": 140,
+                "calls": 2,
+                "context_used": 80,
+                "context_max": 1000,
+                "context_percent": 8,
+                "compressions": 1,
+            },
+        },
+        _metadata_message_count=2,
+    )
+    monkeypatch.setattr(server, "_SlashWorker", _ExplodingWorker)
+    monkeypatch.setattr(server, "_get_db", lambda: _DB())
+
+    def read_conversation(key, request):
+        assert key == "session-key"
+        assert request.include_lineage is True
+        return tuple(ConversationMessage(role=m["role"], content=m["content"], db_persisted=False)
+                     for m in history_from_db)
+
+    _route_store(monkeypatch, messages=types.SimpleNamespace(read_conversation=read_conversation))
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"dashboard": {"turn_isolation": True}})
+
+    cases = {
+        "usage": "140",
+        "history": "live question from state db",
+        "status": "140",
+        "context": "Context usage: 80 / 1,000 tokens",
+        "tools": "terminal",
+        "help": "/status",
+    }
+
+    try:
+        for command, expected in cases.items():
+            resp = server.handle_request(
+                {
+                    "id": command,
+                    "method": "slash.exec",
+                    "params": {"command": command, "session_id": "sid"},
+                }
+            )
+            assert "result" in resp, (command, resp)
+            assert expected in resp["result"]["output"]
+            assert "stale parent mirror" not in resp["result"]["output"]
+            assert "(._.)" not in resp["result"]["output"]
+        mirrored_usage = server._sessions["sid"]["_metadata_mirror"]["usage"]
+        for estimated in (True, False):
+            mirrored_usage["context_estimated"] = estimated
+            mirrored_usage["context_source"] = "local_estimate" if estimated else "provider_usage"
+            response = server.handle_request({
+                "id": "context-provenance", "method": "slash.exec",
+                "params": {"command": "context", "session_id": "sid"},
+            })
+            mark = "~" if estimated else ""
+            assert f"Context usage: {mark}80 / 1,000 tokens ({mark}8.0%)" in response["result"]["output"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_sets_approval_session_key(monkeypatch):
+    from tools.approval import get_current_session_key
+
+    captured = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            captured["session_key"] = get_current_session_key(default="")
+            return {
+                "final_response": "ok",
+                "messages": [{"role": "assistant", "content": "ok"}],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    server._sessions["sid"] = _session(agent=_Agent())
+    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
+    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "prompt.submit",
+            "params": {"session_id": "sid", "text": "ping"},
+        }
+    )
+
+    assert resp["result"]["status"] == "streaming"
+    assert captured["session_key"] == "session-key"
+
+def test_prompt_submit_expands_context_refs(monkeypatch):
+    captured = {}
+
+    class _Agent:
+        model = "test/model"
+        base_url = ""
+        api_key = ""
+
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            captured["prompt"] = prompt
+            return {
+                "final_response": "ok",
+                "messages": [{"role": "assistant", "content": "ok"}],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    fake_ctx = types.ModuleType("agent.context_references")
+    fake_ctx.preprocess_context_references = (
+        lambda message, **kwargs: types.SimpleNamespace(
+            blocked=False,
+            message="expanded prompt",
+            warnings=[],
+            references=[],
+            injected_tokens=0,
+        )
+    )
+    fake_meta = types.ModuleType("agent.model_metadata")
+    fake_meta.get_model_context_length = lambda *args, **kwargs: 100000
+
+    server._sessions["sid"] = _session(agent=_Agent())
+    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
+    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
+    monkeypatch.setitem(sys.modules, "agent.context_references", fake_ctx)
+    monkeypatch.setitem(sys.modules, "agent.model_metadata", fake_meta)
+
+    server.handle_request(
+        {
+            "id": "1",
+            "method": "prompt.submit",
+            "params": {"session_id": "sid", "text": "@diff"},
+        }
+    )
+
+    assert captured["prompt"] == "expanded prompt"
+
+def test_image_attach_appends_local_image(monkeypatch):
+    fake_cli = types.ModuleType("cli")
+    fake_cli._IMAGE_EXTENSIONS = {".png"}
+    fake_cli._detect_file_drop = lambda raw: {
+        "path": Path("/tmp/cat.png"),
+        "is_image": True,
+        "remainder": "",
+    }
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: Path("/tmp/cat.png")
+
+    server._sessions["sid"] = _session()
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "image.attach",
+            "params": {"session_id": "sid", "path": "/tmp/cat.png"},
+        }
+    )
+
+    assert resp["result"]["attached"] is True
+    assert resp["result"]["name"] == "cat.png"
+    assert len(server._sessions["sid"]["attached_images"]) == 1
+
+def test_image_attach_accepts_unquoted_screenshot_path_with_spaces(monkeypatch):
+    screenshot = Path("/tmp/Screenshot 2026-04-21 at 1.04.43 PM.png")
+    fake_cli = types.ModuleType("cli")
+    fake_cli._IMAGE_EXTENSIONS = {".png"}
+    fake_cli._detect_file_drop = lambda raw: {
+        "path": screenshot,
+        "is_image": True,
+        "remainder": "",
+    }
+    fake_cli._split_path_input = lambda raw: (
+        "/tmp/Screenshot",
+        "2026-04-21 at 1.04.43 PM.png",
+    )
+    fake_cli._resolve_attachment_path = lambda raw: None
+
+    server._sessions["sid"] = _session()
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "image.attach",
+            "params": {"session_id": "sid", "path": str(screenshot)},
+        }
+    )
+
+    assert resp["result"]["attached"] is True
+    assert resp["result"]["path"] == str(screenshot)
+    assert resp["result"]["remainder"] == ""
+    assert len(server._sessions["sid"]["attached_images"]) == 1
+
+def test_file_attach_uploads_remote_file_into_session_workspace(monkeypatch, tmp_path):
+    """Remote case: client path doesn't exist on gateway → decode data_url bytes.
+
+    Staged into the session home's ``attachments/`` dir (bind-mounted into
+    container backends) rather than the workspace (#76577).
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: None
+
+    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(home))
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {
+                    "session_id": "sid",
+                    "path": "/Users/alice/Downloads/report.txt",
+                    "name": "report.txt",
+                    "data_url": "data:text/plain;base64,aGVsbG8gd29ybGQ=",
+                },
+            }
+        )
+
+        stored = home / "attachments" / "report.txt"
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["uploaded"] is True
+        assert resp["result"]["path"] == str(stored)
+        assert resp["result"]["ref_text"] == f"@file:{stored}"
+        assert stored.read_text(encoding="utf-8-sig") == "hello world"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_file_attach_copies_gateway_visible_file_outside_workspace(monkeypatch, tmp_path):
+    """Local case: gateway can see the file but it's outside the workspace → copy in."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    source = tmp_path / "outside.txt"
+    source.write_text("outside workspace", encoding="utf-8")
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: source
+
+    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(home))
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {"session_id": "sid", "path": str(source)},
+            }
+        )
+
+        stored = home / "attachments" / "outside.txt"
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["uploaded"] is True
+        assert resp["result"]["ref_text"] == f"@file:{stored}"
+        assert stored.read_text(encoding="utf-8-sig") == "outside workspace"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_file_attach_uses_in_workspace_file_without_copying(monkeypatch, tmp_path):
+    """Local case: file already inside the workspace → ref it directly, no copy."""
+    workspace = tmp_path / "workspace"
+    (workspace / "data").mkdir(parents=True)
+    source = workspace / "data" / "exam.csv"
+    source.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: source
+
+    server._sessions["sid"] = _session(cwd=str(workspace))
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {"session_id": "sid", "path": str(source)},
+            }
+        )
+
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["uploaded"] is False
+        assert resp["result"]["ref_text"] == "@file:data/exam.csv"
+        # No copy: nothing staged under desktop-attachments or the home
+        # attachments dir.
+        assert not (workspace / ".hermes" / "desktop-attachments").exists()
+        assert not (tmp_path / "home" / "attachments").exists()
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_file_attach_errors_when_unresolvable_and_no_bytes(monkeypatch, tmp_path):
+    """Remote path not on gateway and no data_url → actionable error, not a stage."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: None
+
+    server._sessions["sid"] = _session(cwd=str(workspace))
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {"session_id": "sid", "path": "/Users/alice/missing.txt"},
+            }
+        )
+
+        assert "error" in resp
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_file_attach_quotes_ref_with_spaces(monkeypatch, tmp_path):
+    """Staged names with spaces must be backtick-quoted so the @file: ref parses."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: None
+
+    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(tmp_path / "home"))
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {
+                    "session_id": "sid",
+                    "name": "my exam schedule.csv",
+                    "data_url": "data:text/csv;base64,YSxiCg==",
+                },
+            }
+        )
+
+        stored = tmp_path / "home" / "attachments" / "my exam schedule.csv"
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["ref_text"] == f"@file:`{stored}`"
+        assert stored.read_text(encoding="utf-8-sig") == "a,b\n"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_file_attach_workspace_storage_follows_the_owning_profiles_config(monkeypatch, tmp_path):
+    """``attachments.storage: workspace`` is read from the SESSION's profile config.
+
+    Opt-in profiles stage under ``<workspace>/.hermes/attachments`` (inside the
+    allowed ref root, #110662); a profile without the opt-in keeps the
+    bind-mounted ``<profile home>/attachments`` — one serve process, two homes,
+    each session follows its own profile's config.
+    """
+    workspace_a = tmp_path / "work-a"
+    workspace_a.mkdir()
+    home_a = tmp_path / "home-a"
+    home_a.mkdir()
+    (home_a / "config.yaml").write_text("attachments:\n  storage: workspace\n", encoding="utf-8")
+
+    def fake_resolve(raw):
+        return None
+
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = fake_resolve
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    def attach(sid: str, params: dict) -> dict:
+        return server.handle_request(
+            {"id": "1", "method": "file.attach", "params": {"session_id": sid, **params}}
+        )
+
+    try:
+        server._sessions["sid-a"] = _session(cwd=str(workspace_a), profile_home=str(home_a))
+        resp = attach(
+            "sid-a",
+            {
+                "path": "/Users/alice/Downloads/report.txt",
+                "name": "report.txt",
+                "data_url": "data:text/plain;base64,aGVsbG8=",
+            },
+        )
+
+        staged_a = workspace_a / ".hermes" / "attachments" / "report.txt"
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["path"] == str(staged_a)
+        assert staged_a.read_text(encoding="utf-8") == "hello"
+        # Workspace staging lands inside the allowed ref root: the ref is
+        # workspace-relative, not an absolute out-of-workspace path.
+        assert resp["result"]["ref_text"] == "@file:.hermes/attachments/report.txt"
+        assert not (home_a / "attachments").exists()
+
+        # Same serve process, second profile WITHOUT the opt-in: staging stays
+        # on that profile's hermes-home attachments dir.
+        workspace_b = tmp_path / "work-b"
+        workspace_b.mkdir()
+        home_b = tmp_path / "home-b"
+        home_b.mkdir()
+        server._sessions["sid-b"] = _session(cwd=str(workspace_b), profile_home=str(home_b))
+        resp = attach(
+            "sid-b",
+            {
+                "path": "/Users/alice/Downloads/report.txt",
+                "name": "report.txt",
+                "data_url": "data:text/plain;base64,aGVsbG8=",
+            },
+        )
+
+        staged_b = home_b / "attachments" / "report.txt"
+        assert resp["result"]["path"] == str(staged_b)
+        assert staged_b.read_text(encoding="utf-8") == "hello"
+        assert not (workspace_b / ".hermes").exists()
+    finally:
+        server._sessions.pop("sid-a", None)
+        server._sessions.pop("sid-b", None)
+
+def test_file_attach_workspace_storage_falls_back_for_non_local_workspace(monkeypatch, tmp_path):
+    """Workspace storage only applies to a workspace on THIS host.
+
+    A session bound to a remote cwd (ssh profile) can't be written from the
+    gateway; those attachments keep the bind-mounted ``<profile home>/attachments``
+    so container/remote backends still receive them (#76577).
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("attachments:\n  storage: workspace\n", encoding="utf-8")
+    remote_cwd = str(tmp_path / "remote-host" / "agent-a")  # does not exist here
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: None
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    server._sessions["sid"] = _session(cwd=remote_cwd, profile_home=str(home))
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "file.attach",
+                "params": {
+                    "session_id": "sid",
+                    "path": "/Users/alice/Downloads/report.txt",
+                    "name": "report.txt",
+                    "data_url": "data:text/plain;base64,aGVsbG8=",
+                },
+            }
+        )
+
+        stored = home / "attachments" / "report.txt"
+        assert resp["result"]["attached"] is True
+        assert resp["result"]["path"] == str(stored)
+        assert stored.read_text(encoding="utf-8") == "hello"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_commands_catalog_surfaces_quick_commands(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {
+            "quick_commands": {
+                "build": {"type": "exec", "command": "npm run build"},
+                "git": {"type": "alias", "target": "/shell git"},
+                "notes": {
+                    "type": "exec",
+                    "command": "cat NOTES.md",
+                    "description": "Open design notes",
+                },
+            }
+        },
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    pairs = dict(resp["result"]["pairs"])
+    assert "npm run build" in pairs["/build"]
+    assert pairs["/git"].startswith("alias →")
+    assert pairs["/notes"] == "Open design notes"
+
+    user_cat = next(
+        c for c in resp["result"]["categories"] if c["name"] == "User commands"
+    )
+    user_pairs = dict(user_cat["pairs"])
+    assert set(user_pairs) == {"/build", "/git", "/notes"}
+
+    assert resp["result"]["canon"]["/build"] == "/build"
+    assert resp["result"]["canon"]["/notes"] == "/notes"
+
+def test_commands_catalog_ranks_skill_commands_by_recorded_usage(monkeypatch):
+    """Skill entries carry the usage + origin the `/` menu ranks on.
+
+    Without it the menu is alphabetical, so a bundled skill the user has never
+    opened outranks the one they invoke daily.
+    """
+    monkeypatch.setattr(
+        "tui_gateway.command_discovery._skill_usage_lookup",
+        lambda: (
+            lambda name: {"research": 60, "work": 172}.get(name, 0),
+            lambda name: "bundled" if name == "research-paper-writing" else "local",
+        ),
+    )
+    monkeypatch.setattr(
+        "agent.skill_commands.scan_skill_commands",
+        lambda: {
+            "/research": {"name": "research", "description": "Look it up"},
+            "/research-paper-writing": {
+                "name": "research-paper-writing",
+                "description": "Write a paper",
+            },
+            "/work": {"name": "work", "description": "Fresh worktree"},
+        },
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    skills = resp["result"]["skills"]
+    assert skills["/work"] == {"usage": 172, "origin": "local"}
+    assert skills["/research"] == {"usage": 60, "origin": "local"}
+    assert skills["/research-paper-writing"] == {"usage": 0, "origin": "bundled"}
+
+    # Every advertised skill command is rankable — a missing entry silently
+    # sorts that skill to the bottom of the menu.
+    advertised = {name for name, _ in resp["result"]["pairs"]}
+    assert set(skills) <= advertised
+    assert resp["result"]["skill_count"] == len(skills)
+
+def test_commands_catalog_survives_an_unreadable_usage_sidecar(monkeypatch):
+    """A broken/absent .usage.json degrades to no ranking, never a broken menu."""
+    monkeypatch.setattr(
+        "tools.skill_usage.load_usage",
+        lambda: (_ for _ in ()).throw(OSError("sidecar is gone")),
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    assert "error" not in resp
+    assert all(
+        entry == {"usage": 0, "origin": "local"}
+        for entry in resp["result"]["skills"].values()
+    )
+
+def test_commands_catalog_has_no_duplicate_or_alias_colliding_names():
+    """No command may be advertised twice, and no advertised command may
+    shadow an alias of a different command (e.g. the historical /compact
+    collision where the registry aliased compact -> compress while the TUI
+    also registered its own /compact display toggle; see #57133)."""
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    names = [name for name, _ in resp["result"]["pairs"]]
+    dupes = {n for n in names if names.count(n) > 1}
+    assert not dupes, f"duplicate commands advertised in catalog: {sorted(dupes)}"
+
+    canon = resp["result"]["canon"]
+    colliding = {
+        name
+        for name in names
+        if canon.get(name.lower(), name) != name
+    }
+    assert not colliding, (
+        f"catalog commands shadow aliases of other commands: {sorted(colliding)}"
+    )
+
+def test_commands_catalog_filters_gateway_only_commands_and_keeps_status_visible():
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    pairs = dict(resp["result"]["pairs"])
+    canon = resp["result"]["canon"]
+
+    assert "/status" in pairs
+    assert canon["/status"] == "/status"
+    assert "/approvals" in pairs
+
+    assert "/topic" not in pairs
+    assert "/approve" not in pairs
+    assert "/deny" not in pairs
+    assert "/sethome" not in pairs
+
+    assert "/update" in pairs
+    assert canon["/update"] == "/update"
+
+    assert "/topic" not in canon
+    assert "/approve" not in canon
+    assert "/deny" not in canon
+    assert "/set-home" not in canon
+
+def test_commands_catalog_includes_desktop_meta_without_skills():
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    commands = resp["result"]["commands"]
+    assert commands["/compact"]["argument_mode"] == commands["/compress"]["argument_mode"]
+
+    for skill in resp["result"]["skills"]:
+        assert skill not in commands
+
+def test_commands_catalog_includes_plugin_commands(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.plugins.get_plugin_commands",
+        lambda: {
+            "lcm": {
+                "description": "Latent consistency",
+                "args_hint": "<prompt>",
+                "argument_mode": "text",
+            }
+        },
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "commands.catalog", "params": {}}
+    )
+
+    assert resp["result"]["commands"]["/lcm"] == {
+        "argument_mode": "text",
+        "desktop": None,
+    }
+    pairs = dict(resp["result"]["pairs"])
+    assert "/lcm" in pairs
+    plugin_cat = next(
+        c for c in resp["result"]["categories"] if c["name"] == "Plugin commands"
+    )
+    assert "/lcm" in dict(plugin_cat["pairs"])
+
+def test_plugin_slash_command_runs_under_the_session_env(monkeypatch):
+    # TUI/Desktop sibling of #108698: command.dispatch and slash.exec ran plugin handlers on the RPC
+    # thread with no HERMES_SESSION_* binding, so a handler reading get_session_env() saw "" (or the
+    # launch process's inherited values) instead of the session it was invoked from.
+    from gateway.session_context import get_session_env
+
+    seen = {}
+
+    def handler(arg):
+        seen["key"] = get_session_env("HERMES_SESSION_KEY")
+        return f"ok:{arg}"
+
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_command_handler",
+                        lambda name: handler if name == "whoami" else None)
+    monkeypatch.setattr(server, "_sessions", {"sid-p": {"session_key": "agent:tui:key-p", "cwd": ""}})
+
+    res = server._methods["command.dispatch"]("d", {"name": "whoami", "arg": "x", "session_id": "sid-p"})
+
+    assert res["result"] == {"type": "plugin", "output": "ok:x"}
+    assert seen["key"] == "agent:tui:key-p"
+    # Nothing leaks past the RPC.
+    assert get_session_env("HERMES_SESSION_KEY") in ("", None)
+
+def test_session_status_reads_live_gateway_agent(monkeypatch):
+    agent = types.SimpleNamespace(
+        model="live-model",
+        provider="live-provider",
+        session_total_tokens=1234,
+    )
+    server._sessions["sid"] = _session(agent=agent, running=True)
+
+    class _DB(_HandleRepositories):
+        def get(self, key):
+            assert key == "session-key"
+            return _stored({
+                "title": "Live TUI",
+                "started_at": 1_700_000_000,
+                "updated_at": 1_700_000_060,
+            })
+
+    monkeypatch.setattr(server, "_get_db", lambda: _DB())
+    _fakes_are_handles(monkeypatch, _DB)
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    out = resp["result"]["output"]
+    for value in ("session-key", "Live TUI", "live-model", "live-provider", "1,234"):
+        assert value in out
+
+def test_session_status_reads_live_compute_host_metadata(monkeypatch):
+    agent = types.SimpleNamespace(
+        model="stale-gateway-model",
+        provider="stale-gateway-provider",
+    )
+    server._sessions["sid"] = _session(
+        agent=agent,
+        _compute_host_active=True,
+        _metadata_mirror={
+            "model": "live-host-model",
+            "provider": "live-host-provider",
+        },
+    )
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "Model: live-host-model (live-host-provider)" in resp["result"]["output"]
+
+def test_session_status_falls_back_to_agent_before_first_host_frame(monkeypatch):
+    agent = types.SimpleNamespace(model="live-model", provider="live-provider")
+    server._sessions["sid"] = _session(agent=agent, _compute_host_active=True)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.status", "params": {"session_id": "sid"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "Model: live-model (live-provider)" in resp["result"]["output"]
+
+def test_skills_reload_runs_in_gateway_process(monkeypatch):
+    from agent import skill_commands
+
+    called = {}
+    monkeypatch.setattr(
+        skill_commands,
+        "reload_skills",
+        lambda: called.setdefault(
+            "result",
+            {
+                "added": [{"name": "new-skill", "description": "demo"}],
+                "removed": [],
+                "total": 42,
+            },
+        ),
+    )
+
+    resp = server.handle_request({"id": "1", "method": "skills.reload", "params": {}})
+
+    assert "new-skill" in resp["result"]["output"]
+
+def test_snapshot_restore_is_blocked_from_tui_worker():
+    server._sessions["sid"] = _session()
+    try:
+        worker_resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "slash.exec",
+                "params": {"command": "backup snapshot restore latest", "session_id": "sid"},
+            }
+        )
+        dispatch_resp = server.handle_request(
+            {
+                "id": "2",
+                "method": "command.dispatch",
+                "params": {
+                    "arg": "snapshot restore latest",
+                    "name": "backup",
+                    "session_id": "sid",
+                },
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert worker_resp["error"]["code"] == 4018
+    assert (
+        "snapshot restore mutates live config/state" in worker_resp["error"]["message"]
+    )
+    assert dispatch_resp["result"]["type"] == "exec"
+    assert (
+        "/backup snapshot restore is blocked in the TUI" in dispatch_resp["result"]["output"]
+    )
+
+def test_command_dispatch_exec_nonzero_surfaces_error(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"quick_commands": {"boom": {"type": "exec", "command": "boom"}}},
+    )
+    monkeypatch.setattr(
+        server.subprocess,
+        "run",
+        lambda *args, **kwargs: types.SimpleNamespace(
+            returncode=1, stdout="", stderr="failed"
+        ),
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "command.dispatch", "params": {"name": "boom"}}
+    )
+
+    assert "error" in resp
+    assert "failed" in resp["error"]["message"]
+
+def test_input_detect_drop_path_with_spaces(tmp_path):
+    """input.detect_drop correctly handles image paths containing spaces."""
+    # Create a minimal PNG file with a space in its name
+    img = tmp_path / "screenshot with spaces.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")  # valid PNG header
+
+    server._sessions["sid"] = _session()
+
+    resp = server.handle_request(
+        {
+            "id": "2",
+            "method": "input.detect_drop",
+            "params": {"session_id": "sid", "text": str(img)},
+        }
+    )
+
+    assert resp["result"]["matched"] is True
+    assert resp["result"]["is_image"] is True
+    assert resp["result"]["path"] == str(img)
+    assert resp["result"]["text"] == f"[User attached image: {img.name}]"
+    # Verify attachment was recorded in the session
+    assert len(server._sessions["sid"]["attached_images"]) == 1
+    assert server._sessions["sid"]["attached_images"][0] == str(img)
+
+def test_input_detect_drop_path_with_spaces_and_remainder(tmp_path):
+    """input.detect_drop splits remainder when path contains spaces."""
+    img = tmp_path / "photo with space.jpg"
+    img.write_bytes(b"\xff\xd8\xff" + b"fakejpeg")  # minimal-ish JPEG header
+
+    server._sessions["sid"] = _session()
+
+    user_input = f"{img} describe this image"
+    resp = server.handle_request(
+        {
+            "id": "3",
+            "method": "input.detect_drop",
+            "params": {"session_id": "sid", "text": user_input},
+        }
+    )
+
+    assert resp["result"]["matched"] is True
+    assert resp["result"]["is_image"] is True
+    assert resp["result"]["path"] == str(img)
+    # Remainder becomes the text sent to the model
+    assert resp["result"]["text"] == "describe this image"
+    assert server._sessions["sid"]["attached_images"][0] == str(img)
+
+def test_rollback_restore_resolves_number_and_file_path():
+    calls = {}
+
+    class _Mgr:
+        enabled = True
+        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
+
+        def list_checkpoints(self, cwd):
+            return [{"hash": "aaa111"}, {"hash": "bbb222"}]
+
+        def restore(self, cwd, target, file_path=None, safe=False):
+            calls["args"] = (cwd, target, file_path)
+            return {"success": True, "message": "done"}
+
+    server._sessions["sid"] = _session(
+        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()), history=[]
+    )
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "rollback.restore",
+            "params": {"session_id": "sid", "hash": "2", "file_path": "src/app.tsx"},
+        }
+    )
+
+    assert resp["result"]["success"] is True
+    assert calls["args"][1] == "bbb222"
+    assert calls["args"][2] == "src/app.tsx"
+
+def test_rollback_list_carries_checkpoint_reason_as_message():
+    reason = "before write_file: a.py [nested git repos not captured: tool]"
+
+    class _Mgr:
+        enabled = True
+
+        def list_checkpoints(self, cwd):
+            return [{"hash": "aaa111", "short_hash": "aaa", "timestamp": "2026-09-29T10:00:00+00:00",
+                     "reason": reason, "files_changed": 1}]
+
+    server._sessions["sid"] = _session(
+        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()), history=[]
+    )
+    resp = server.handle_request(
+        {"id": "1", "method": "rollback.list", "params": {"session_id": "sid"}}
+    )
+
+    row = resp["result"]["checkpoints"][0]
+    assert row["hash"] == "aaa111"
+    assert row["message"] == reason
+
+def test_rollback_restore_truncates_from_real_user_turn_not_marker(monkeypatch):
+    """rollback.restore must truncate from the last *real* user turn,
+    not a display_kind timeline marker (same bug class as /undo).
+    """
+    from pathlib import Path as _Path
+
+    class _Mgr:
+        enabled = True
+        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
+
+        def list_checkpoints(self, cwd):
+            return [{"hash": "abc123"}]
+
+        def restore(self, cwd, target, file_path=None, safe=False):
+            return {"success": True, "message": "restored"}
+
+    history = [
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "second question"},
+        {"role": "assistant", "content": "second answer"},
+        {
+            "role": "user",
+            "content": "background agent finished",
+            "display_kind": "async_delegation_complete",
+        },
+    ]
+    server._sessions["sid"] = _session(
+        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()),
+        history=list(history),
+        session_key="",
+    )
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "rollback.restore",
+                "params": {"session_id": "sid", "hash": "abc123"},
+            }
+        )
+
+        assert resp["result"]["success"] is True
+        assert resp["result"]["history_removed"] == 3  # q2 + a2 + marker
+        # Only first exchange remains
+        remaining = server._sessions["sid"]["history"]
+        assert [m["content"] for m in remaining] == ["first question", "first answer"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_rollback_restore_skips_legacy_compaction_handoff(monkeypatch):
+    """rollback.restore must not truncate from a legacy standalone compaction
+    handoff — a durable role=user row persisted pre-#80622 with NO
+    display_kind. Same bug class as the display_kind marker above, caught
+    only by the is_user_originated_turn predicate.
+    """
+    from agent.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY,
+        HISTORICAL_TASK_HEADING,
+        SUMMARY_PREFIX,
+        _SUMMARY_END_MARKER,
+    )
+
+    class _Mgr:
+        enabled = True
+        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
+
+        def list_checkpoints(self, cwd):
+            return [{"hash": "abc123"}]
+
+        def restore(self, cwd, target, file_path=None, safe=False):
+            return {"success": True, "message": "restored"}
+
+    handoff = {
+        "role": "user",
+        "content": (
+            f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n"
+            f"User asked: 'old task'\n\n{_SUMMARY_END_MARKER}"
+        ),
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+        # NOTE: no display_kind — the legacy-persistence shape (#80622).
+    }
+    history = [
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "second question"},
+        {"role": "assistant", "content": "second answer"},
+        handoff,
+    ]
+    server._sessions["sid"] = _session(
+        agent=types.SimpleNamespace(_checkpoint_mgr=_Mgr()),
+        history=list(history),
+        session_key="",
+    )
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "rollback.restore",
+                "params": {"session_id": "sid", "hash": "abc123"},
+            }
+        )
+
+        assert resp["result"]["success"] is True
+        # Truncation lands on "second question", not the handoff row.
+        assert resp["result"]["history_removed"] == 3  # q2 + a2 + handoff
+        remaining = server._sessions["sid"]["history"]
+        assert [m["content"] for m in remaining] == ["first question", "first answer"]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_rollback_restore_preserves_composite_carrier_scaffold(monkeypatch, tmp_path):
+    """A checkpoint restore drops the live ask but keeps compacted context."""
+    from agent.context_compressor import (
+        HISTORICAL_TASK_HEADING,
+        SUMMARY_PREFIX,
+        _SUMMARY_END_MARKER,
+    )
+
+    class _Mgr:
+        enabled = True
+        unsupported_backend_reason = staticmethod(lambda task_id="default": None)
+
+        def list_checkpoints(self, cwd):
+            return [{"hash": "abc123"}]
+
+        def restore(self, cwd, target, file_path=None, safe=False):
+            return {"success": True, "message": "restored"}
+
+    carrier = {
+        "role": "user",
+        "content": (
+            f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n"
+            f"{_SUMMARY_END_MARKER}\n\nREAL ASK"
+        ),
+    }
+    db = storage_handle(tmp_path)
+    seed_session(db, "rollback-carrier", "tui")
+    seed_messages(db, "rollback-carrier", {"role": "user", "content": carrier["content"]},
+                  {"role": "assistant", "content": "answer"})
+    durable = conversation(db, "rollback-carrier")
+    agent = types.SimpleNamespace(
+        _checkpoint_mgr=_Mgr(),
+        _session_messages=list(durable),
+        _last_flushed_db_idx=len(durable),
+        _db_flush_scan_prefix=list(durable),
+    )
+    server._sessions["sid"] = _session(
+        agent=agent,
+        history=list(durable),
+        session_key="rollback-carrier",
+    )
+    monkeypatch.setattr(server, "_get_db", lambda: db)
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "rollback.restore",
+                "params": {"session_id": "sid", "hash": "abc123"},
+            }
+        )
+
+        assert "result" in resp, resp
+        assert resp["result"]["success"] is True
+        assert resp["result"]["history_removed"] == 2
+        remaining = server._sessions["sid"]["history"]
+        assert len(remaining) == 1
+        assert remaining[0]["display_kind"] == "hidden"
+        assert SUMMARY_PREFIX in remaining[0]["content"]
+        assert "REAL ASK" not in remaining[0]["content"]
+        cold = conversation(
+            db, "rollback-carrier", ConversationRequest(include_row_ids=True)
+        )
+        assert len(cold) == 1
+        assert cold[0]["content"] == remaining[0]["content"]
+        assert cold[0]["display_kind"] == "hidden"
+        assert cold[0]["_row_id"] == remaining[0]["_row_id"]
+        assert agent._session_messages == remaining
+        assert agent._last_flushed_db_idx == 1
+        assert agent._db_flush_scan_prefix == remaining
+        inactive = conversation(
+            db, "rollback-carrier", ConversationRequest(view=TranscriptView.ALL)
+        )
+        assert any("REAL ASK" in str(message.get("content")) for message in inactive)
+        assert any(message.get("content") == "answer" for message in inactive)
+    finally:
+        server._sessions.pop("sid", None)
+        db.close()
+
+def test_session_steer_calls_agent_steer_when_agent_supports_it():
+    """The TUI RPC method must call agent.steer(text) and return a
+    queued status without touching interrupt state.
+    """
+    calls = {}
+
+    class _Agent:
+        def steer(self, text):
+            calls["steer_text"] = text
+            return True
+
+        def interrupt(self, *args, **kwargs):
+            calls["interrupt_called"] = True
+
+    server._sessions["sid"] = _session(agent=_Agent(), running=True)
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.steer",
+                "params": {"session_id": "sid", "text": "also check auth.log"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "result" in resp, resp
+    assert resp["result"]["status"] == "queued"
+    assert resp["result"]["text"] == "also check auth.log"
+    assert calls["steer_text"] == "also check auth.log"
+    assert "interrupt_called" not in calls  # must NOT interrupt
+
+class _RecordingSteerAgent:
+    def __init__(self):
+        self.steered = []
+
+    def steer(self, text):
+        self.steered.append(text)
+        return True
+
+def test_session_steer_on_idle_session_is_rejected_not_parked():
+    """#64578: with no live turn a steer has no tool call to ride. Accepting it parked the text in
+    the agent's pending-steer slot, where the next turn's pre-API drain spliced it after an OLD tool
+    row. It must come back 'rejected' (clients then send it as a normal prompt) and never reach
+    agent.steer()."""
+    agent = _RecordingSteerAgent()
+    server._sessions["sid"] = _session(agent=agent, running=False)
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.steer", "params": {"session_id": "sid", "text": "check the logs"}}
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"]["status"] == "rejected", resp
+    assert agent.steered == []
+
+def test_steer_slash_on_idle_session_sends_as_next_turn():
+    """#64578: idle `/steer <text>` via command.dispatch must go out as a normal next-turn message
+    with a notice saying so, not claim "Steer queued" while stashing the text on the agent."""
+    agent = _RecordingSteerAgent()
+    server._sessions["sid"] = _session(agent=agent, running=False)
+    try:
+        res = server._methods["command.dispatch"](
+            "1", {"name": "steer", "arg": "check the logs", "session_id": "sid"})
+    finally:
+        server._sessions.pop("sid", None)
+
+    result = res["result"]
+    assert result["type"] == "send"
+    assert result["message"] == "check the logs"
+    assert result.get("notice")
+    assert agent.steered == []
+
+def test_steer_slash_during_live_turn_still_steers():
+    agent = _RecordingSteerAgent()
+    server._sessions["sid"] = _session(agent=agent, running=True)
+    try:
+        res = server._methods["command.dispatch"](
+            "1", {"name": "steer", "arg": "check the logs", "session_id": "sid"})
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert res["result"]["type"] == "exec"
+    assert agent.steered == ["check the logs"]
+
+def test_session_steer_rejects_empty_text():
+    server._sessions["sid"] = _session(
+        agent=types.SimpleNamespace(steer=lambda t: True)
+    )
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.steer",
+                "params": {"session_id": "sid", "text": "   "},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "error" in resp, resp
+    assert resp["error"]["code"] == 4002
+
+def test_session_steer_errors_when_agent_has_no_steer_method():
+    server._sessions["sid"] = _session(agent=types.SimpleNamespace())  # no steer()
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.steer",
+                "params": {"session_id": "sid", "text": "hi"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "error" in resp, resp
+    assert resp["error"]["code"] == 4010
+
+def test_session_redirect_calls_capable_core_agent(monkeypatch):
+    calls = []
+    agent = types.SimpleNamespace(
+        _supports_active_turn_redirect=True,
+        redirect=lambda text: calls.append(text) or True,
+    )
+    session = _session(agent=agent)
+    session["inflight_turn"] = {"user": "original request", "assistant": "partial reply"}
+    server._sessions["sid"] = session
+    try:
+        before = session.get("last_active")
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.redirect",
+                "params": {"session_id": "sid", "text": "use Postgres"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"] == {
+        "status": "redirected",
+        "text": "use Postgres",
+    }
+    assert calls == ["use Postgres"]
+    # The correction is recorded alongside the prompt that started the turn,
+    # never over it — resume must be able to rebuild both bubbles.
+    assert session["inflight_turn"]["user"] == "original request"
+    assert session["inflight_turn"]["corrections"] == ["use Postgres"]
+    assert session.get("last_active") is not None
+    assert before is None or session["last_active"] >= before
+
+def test_session_redirect_rpc_drops_queued_duplicate_of_inflight_user():
+    """#84417: Desktop ``session.redirect`` must purge stale self-duplicates.
+
+    Production path: renderer steers via ``session.redirect`` (not
+    ``prompt.submit``). A self-copy of the live original user text already in
+    the server queue must not survive a successful redirect — otherwise
+    post-turn ``_drain_queued_prompt`` restarts prompt P after Q is handled.
+    Unrelated next-turn envelopes stay.
+    """
+    original = "deepseek released a new flash model — I changed all settings to flash"
+    agent = types.SimpleNamespace(
+        _supports_active_turn_redirect=True,
+        redirect=lambda text: True,
+    )
+    session = _session(agent=agent, running=True)
+    session["inflight_turn"] = {
+        "user": original,
+        "assistant": "partial",
+        "streaming": True,
+        "error": "",
+    }
+    session["queued_prompt"] = {"text": original, "transport": "ws-1"}
+    session["queued_prompts"] = [
+        {"text": original, "transport": "ws-1"},
+        {"text": "unrelated later task", "transport": "ws-1"},
+    ]
+    server._sessions["sid"] = session
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.redirect",
+                "params": {
+                    "session_id": "sid",
+                    "text": "what about the pricing instead?",
+                },
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"]["status"] == "redirected"
+    assert session["inflight_turn"]["user"] == original
+    assert session["inflight_turn"]["corrections"] == [
+        "what about the pricing instead?"
+    ]
+    # Self-duplicates of the live original are gone; legitimate follow-up kept.
+    assert session.get("queued_prompt") == {
+        "text": "unrelated later task",
+        "transport": "ws-1",
+    }
+    assert not session.get("queued_prompts")
+
+def test_session_redirect_build_window_scrubs_stale_p_when_queuing_q():
+    """#84417: build-window queue of Q must not leave P ahead of Q."""
+    original = "live original P"
+    session = _session(running=True)
+    session["agent"] = None  # async agent build window
+    session["inflight_turn"] = {
+        "user": original,
+        "assistant": "",
+        "streaming": True,
+        "error": "",
+    }
+    session["queued_prompt"] = {"text": original, "transport": "ws-1"}
+    server._sessions["sid"] = session
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.redirect",
+                "params": {"session_id": "sid", "text": "correction Q"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"] == {"status": "queued", "text": "correction Q"}
+    assert session["queued_prompt"]["text"] == "correction Q"
+    assert not session.get("queued_prompts")
+
+def test_session_redirect_records_correction_without_erasing_prompt():
+    """A redirect must not overwrite the turn's original user text.
+
+    The inflight snapshot is the only thing session.resume can replay, so
+    overwriting ``user`` erased the prompt that started the turn and the
+    client repainted the thread with the user's message missing.
+    """
+    session = {}
+    server._start_inflight_turn(session, "remove the session counts")
+    server._append_inflight_delta(session, "Moving.")
+    server._record_inflight_correction(session, "hurry up")
+    server._record_inflight_correction(session, "and the worktree ones")
+
+    snapshot = server._inflight_snapshot(session)
+    assert snapshot is not None
+
+    assert snapshot["user"] == "remove the session counts"
+    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
+
+def test_inflight_snapshot_carries_arrival_order_offsets():
+    """Each correction records how much assistant text had already streamed.
+
+    Resuming clients rebuild ARRIVAL order from these boundaries: the
+    correction bubble lands after the output the user had already seen and
+    before the output it redirected (#73793), instead of above the whole
+    reply.
+    """
+    session = {}
+    server._start_inflight_turn(session, "remove the session counts")
+    server._append_inflight_delta(session, "Moving.")
+    server._record_inflight_correction(session, "hurry up")
+    server._append_inflight_delta(session, "Still.")
+    server._record_inflight_correction(session, "and the worktree ones")
+    server._append_inflight_delta(session, "Done soon.")
+
+    snapshot = server._inflight_snapshot(session)
+    assert snapshot is not None
+
+    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
+    assert snapshot["correction_offsets"] == [len("Moving."), len("Moving.Still.")]
+
+def test_turn_admission_carries_synthetic_display_metadata_into_inflight_snapshot(monkeypatch):
+    """A reconnect must retain the typed synthetic user bubble (#112144)."""
+    monkeypatch.setattr(server, "_ensure_active_session_slot", lambda *_args: None)
+    agent = Mock()
+    session = {"agent": agent, "attached_images": [], "history_lock": threading.RLock()}
+    display_metadata = {"display_text": "Finished syncing the workspace"}
+
+    assert server._admit_prompt_turn(
+        "sid", session, "process completed", None, None, "process_complete", display_metadata,
+    ) == ([], agent)
+
+    snapshot = server._inflight_snapshot(session)
+
+    assert snapshot is not None
+    assert snapshot["display_kind"] == "process_complete"
+    assert snapshot["display_metadata"] == {"display_text": "Finished syncing the workspace"}
+
+def test_inflight_snapshot_omits_offsets_when_not_fully_recorded():
+    """A pre-upgrade in-memory turn may carry corrections without offsets.
+
+    The parallel list is only sent when every correction has one, so clients
+    can trust the pairing and older snapshots degrade to the no-offset path.
+    """
+    session = {}
+    server._start_inflight_turn(session, "prompt")
+    turn = session["inflight_turn"]
+    turn["corrections"] = ["legacy correction"]
+
+    snapshot = server._inflight_snapshot(session)
+    assert snapshot is not None
+
+    assert snapshot["corrections"] == ["legacy correction"]
+    assert "correction_offsets" not in snapshot
+
+def test_inflight_snapshot_omits_corrections_when_none_recorded():
+    session = {}
+    server._start_inflight_turn(session, "just the prompt")
+
+    snapshot = server._inflight_snapshot(session)
+    assert snapshot is not None
+    assert "corrections" not in snapshot
+
+def test_new_turn_does_not_inherit_prior_turn_corrections():
+    session = {}
+    server._start_inflight_turn(session, "first prompt")
+    server._record_inflight_correction(session, "first correction")
+    server._start_inflight_turn(session, "second prompt")
+
+    snapshot = server._inflight_snapshot(session)
+    assert snapshot is not None
+
+    assert snapshot["user"] == "second prompt"
+    assert "corrections" not in snapshot
+
+def test_session_redirect_queues_during_agent_build_window(monkeypatch):
+    # A fresh turn flips running=True and builds the agent asynchronously, so
+    # session["agent"] is briefly None. A correction landing here must queue
+    # (lossless, reaches the model next turn), not hard-reject as unsupported.
+    session = _session(running=True)
+    session["agent"] = None
+    server._sessions["sid"] = session
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.redirect",
+                "params": {"session_id": "sid", "text": "wait, use SQLite"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["result"] == {"status": "queued", "text": "wait, use SQLite"}
+    assert session["queued_prompt"]["text"] == "wait, use SQLite"
+
+def test_session_redirect_rejects_when_idle_without_agent(monkeypatch):
+    # No live turn and no agent: nothing to redirect, and we must not queue a
+    # phantom turn — keep the explicit unsupported rejection.
+    session = _session(running=False)
+    session["agent"] = None
+    server._sessions["sid"] = session
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.redirect",
+                "params": {"session_id": "sid", "text": "hi"},
+            }
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert resp["error"]["code"] == 4010
+    assert session.get("queued_prompt") is None
+
+def test_session_info_includes_session_title(monkeypatch):
+    class _FakeDB:
+        pass
+
+    class _FakeSessions:
+        def get_title(self, key):
+            assert key == "session-key"
+            return "Dashboard title"
+
+    persistence = types.SimpleNamespace(sessions=_FakeSessions())
+    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
+    monkeypatch.setattr(
+        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, _FakeDB) else None))
+
+    info = server._session_info(
+        types.SimpleNamespace(tools=[], model="test/model", provider="openai-codex"),
+        {"session_key": "session-key", "history": []},
+    )
+
+    assert info["title"] == "Dashboard title"
+
+def test_session_info_reports_pending_model_switch(monkeypatch):
+    """A model queued mid-turn shows as the session's model in session.info, so
+    the end-of-turn settle doesn't blip the UI back to the still-live old model
+    before the switch applies at the next turn start."""
+    agent = types.SimpleNamespace(tools=[], model="old/model", provider="openai")
+    session = {
+        "session_key": "",
+        "history": [],
+        "pending_model_switch": {
+            "raw": "new/model --provider anthropic",
+            "display_model": "new/model",
+            "display_provider": "anthropic",
+        },
+    }
+
+    info = server._session_info(agent, session)
+    assert info["model"] == "new/model"
+    assert info["provider"] == "anthropic"
+
+    # With nothing queued the live agent model wins, as before.
+    session.pop("pending_model_switch")
+    assert server._session_info(agent, session)["model"] == "old/model"
+
+def test_session_info_includes_turn_started_at():
+    agent = types.SimpleNamespace(tools=[], model="", provider="")
+    session = {
+        "history": [],
+        "inflight_turn": {"started_at": 1_700_000_123.5},
+        "running": True,
+    }
+
+    assert server._session_info(agent, session)["turn_started_at"] == 1_700_000_123.5
+
+    session["inflight_turn"] = None
+    session["running"] = False
+    assert server._session_info(agent, session)["turn_started_at"] is None
+
+def test_session_undo_rejects_while_running():
+    """Fix for TUI silent-drop #1: /undo must not mutate history
+    while the agent is mid-turn — would either clobber the undo or
+    cause prompt.submit to silently drop the agent's response."""
+    server._sessions["sid"] = _session(
+        running=True,
+        history=[
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+    )
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+        )
+        assert resp.get("error"), "session.undo should reject while running"
+        assert resp["error"]["code"] == 4009
+        # History must be unchanged
+        assert len(server._sessions["sid"]["history"]) == 2
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_session_undo_allowed_when_idle():
+    """Regression guard: when not running, /undo still works."""
+    server._sessions["sid"] = _session(
+        running=False,
+        session_key="",
+        history=[
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+    )
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+        assert resp["result"]["removed"] == 2
+        assert server._sessions["sid"]["history"] == []
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_session_compress_rejects_while_running(monkeypatch):
+    server._sessions["sid"] = _session(running=True)
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.compress", "params": {"session_id": "sid"}}
+        )
+        assert resp.get("error")
+        assert resp["error"]["code"] == 4009
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_rollback_restore_rejects_full_history_while_running(monkeypatch):
+    """Full-history rollback must reject; file-scoped rollback still allowed."""
+    server._sessions["sid"] = _session(running=True)
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "rollback.restore",
+                "params": {"session_id": "sid", "hash": "abc"},
+            }
+        )
+        assert resp.get("error"), "full-history rollback should reject while running"
+        assert resp["error"]["code"] == 4009
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_history_version_mismatch_surfaces_warning(monkeypatch):
+    """Fix for TUI silent-drop #2: the defensive backstop at prompt.submit
+    must attach a 'warning' to message.complete when history was
+    mutated externally during the turn (instead of silently dropping
+    the agent's output)."""
+    # Agent bumps history_version itself mid-run to simulate an external
+    # mutation slipping past the guards.
+    session_ref = {"s": None}
+
+    class _RacyAgent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            # Simulate: something external bumped history_version
+            # while we were running.
+            with session_ref["s"]["history_lock"]:
+                session_ref["s"]["history_version"] += 1
+            return {
+                "final_response": "agent reply",
+                "messages": [{"role": "assistant", "content": "agent reply"}],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    server._sessions["sid"] = _session(agent=_RacyAgent())
+    session_ref["s"] = server._sessions["sid"]
+    emits: list[tuple] = []
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hi"},
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+
+        # History should NOT contain the agent's output (version mismatch)
+        assert server._sessions["sid"]["history"] == []
+
+        # message.complete must carry a 'warning' so the UI / operator
+        # knows the output was not persisted.
+        complete_calls = [a for a in emits if a[0] == "message.complete"]
+        assert len(complete_calls) == 1
+        _, _, payload = complete_calls[0]
+        assert "warning" in payload, (
+            "message.complete must include a 'warning' field on "
+            "history_version mismatch — otherwise the UI silently "
+            "shows output that was never persisted"
+        )
+        assert (
+            "not saved" in payload["warning"].lower()
+            or "changed" in payload["warning"].lower()
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_merges_on_model_switch_marker(monkeypatch):
+    """#76870: when a model-switch marker is the only history mutation during
+    a turn, the agent's output must be merged into the current history (which
+    now contains the marker) instead of being discarded.
+
+    This test covers BOTH cases:
+    - No prior marker in turn-start history (first switch in a session)
+    - Prior marker existed (every subsequent switch — the original PR #77274
+      fix was dead code here because _append_model_switch_marker strips the
+      old marker before appending the new one, producing a net-zero length
+      delta that the positional slice missed).
+    """
+    from tui_gateway.server import _MODEL_SWITCH_MARKER_PREFIX
+
+    session_ref = {"s": None}
+
+    def _make_marker(model: str) -> dict:
+        return {
+            "role": "user",
+            "content": f"{_MODEL_SWITCH_MARKER_PREFIX}{model}.]",
+            "display_kind": "model_switch",
+        }
+
+    class _MarkerAgent:
+        def __init__(self, new_history_state: list):
+            self._new_history_state = new_history_state
+
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            # Simulate _append_model_switch_marker: strip prior markers, append new one.
+            with session_ref["s"]["history_lock"]:
+                hist = session_ref["s"]["history"]
+                hist[:] = [h for h in hist if not _is_marker(h)]
+                hist.append(_make_marker("new-model"))
+                session_ref["s"]["history_version"] += 1
+            # result["messages"] = conversation_history + user msg + assistant reply
+            return {
+                "final_response": "agent reply",
+                "messages": list(conversation_history) + [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "agent reply"},
+                ],
+            }
+
+    def _is_marker(entry) -> bool:
+        from tui_gateway.server import _is_model_switch_marker
+        return _is_model_switch_marker(entry)
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    # Test both: no prior marker, and prior marker present
+    for label, prior_history in [
+        ("no prior marker", [{"role": "user", "content": "hello"}]),
+        ("with prior marker", [
+            {"role": "user", "content": "hello"},
+            _make_marker("old-model"),
+            {"role": "assistant", "content": "hi there"},
+        ]),
+    ]:
+        server._sessions["sid"] = _session(
+            agent=_MarkerAgent([]),
+            history=list(prior_history),
+        )
+        session_ref["s"] = server._sessions["sid"]
+        emits: list[tuple] = []
+        try:
+            monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+            monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+            monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+            monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
+
+            resp = server.handle_request(
+                {
+                    "id": "1",
+                    "method": "prompt.submit",
+                    "params": {"session_id": "sid", "text": "hi"},
+                }
+            )
+            assert resp.get("result"), f"[{label}] got error: {resp.get('error')}"
+
+            final_history = server._sessions["sid"]["history"]
+
+            # The agent's new messages must be present in the persisted history.
+            assistant_msgs = [
+                e for e in final_history
+                if isinstance(e, dict) and e.get("role") == "assistant"
+                and e.get("content") == "agent reply"
+            ]
+            assert len(assistant_msgs) == 1, (
+                f"[{label}] agent output was not merged into history "
+                f"(got {len(assistant_msgs)} assistant 'agent reply' messages)"
+            )
+
+            # The model-switch marker must be present.
+            markers = [e for e in final_history if _is_marker(e)]
+            assert len(markers) == 1, (
+                f"[{label}] expected exactly 1 model-switch marker, got {len(markers)}"
+            )
+            assert "new-model" in markers[0]["content"]
+
+            # No warning should be surfaced — the merge succeeded.
+            complete_calls = [a for a in emits if a[0] == "message.complete"]
+            assert len(complete_calls) == 1
+            _, _, payload = complete_calls[0]
+            assert "warning" not in payload, (
+                f"[{label}] merge path should not surface a warning"
+            )
+        finally:
+            server._sessions.pop("sid", None)
+
+def test_prompt_submit_merges_on_personality_pivot_marker(monkeypatch):
+    """A personality pivot injected mid-turn must merge like a model switch.
+
+    `/personality` applies immediately — there is no deferred queue for it the
+    way `pending_model_switch` defers a mid-turn model change — so choosing a
+    personality while a turn is running bumps `history_version` from the RPC
+    thread. The mid-turn reconciliation only recognized the model-switch
+    marker, so the pivot read as a genuine desync and the finished turn was
+    dropped from session history: the user saw the reply and it was never
+    stored (#82756).
+    """
+    session_ref: dict[str, dict | None] = {"s": None}
+
+    class _PivotAgent:
+        def run_conversation(
+            self, prompt, conversation_history=None, stream_callback=None, **_kwargs
+        ):
+            # Real injection point, mid-turn, exactly as the personality RPC
+            # would reach it from the other thread.
+            server._apply_personality_to_session(
+                "sid", session_ref["s"], "Answer tersely.", "terse"
+            )
+            return {
+                "final_response": "agent reply",
+                "messages": list(conversation_history)
+                + [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "agent reply"},
+                ],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    server._sessions["sid"] = _session(
+        agent=_PivotAgent(),
+        history=[{"role": "user", "content": "hello"}],
+    )
+    session_ref["s"] = server._sessions["sid"]
+    emits: list[tuple] = []
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_session_info", lambda *a, **k: {})
+        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hi"},
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+
+        final_history = server._sessions["sid"]["history"]
+
+        assistant_msgs = [
+            e
+            for e in final_history
+            if isinstance(e, dict)
+            and e.get("role") == "assistant"
+            and e.get("content") == "agent reply"
+        ]
+        assert len(assistant_msgs) == 1, (
+            "the personality pivot discarded the finished turn instead of "
+            f"merging it (got {len(assistant_msgs)} assistant replies)"
+        )
+
+        pivots = [
+            e
+            for e in final_history
+            if isinstance(e, dict) and e.get("display_kind") == "personality_switch"
+        ]
+        assert len(pivots) == 1, f"expected exactly 1 pivot, got {len(pivots)}"
+
+        complete_calls = [a for a in emits if a[0] == "message.complete"]
+        assert len(complete_calls) == 1
+        _, _, payload = complete_calls[0]
+        assert "warning" not in payload, "merge path should not surface a warning"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_sanitizes_bracketed_paste_before_agent(monkeypatch):
+    """prompt.submit must sanitize corrupted user text before run_conversation."""
+    captured: dict[str, str] = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            captured["prompt"] = prompt
+            return {
+                "final_response": "ok",
+                "messages": [{"role": "assistant", "content": "ok"}],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **kw):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    corrupted = "hello[" + "~[[e" * 8
+    server._sessions["sid"] = _session(agent=_Agent())
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda *a, **k: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda *a, **k: None)
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": corrupted},
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+        assert captured["prompt"] == "hello"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_history_version_match_persists_normally(monkeypatch):
+    """Regression guard: the backstop does not affect the happy path."""
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            return {
+                "final_response": "reply",
+                "messages": [{"role": "assistant", "content": "reply"}],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    server._sessions["sid"] = _session(agent=_Agent())
+    emits: list[tuple] = []
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hi"},
+            }
+        )
+        assert resp.get("result")
+
+        # History was written
+        assert server._sessions["sid"]["history"] == [
+            {"role": "assistant", "content": "reply"}
+        ]
+        assert server._sessions["sid"]["history_version"] == 1
+
+        # No warning should be attached
+        complete_calls = [a for a in emits if a[0] == "message.complete"]
+        assert len(complete_calls) == 1
+        _, _, payload = complete_calls[0]
+        assert "warning" not in payload
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_snapshots_history_after_pending_model_switch(monkeypatch):
+    marker = {"role": "user", "content": "[model switched]"}
+    seen = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, **_kwargs):
+            seen["history"] = conversation_history
+            return {
+                "final_response": "reply",
+                "messages": [
+                    *(conversation_history or []),
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "reply"},
+                ],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, **_kwargs):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    def _apply_pending(_sid, session):
+        with session["history_lock"]:
+            session["history"].append(marker)
+            session["history_version"] += 1
+
+    server._sessions["sid"] = _session(agent=_Agent())
+    server._sessions["sid"]["pending_model_switch"] = {"raw": "new-model"}
+    emits = []
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_apply_pending_model_switch", _apply_pending)
+        monkeypatch.setattr(server, "_sync_agent_model_with_config", lambda *_a: None)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda *_a: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: emits.append(a))
+
+        server.handle_request(
+            {"id": "1", "method": "prompt.submit", "params": {"session_id": "sid", "text": "hi"}}
+        )
+
+        assert seen["history"] == [marker]
+        assert server._sessions["sid"]["history"][-1] == {
+            "role": "assistant", "content": "reply"
+        }
+        complete = [a for a in emits if a[0] == "message.complete"]
+        assert "warning" not in complete[0][2]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_can_truncate_before_user_ordinal(monkeypatch):
+    """Desktop user-message edits should restart the turn from the edited user."""
+
+    seen = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            seen["prompt"] = prompt
+            seen["history"] = conversation_history
+            return {
+                "final_response": "edited reply",
+                "messages": [
+                    *(conversation_history or []),
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "edited reply"},
+                ],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    original_history = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "first reply"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "second reply"},
+    ]
+    server._sessions["sid"] = _session(agent=_Agent(), history=original_history)
+
+    class _StubDb:
+        def __init__(self):
+            self.replaced = []
+
+        def read_conversation(self, *_args, **_kwargs):
+            return ()
+
+        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
+            self.replaced.append((session_id, list(messages)))
+            return ReplaceResult(rows=())
+
+    stub_db = _StubDb()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: None)
+        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
+        _route_store(monkeypatch, messages=stub_db)
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "sid",
+                    "text": "edited second",
+                    "truncate_before_user_ordinal": 1,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+
+        assert seen["prompt"] == "edited second"
+        assert seen["history"] == original_history[:2]
+        assert server._sessions["sid"]["history"] == [
+            *original_history[:2],
+            {"role": "user", "content": "edited second"},
+            {"role": "assistant", "content": "edited reply"},
+        ]
+        assert server._sessions["sid"]["history_version"] == 2
+        assert stub_db.replaced == [("session-key", _written(original_history[:2]))]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_truncation_signals_busy_instead_of_queueing(monkeypatch):
+    """#113942: editing a message while the turn it belongs to is still running
+
+    must not be silently absorbed as a steered correction or a plain follow-up
+    queued to run AFTER the live turn — both would drop the truncation and
+    leave the original (un-edited) turn's reply intact, which reads to the
+    user as "my edit was rejected". It must surface as the same "session busy"
+    (4009) the desktop client's edit path already retries through (interrupt,
+    then poll) until the turn actually clears.
+    """
+    agent = types.SimpleNamespace()  # no redirect/steer support -> would fall to queue+interrupt
+    server._sessions["sid"] = _session(agent=agent, running=True)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "sid",
+                    "text": "edited while thinking",
+                    "truncate_before_user_ordinal": 0,
+                    "confirm_truncate": True,
+                    "confirm_empty_truncate": True,
+                },
+            }
+        )
+
+        assert resp.get("error", {}).get("code") == 4009
+        # The edit must not have been silently accepted as a queued follow-up.
+        assert server._sessions["sid"].get("queued_prompt") is None
+        assert server._sessions["sid"]["running"] is True
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_truncation_refuses_redirect_of_live_turn():
+    """The redirect-capable agent (the Desktop's normal case) is the branch that silently
+    absorbed the edit: `busy_input_mode=interrupt` turned the rewind into a mid-turn
+    redirect and left the un-edited transcript in place."""
+    redirected = []
+    agent = types.SimpleNamespace(
+        _supports_active_turn_redirect=True, redirect=lambda text: redirected.append(text) or True)
+    server._sessions["sid"] = _session(agent=agent, running=True, history=[{"role": "user", "content": "original"}])
+
+    try:
+        resp = server.handle_request({
+            "id": "1", "method": "prompt.submit",
+            "params": {"session_id": "sid", "text": "edited while thinking", "truncate_before_user_ordinal": 0,
+                       "confirm_truncate": True, "confirm_empty_truncate": True}})
+
+        assert resp.get("error", {}).get("code") == 4009
+        assert redirected == []
+        assert server._sessions["sid"]["history"] == [{"role": "user", "content": "original"}]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_refuses_turn_when_truncate_persist_fails(monkeypatch):
+    """If replace_messages fails during edit/regenerate truncate, do not run the turn.
+
+    Memory-first + fail-open left session['history'] short while state.db kept
+    the old tail. The agent flush then appends the new exchange on top of the
+    'undone' turns — durable zombie history. Write first; on failure leave
+    memory and DB unchanged and return 5008.
+    """
+    original_history = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "first reply"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "second reply"},
+    ]
+    sess = _session(history=list(original_history))
+    server._sessions["trunc-fail-sid"] = sess
+
+    class _FailDb:
+        def read_conversation(self, *_args, **_kwargs):
+            return ()
+
+        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(server, "_get_db", lambda: _FailDb())
+    _route_store(monkeypatch, messages=_FailDb())
+    monkeypatch.setattr(
+        server, "_start_inflight_turn", lambda *a, **k: pytest.fail("must not start a turn")
+    )
+    monkeypatch.setattr(
+        server, "_start_agent_build", lambda *a, **k: pytest.fail("must not start a turn")
+    )
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "trunc-fail-sid",
+                    "text": "edited second",
+                    "truncate_before_user_ordinal": 1,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert "error" in resp
+        assert resp["error"]["code"] == 5008
+        # Memory left intact — same list contents as before the refused cut.
+        assert sess["history"] == original_history
+        assert sess["history_version"] == 0
+        assert sess.get("running") is not True
+    finally:
+        server._sessions.pop("trunc-fail-sid", None)
+
+def test_prompt_submit_truncate_ordinal_skips_display_kind_rows(monkeypatch):
+    """truncate_before_user_ordinal must count only real user turns.
+
+    display_kind timeline rows (model_switch, async_delegation_complete, …)
+    are role=user but no client counts them as user turns. Without the
+    filter, a trailing marker shifts the ordinal so the wrong message is
+    targeted for truncation.
+    """
+
+    seen = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            seen["prompt"] = prompt
+            seen["history"] = conversation_history
+            return {
+                "final_response": "reply",
+                "messages": [
+                    *(conversation_history or []),
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "reply"},
+                ],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    original_history = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "first reply"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "second reply"},
+        {
+            "role": "user",
+            "content": "background agent finished",
+            "display_kind": "async_delegation_complete",
+        },
+    ]
+    server._sessions["sid"] = _session(agent=_Agent(), history=original_history)
+
+    class _StubDb:
+        def __init__(self):
+            self.replaced = []
+
+        def read_conversation(self, *_args, **_kwargs):
+            return ()
+
+        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
+            self.replaced.append((session_id, list(messages)))
+            return ReplaceResult(rows=())
+
+    stub_db = _StubDb()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: None)
+        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
+        _route_store(monkeypatch, messages=stub_db)
+
+        # ordinal=1 means "truncate before the 2nd-from-last real user turn"
+        # which is "first". The display_kind marker must NOT shift the ordinal.
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "sid",
+                    "text": "edited first",
+                    "truncate_before_user_ordinal": 1,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+
+        # With display_kind filter: user_indices = [0, 2] (indices of "first" and "second").
+        # ordinal=1 → user_indices[1] = 2, truncated = history[:2] = [first, first reply].
+        # Without the filter: user_indices = [0, 2, 4] (includes the marker),
+        # ordinal=1 → user_indices[1] = 2, same result by luck — but ordinal=0
+        # would truncate to history[:0] vs history[:0], and higher ordinals shift.
+        assert seen["history"] == original_history[:2], (
+            f"Expected truncation to first 2 messages, got {seen['history']}"
+        )
+        assert stub_db.replaced == [("session-key", _written(original_history[:2]))], (
+            f"Expected DB replace with first 2 messages, got {stub_db.replaced}"
+        )
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_truncate_translates_display_prefix_ordinal(monkeypatch):
+    """Full-lineage Desktop ordinals must truncate the tip segment (#82462).
+
+    After compression, session["history"] is the tip while display_history_prefix
+    still holds ancestor user turns the UI shows. A client ordinal that includes
+    those ancestors must map into the tip, not 4018.
+    """
+
+    seen = {}
+
+    class _Agent:
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            seen["prompt"] = prompt
+            seen["history"] = conversation_history
+            return {
+                "final_response": "edited reply",
+                "messages": [
+                    *(conversation_history or []),
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "edited reply"},
+                ],
+            }
+
+    class _ImmediateThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    tip_history = [
+        {"role": "user", "content": "post-compress A"},
+        {"role": "assistant", "content": "reply A"},
+        {"role": "user", "content": "post-compress B"},
+        {"role": "assistant", "content": "reply B"},
+    ]
+    display_prefix = [
+        {"role": "user", "content": "pre-compress 1"},
+        {"role": "assistant", "content": "pre reply 1"},
+        {"role": "user", "content": "pre-compress 2"},
+        {"role": "assistant", "content": "pre reply 2"},
+    ]
+    # Desktop lineage: pre1=0, pre2=1, postA=2, postB=3
+    desktop_ordinal_for_post_b = 3
+
+    server._sessions["sid"] = _session(
+        agent=_Agent(),
+        history=tip_history,
+        display_history_prefix=display_prefix,
+    )
+
+    class _StubDb:
+        def __init__(self):
+            self.replaced = []
+
+        def read_conversation(self, *_args, **_kwargs):
+            # Empty durable transcript: proves this ephemeral-style session
+            # may take the ordinal-only path past the durability gate.
+            return ()
+
+        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
+            assert reject_active_turn_lease is True
+            self.replaced.append((session_id, list(messages)))
+            return ReplaceResult(rows=())
+
+    stub_db = _StubDb()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
+        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
+        monkeypatch.setattr(server, "_emit", lambda *a: None)
+        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
+        _route_store(monkeypatch, messages=stub_db)
+
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "sid",
+                    "text": "edited post B",
+                    "truncate_before_user_ordinal": desktop_ordinal_for_post_b,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+        assert seen["prompt"] == "edited post B"
+        assert seen["history"] == tip_history[:2]
+        assert stub_db.replaced == [("session-key", _written(tip_history[:2]))]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_truncate_oor_includes_structured_user_turn_count(monkeypatch):
+    """4018 after compaction must carry recovery fields for Desktop (#82462)."""
+
+    tip_history = [
+        {"role": "user", "content": "post-compress A"},
+        {"role": "assistant", "content": "reply A"},
+    ]
+    display_prefix = [
+        {"role": "user", "content": "pre-compress 1"},
+        {"role": "assistant", "content": "pre reply 1"},
+    ]
+    # Ordinal 0 points at the ancestor prefix — not editable from the tip.
+    server._sessions["sid"] = _session(
+        history=tip_history,
+        display_history_prefix=display_prefix,
+    )
+
+    try:
+        monkeypatch.setattr(
+            server, "_start_inflight_turn", lambda *a, **k: pytest.fail("must not start a turn")
+        )
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "sid",
+                    "text": "edit ancestor",
+                    "truncate_before_user_ordinal": 0,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        err = resp.get("error") or {}
+        assert err.get("code") == 4018
+        data = err.get("data") or {}
+        assert data.get("user_turn_count") == 1
+        assert data.get("ordinal") == 0
+        assert data.get("segment_ordinal") == -1
+        assert data.get("prefix_user_count") == 1
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_prompt_submit_row_id_accepts_full_lineage_ordinal(monkeypatch):
+    """Desktop sends rowId + a full-lineage ordinal; both must agree (#82462).
+
+    After compression the client's visible-user ordinal counts the ancestor
+    prefix turns while the gateway resolves the row id tip-relative. The
+    reconcile cross-check must treat `tip_ordinal + prefix_user_count` as
+    agreement, not #82756 drift — and the cut stays aimed by the row id.
+    """
+    from agent.context_compressor import (
+        HISTORICAL_TASK_HEADING,
+        SUMMARY_PREFIX,
+        _SUMMARY_END_MARKER,
+    )
+
+    tip_history = [
+        {"_row_id": 501, "role": "user", "content": "post-compress A"},
+        {"_row_id": 502, "role": "assistant", "content": "reply A"},
+        {"_row_id": 503, "role": "user", "content": "post-compress B"},
+        {"_row_id": 504, "role": "assistant", "content": "reply B"},
+    ]
+    display_prefix = [
+        {"role": "user", "content": "pre-compress 1"},
+        {"role": "assistant", "content": "pre reply 1"},
+        {
+            # Legacy pure handoffs did not always carry display_kind=hidden.
+            # They are physically user rows but not visible/user-originated
+            # turns, so they must not shift the Desktop lineage ordinal.
+            "role": "user",
+            "content": (
+                f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n"
+                f"{_SUMMARY_END_MARKER}"
+            ),
+        },
+        {"role": "user", "content": "pre-compress 2"},
+        {"role": "assistant", "content": "pre reply 2"},
+    ]
+
+    replaced = []
+
+    class _FakeDB:
+        def replace_messages(
+            self,
+            key,
+            messages,
+            active_only=False,
+            archive_dropped=False,
+            reject_active_turn_lease=False,
+        ):
+            assert reject_active_turn_lease is True
+            replaced.append((key, list(messages)))
+
+    sess = _session(history=list(tip_history), display_history_prefix=display_prefix)
+    server._sessions["lineage-row-sid"] = sess
+    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
+    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "lineage-row-sid",
+                    "text": "edited post B",
+                    # Row id resolves to tip ordinal 1; the client counted the
+                    # 2 ancestor user turns, so its lineage ordinal is 3.
+                    "truncate_before_row_id": 503,
+                    "truncate_before_user_ordinal": 3,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert resp.get("error") is None, f"got error: {resp.get('error')}"
+        assert sess["history"] == tip_history[:2]
+    finally:
+        # Release the slot the first turn claimed, as _finalize_session does in
+        # production. Popping alone leaks the lease, and the second session below
+        # uses the same session_key -- so without this the test fences itself out
+        # of its own key and never reaches the mismatch it is checking.
+        server._release_active_session_slot(sess)
+        server._sessions.pop("lineage-row-sid", None)
+
+    # A genuinely stale ordinal (matches neither the tip space nor the
+    # lineage space) must still refuse with the #82756 mismatch.
+    sess2 = _session(history=list(tip_history), display_history_prefix=display_prefix)
+    server._sessions["lineage-row-sid-2"] = sess2
+    monkeypatch.setattr(
+        server, "_start_agent_build", lambda *a, **k: pytest.fail("must not start a turn")
+    )
+    try:
+        resp = server.handle_request(
+            {
+                "id": "2",
+                "method": "prompt.submit",
+                "params": {
+                    "session_id": "lineage-row-sid-2",
+                    "text": "edited post B",
+                    "truncate_before_row_id": 503,
+                    "truncate_before_user_ordinal": 2,
+                    "confirm_truncate": True,
+                },
+            }
+        )
+        assert resp.get("error") is not None
+        assert resp["error"]["code"] == 4030
+    finally:
+        server._release_active_session_slot(sess2)
+        server._sessions.pop("lineage-row-sid-2", None)
+
+def _open_request(sid, method="clarify"):
+    from tui_gateway import server_requests
+    req = server_requests.ServerRequest(sid, method, {})
+    with server_requests._lock:
+        server_requests._open[req.id] = req
+    return req
+
+def test_interrupt_only_clears_own_session_pending():
+    """session.interrupt on session A withdraws A's open server→client requests (a request.cancel each)
+    and must NOT touch session B's — otherwise B's clarify/sudo/secret prompt silently resolves as if
+    the user cancelled it."""
+    import types
+    from tui_gateway import server_requests
+
+    session_a = _session()
+    session_a["agent"] = types.SimpleNamespace(interrupt=lambda: None)
+    session_b = _session()
+    session_b["agent"] = types.SimpleNamespace(interrupt=lambda: None)
+    server._sessions["sid_a"] = session_a
+    server._sessions["sid_b"] = session_b
+    req_a1, req_a2, req_b = _open_request("sid_a"), _open_request("sid_a", "sudo"), _open_request("sid_b")
+
+    try:
+        resp = server.handle_request({"id": "1", "method": "session.interrupt", "params": {"session_id": "sid_a"}})
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+
+        assert req_a1.event.is_set() and req_a2.event.is_set() and not req_a1.answered
+        assert not req_b.event.is_set(), (
+            "CRITICAL: session.interrupt on sid_a released a prompt belonging to sid_b")
+        assert server_requests.open_requests("sid_a") == []
+        assert [r["id"] for r in server_requests.open_requests("sid_b")] == [req_b.id]
+    finally:
+        server._sessions.pop("sid_a", None)
+        server._sessions.pop("sid_b", None)
+        server_requests.reset_for_tests()
+
+def _wake_lease_double():
+    """Owner-gated pause/resume stand-in: only the lease holder can re-arm."""
+    from speech.wake_word import listener as wake_word
+
+    state = {"lease": None, "paused": False, "resumed": []}
+
+    def pause_listening(*, owner):
+        if state["lease"] is not owner:
+            return False
+        state["paused"] = True
+        return True
+
+    def resume_listening(*, owner):
+        if state["lease"] is not owner:
+            return False
+        state["paused"] = False
+        state["resumed"].append(owner)
+        return True
+
+    return wake_word, state, pause_listening, resume_listening
+
+def test_accepted_interrupt_resumes_wake_mismatch_does_not(monkeypatch):
+    """An accepted interrupt re-arms the caller's paused detector; a hosted-task mismatch does not."""
+    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
+    owner = types.SimpleNamespace(_closed=False)
+    state["lease"] = owner
+    session = _session(
+        agent=types.SimpleNamespace(interrupt=lambda: None),
+        running=True,
+        _hosted_room_task={"task_id": "active"},
+    )
+    server._sessions["sid"] = session
+    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
+    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
+    monkeypatch.setattr(server, "_voice_wake_owner", None)
+    try:
+        paused = _dispatch_sync(
+            {"id": "pause", "method": "wake.pause", "params": {}}, transport=owner
+        )
+        mismatch = _dispatch_sync(
+            {
+                "id": "mismatch",
+                "method": "session.interrupt",
+                "params": {"session_id": "sid", "expected_hosted_task_id": "stale"},
+            },
+            transport=owner,
+        )
+        assert paused["result"]["paused"] is True
+        assert mismatch["result"] == {"status": "not_interrupted", "interrupted": False}
+        assert state["paused"] is True
+        assert state["resumed"] == []
+
+        accepted = _dispatch_sync(
+            {"id": "ok", "method": "session.interrupt", "params": {"session_id": "sid"}},
+            transport=owner,
+        )
+        assert accepted.get("result", {}).get("status") == "interrupted"
+        assert state == {"lease": owner, "paused": False, "resumed": [owner]}
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_interrupt_error_after_tts_stop_still_resumes_wake(monkeypatch):
+    """TTS is cut before session lookup and the compute-host call; a later error must still re-arm."""
+    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
+    owner = types.SimpleNamespace(_closed=False)
+    state["lease"] = owner
+    session = _session(agent=types.SimpleNamespace(interrupt=lambda: None), running=True)
+    server._sessions["sid"] = session
+    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
+    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
+    monkeypatch.setattr(server, "_voice_wake_owner", None)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+
+    def _host_failed(*_args, **_kwargs):
+        raise RuntimeError("host failed")
+
+    monkeypatch.setattr(server, "_interrupt_session_turn", _host_failed)
+    try:
+        paused = _dispatch_sync(
+            {"id": "pause", "method": "wake.pause", "params": {}}, transport=owner
+        )
+        missing = _dispatch_sync(
+            {"id": "missing", "method": "session.interrupt", "params": {"session_id": "gone"}},
+            transport=owner,
+        )
+        assert paused["result"]["paused"] is True
+        assert missing["error"]["code"] == 4001
+        assert state["paused"] is False
+        assert state["resumed"] == [owner]
+
+        _dispatch_sync({"id": "pause-2", "method": "wake.pause", "params": {}}, transport=owner)
+        failed = _dispatch_sync(
+            {"id": "host", "method": "session.interrupt", "params": {"session_id": "sid"}},
+            transport=owner,
+        )
+        assert failed["result"] == {"status": "interrupted", "turn_isolation": True}
+        assert state["paused"] is False
+        assert state["resumed"] == [owner, owner]
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_interrupt_resumes_voice_wake_owner_not_a_foreign_lease(monkeypatch):
+    """Interrupt resumes a voice-owned pause even when the caller differs, and leaves a foreign lease paused."""
+    wake_word, state, pause_listening, resume_listening = _wake_lease_double()
+    voice_owner = types.SimpleNamespace(_closed=False, role="voice")
+    caller = types.SimpleNamespace(_closed=False, role="caller")
+    foreign = types.SimpleNamespace(_closed=False, role="foreign")
+    state["lease"] = voice_owner
+    session = _session(agent=types.SimpleNamespace(interrupt=lambda: None), running=True)
+    server._sessions["sid"] = session
+    monkeypatch.setattr(wake_word, "pause_listening", pause_listening)
+    monkeypatch.setattr(wake_word, "resume_listening", resume_listening)
+    monkeypatch.setattr(server, "_voice_wake_owner", voice_owner)
+    try:
+        paused = _dispatch_sync(
+            {"id": "pause", "method": "wake.pause", "params": {}}, transport=voice_owner
+        )
+        accepted = _dispatch_sync(
+            {"id": "ok", "method": "session.interrupt", "params": {"session_id": "sid"}},
+            transport=caller,
+        )
+        assert paused["result"]["paused"] is True
+        assert accepted.get("result", {}).get("status") == "interrupted"
+        assert state["paused"] is False
+        assert any(item is voice_owner for item in state["resumed"])
+        assert all(item is not caller for item in state["resumed"])
+
+        state["lease"] = foreign
+        state["paused"] = True
+        state["resumed"] = []
+        monkeypatch.setattr(server, "_voice_wake_owner", None)
+        foreign_held = _dispatch_sync(
+            {"id": "foreign", "method": "session.interrupt", "params": {"session_id": "sid"}},
+            transport=caller,
+        )
+        assert foreign_held.get("result", {}).get("status") == "interrupted"
+        assert state["paused"] is True
+        assert state["resumed"] == []
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_run_prompt_submit_registers_turn_thread_for_interrupt(monkeypatch):
+    """_run_prompt_submit must expose the actual turn thread to session.interrupt.
+
+    prompt.submit's outer wrapper only waits for agent initialization, then
+    _run_prompt_submit starts the real conversation thread. If the session keeps
+    the wrapper thread handle, stop/esc sees a dead thread and never calls
+    agent.interrupt() on the live turn.
+    """
+    calls = {"interrupted": False, "started": False}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+
+        def start(self):
+            calls["started"] = True
+
+        def is_alive(self):
+            return True
+
+    agent = types.SimpleNamespace(
+        interrupt=lambda: calls.__setitem__("interrupted", True),
+        run_conversation=lambda *args, **kwargs: {},
+    )
+    session = _session(agent=agent, running=True)
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+
+        server._run_prompt_submit("1", "sid", session, "hello")
+
+        assert session.get("_run_thread") is not None
+        resp = server.handle_request(
+            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
+        )
+
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+        assert calls["interrupted"] is True
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_interrupt_drops_queued_prompt_for_session():
+    """Explicit stop cancels a queued next turn instead of auto-draining it."""
+    calls = {"interrupted": False}
+
+    class _LiveThread:
+        def is_alive(self):
+            return True
+
+    session = _session(
+        agent=types.SimpleNamespace(
+            interrupt=lambda: calls.__setitem__("interrupted", True)
+        ),
+        running=True,
+        queued_prompt={"text": "next prompt", "transport": None},
+        queued_prompts=[{"text": "later prompt", "image_paths": ["/tmp/later.png"], "transport": None}],
+        _run_thread=_LiveThread(),
+    )
+    server._sessions["sid"] = session
+
+    try:
+        resp = server.handle_request(
+            {"id": "1", "method": "session.interrupt", "params": {"session_id": "sid"}}
+        )
+
+        assert resp.get("result"), f"got error: {resp.get('error')}"
+        assert calls["interrupted"] is True
+        assert session.get("queued_prompt") is None
+        assert session.get("queued_prompts") is None
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_interrupt_before_agent_ready_prevents_late_turn_start(monkeypatch):
+    """Stop during lazy agent startup must not start the turn after init finishes."""
+    threads = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    session = _session()
+    session["agent"] = None
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
+        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hello"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+        assert session["running"] is True
+        turn_thread(session, threads)  # exactly one turn thread was started
+
+        stop = server.handle_request(
+            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
+        )
+        assert stop.get("result"), f"got error: {stop.get('error')}"
+
+        turn_thread(session, threads).target()
+
+        assert calls["run_prompt"] == 0
+        assert session["running"] is False
+        assert session.get("inflight_turn") is None
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_cancelled_turn_before_agent_ready_emits_error_event(monkeypatch):
+    """A turn cancelled during lazy agent startup must surface an error event.
+
+    Sibling of test_interrupt_before_agent_ready_prevents_late_turn_start: that
+    test only asserts `_run_prompt_submit` is skipped, mocking `_emit` to a
+    no-op so it cannot catch a silent drop. This test captures `_emit` and
+    asserts the client receives an `error` event with a human-readable message,
+    so the Desktop composer can show feedback instead of hanging on a
+    `{"status":"streaming"}` reply that never produces a turn (issue #63078
+    server-side half).
+    """
+    threads = []
+    emitted = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    session = _session()
+    session["agent"] = None
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
+        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hello"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+        assert session["running"] is True
+
+        # User hits Stop while the agent is still building.
+        stop = server.handle_request(
+            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
+        )
+        assert stop.get("result"), f"got error: {stop.get('error')}"
+        assert session.get("_turn_cancel_requested") is True
+
+        # The deferred run thread now wakes up; without the emit it would bail
+        # silently and the Desktop would never learn the turn was dropped.
+        turn_thread(session, threads).target()
+
+        assert calls["run_prompt"] == 0
+        assert session["running"] is False
+        assert session.get("inflight_turn") is None
+        # Exactly one error event addressed to this session.
+        error_events = [e for e in emitted if e and len(e) >= 2 and e[0] == "error" and e[1] == "sid"]
+        assert len(error_events) == 1, f"expected one error event, got: {emitted}"
+        msg = error_events[0][2].get("message", "")
+        assert "cancelled" in msg.lower(), f"unexpected message: {msg}"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_session_not_running_before_agent_ready_emits_error_event(monkeypatch):
+    """When `running` is cleared by something other than an explicit interrupt
+    (e.g. a concurrent session.create race that resets the flag), the deferred
+    run thread must still emit an error event rather than disappearing silently.
+    """
+    threads = []
+    emitted = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    session = _session()
+    session["agent"] = None
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
+        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "hello"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+        assert session["running"] is True
+
+        # Simulate a concurrent path clearing `running` without setting the
+        # cancel flag (the other branch of the guard).
+        with session["history_lock"]:
+            session["running"] = False
+
+        turn_thread(session, threads).target()
+
+        assert calls["run_prompt"] == 0
+        assert session.get("inflight_turn") is None
+        error_events = [e for e in emitted if e and len(e) >= 2 and e[0] == "error" and e[1] == "sid"]
+        assert len(error_events) == 1, f"expected one error event, got: {emitted}"
+        msg = error_events[0][2].get("message", "")
+        assert msg.strip(), f"empty error message: {emitted}"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_slow_agent_build_delivers_prompt_instead_of_timing_out(monkeypatch):
+    """#63078 server-side half: a deferred build slower than the old 30s
+    ``_wait_agent`` cliff must NOT eat the first message. The patient wait
+    keeps the pending prompt attached and delivers it as soon as the
+    still-running build completes."""
+    threads = []
+    emitted = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    ready = threading.Event()
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    server._sessions["sid"] = session
+
+    # The build "completes" only after the wait loop has already gone through
+    # several empty slices — i.e. well past what a single fixed-timeout wait
+    # slice would tolerate.
+    slices = {"n": 0}
+
+    class _SlowReady:
+        def wait(self, timeout=None):
+            slices["n"] += 1
+            if slices["n"] >= 3:
+                ready.set()
+                session["agent"] = types.SimpleNamespace()
+                return True
+            return False
+
+        def is_set(self):
+            return ready.is_set()
+
+    session["agent_ready"] = _SlowReady()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "first message"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+
+        turn_thread(session, threads).target()
+
+        # The message was DELIVERED, not dropped, and no error event fired.
+        assert calls["run_prompt"] == 1
+        error_events = [e for e in emitted if e and e[0] == "error"]
+        assert not error_events, f"unexpected error events: {error_events}"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_slow_agent_build_emits_keyed_progress_notice(monkeypatch):
+    """Past the slow threshold the patient wait must tell the user once
+    (keyed notification.show) and clear the notice when the build lands —
+    a long wait is acceptable, a silent one is not."""
+    threads = []
+    emitted = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    ready = threading.Event()
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    server._sessions["sid"] = session
+
+    slices = {"n": 0}
+
+    class _SlowReady:
+        def wait(self, timeout=None):
+            slices["n"] += 1
+            if slices["n"] >= 3:
+                ready.set()
+                session["agent"] = types.SimpleNamespace()
+                return True
+            return False
+
+        def is_set(self):
+            return ready.is_set()
+
+    session["agent_ready"] = _SlowReady()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        # Every wait slice lands past the slow threshold.
+        monkeypatch.setattr(server, "_AGENT_BUILD_SLOW_NOTICE_AFTER", 0.0)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "first message"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+
+        turn_thread(session, threads).target()
+
+        assert calls["run_prompt"] == 1
+        shows = [e for e in emitted if e and e[0] == "notification.show" and e[1] == "sid"]
+        clears = [e for e in emitted if e and e[0] == "notification.clear" and e[1] == "sid"]
+        # Exactly one keyed notice, replaced-in-place semantics, then cleared.
+        assert len(shows) == 1, f"expected one slow-build notice, got: {shows}"
+        assert shows[0][2].get("key") == server._AGENT_BUILD_SLOW_NOTICE_KEY
+        assert len(clears) == 1 and clears[0][2].get("key") == server._AGENT_BUILD_SLOW_NOTICE_KEY
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_agent_build_failure_surfaces_error_and_drops_turn(monkeypatch):
+    """When the build itself FAILS (agent_error set when ready fires), the
+    prompt must not run and the failure must reach the client as a visible
+    error event — never a silent drop.
+
+    prompt.submit retries a completed failed build once (fresh provider
+    resolution un-wedges sessions whose failure cause was fixed), so the
+    build stub here is a faithful failing build: it sets agent_error and
+    fires the session's CURRENT ready event (the retry installs a new one).
+    A no-op stub would leave that event unset and hang the patient wait."""
+    threads = []
+    emitted = []
+    calls = {"run_prompt": 0}
+
+    class _FakeThread:
+        def __init__(self, target=None, daemon=None, **_thread_options):
+            self.target = target
+            threads.append(self)
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return True
+
+    ready = threading.Event()
+    ready.set()  # build finished...
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    session["agent_error"] = "No LLM provider configured"  # ...but failed
+    server._sessions["sid"] = session
+
+    def _failing_build(sid, session):
+        session["agent_error"] = "No LLM provider configured"
+        session["agent_ready"].set()
+
+    try:
+        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
+        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
+        monkeypatch.setattr(server, "_start_agent_build", _failing_build)
+        monkeypatch.setattr(
+            server,
+            "_run_prompt_submit",
+            lambda *args, **kwargs: calls.__setitem__(
+                "run_prompt", calls["run_prompt"] + 1
+            ),
+        )
+
+        submit = server.handle_request(
+            {
+                "id": "1",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid", "text": "first message"},
+            }
+        )
+        assert submit.get("result"), f"got error: {submit.get('error')}"
+
+        turn_thread(session, threads).target()
+
+        assert calls["run_prompt"] == 0
+        assert session["running"] is False
+        # #71184 upgraded failure delivery from a bare "error" event to a
+        # terminal message.complete frame (status=error, recoverable) so
+        # failed turns are retained as replayable inflight snapshots. The
+        # contract this test pins is unchanged: the build failure must reach
+        # the client VISIBLY — never a silent drop.
+        failure_frames = [
+            e
+            for e in emitted
+            if e
+            and e[0] in ("error", "message.complete")
+            and e[1] == "sid"
+            and (
+                "No LLM provider configured" in str(e[2].get("message", ""))
+                or "No LLM provider configured" in str(e[2].get("error", ""))
+                or "No LLM provider configured" in str(e[2].get("text", ""))
+            )
+        ]
+        assert len(failure_frames) == 1, f"expected one visible failure frame, got: {emitted}"
+        frame = failure_frames[0]
+        if frame[0] == "message.complete":
+            assert frame[2].get("status") == "error"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_dead_build_thread_fails_fast_not_full_cap(monkeypatch):
+    """A build thread that died without setting agent_ready means the build
+    died hard — the waiter must fail promptly with a visible error instead of
+    sitting out the full wait cap on a corpse."""
+    emitted = []
+
+    class _DeadThread:
+        def is_alive(self):
+            return False
+
+    ready = threading.Event()  # never set
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    session["running"] = True
+    session["_agent_build_thread"] = _DeadThread()
+    session["agent_error"] = "agent init failed: boom"
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: emitted.append(args))
+        # Short slices so the test is fast; the dead-thread check fires on the
+        # first empty slice, far below the cap.
+        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
+
+        start = time.monotonic()
+        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
+        elapsed = time.monotonic() - start
+
+        assert err is not None
+        assert "boom" in (err.get("error") or {}).get("message", "")
+        assert elapsed < 5.0, f"dead-thread detection took {elapsed:.1f}s"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_wait_agent_for_prompt_honors_cancel_mid_wait(monkeypatch):
+    """A cancel arriving during the patient wait must end it promptly and
+    return None (the caller's cancel branch owns the user-visible event)."""
+    ready = threading.Event()  # never set
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    session["running"] = True
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
+
+        def cancel_soon():
+            time.sleep(0.05)
+            with session["history_lock"]:
+                session["_turn_cancel_requested"] = True
+
+        canceller = threading.Thread(target=cancel_soon)
+        canceller.start()
+        start = time.monotonic()
+        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
+        elapsed = time.monotonic() - start
+        canceller.join()
+
+        assert err is None
+        assert elapsed < 5.0, f"cancel honored only after {elapsed:.1f}s"
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_agent_build_wait_cap_config_override(monkeypatch):
+    """agent.build_wait_timeout in config.yaml overrides the default cap;
+    invalid/absent values fall back to 600s."""
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": 90}})
+    assert server._agent_build_wait_cap() == 90.0
+
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {}})
+    default_cap = server._agent_build_wait_cap()
+    assert default_cap > 0 and default_cap != 90.0
+
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": 0}})
+    assert server._agent_build_wait_cap() == default_cap
+
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"build_wait_timeout": "nonsense"}})
+    assert server._agent_build_wait_cap() == default_cap
+
+def test_wait_agent_for_prompt_expires_at_cap(monkeypatch):
+    """A genuinely hung build (thread alive, never ready) still fails at the
+    bounded cap with a message that tells the user their text was not sent."""
+    class _AliveThread:
+        def is_alive(self):
+            return True
+
+    ready = threading.Event()  # never set
+    session = _session(agent_ready=ready)
+    session["agent"] = None
+    session["running"] = True
+    session["_agent_build_thread"] = _AliveThread()
+    server._sessions["sid"] = session
+
+    try:
+        monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.01)
+        monkeypatch.setattr(server, "_agent_build_wait_cap", lambda: 0.05)
+
+        err = server._wait_agent_for_prompt(session, "rid-1", "sid")
+
+        assert err is not None
+        message = (err.get("error") or {}).get("message", "")
+        assert "timed out" in message and "was not sent" in message
+    finally:
+        server._sessions.pop("sid", None)
+
+def test_clear_pending_without_sid_clears_all():
+    """_clear_pending(None) is the process-exit path — every open request is withdrawn, and a response for
+    a withdrawn id is dropped quietly (no error frame back to the client)."""
+    from tui_gateway import server_requests
+    reqs = [_open_request("sid-x"), _open_request("sid-y", "sudo")]
+    try:
+        server._clear_pending(None)
+        assert all(r.event.is_set() and not r.answered for r in reqs)
+        assert server.dispatch({"jsonrpc": "2.0", "id": reqs[0].id, "result": {"answer": "late"}}) is None
+    finally:
+        server_requests.reset_for_tests()
+
 def test_session_list_honors_params_profile_opens_profile_db(monkeypatch, tmp_path):
     """Issue #62503: session.list must read the profile's state.db, not launch."""
     profile_home = tmp_path / "profiles" / "mlperf"
@@ -15708,7 +15662,6 @@ def test_session_list_honors_params_profile_opens_profile_db(monkeypatch, tmp_pa
     assert str(seen.get("db_path")).endswith("state.db")
     assert seen.get("closed") is True
 
-
 def test_session_most_recent_honors_params_profile(monkeypatch, tmp_path):
     """Issue #62503: session.most_recent must not return the launch profile tip."""
     profile_home = tmp_path / "profiles" / "mlperf"
@@ -15747,7 +15700,6 @@ def test_session_most_recent_honors_params_profile(monkeypatch, tmp_path):
         }
     )
     assert resp["result"]["session_id"] == "ml-tip"
-
 
 def test_handoff_request_uses_session_profile_home(monkeypatch, tmp_path):
     """Handoff validation must read the owning session's gateway config."""
@@ -15816,7 +15768,6 @@ def test_handoff_request_uses_session_profile_home(monkeypatch, tmp_path):
     assert seen_homes == [profile_home]
     assert get_hermes_home() != profile_home
 
-
 def test_session_create_reports_requested_profile_name(monkeypatch, tmp_path):
     """Issue #62503: session.create info.profile_name must not always be launch."""
     profile_home = tmp_path / "profiles" / "mlperf"
@@ -15843,7 +15794,6 @@ def test_session_create_reports_requested_profile_name(monkeypatch, tmp_path):
         assert server._sessions[sid]["profile_home"] == str(profile_home)
     finally:
         _clear()
-
 
 def test_session_title_uses_session_profile_db_not_launch(monkeypatch, tmp_path):
     """session.title on a non-launch profile session must not touch launch DB."""
@@ -15920,7 +15870,6 @@ def test_session_title_uses_session_profile_db_not_launch(monkeypatch, tmp_path)
     finally:
         server._sessions.pop("sid", None)
 
-
 def test_session_history_uses_session_profile_db(monkeypatch, tmp_path):
     """session.history must read durable messages from the profile state.db."""
     profile_home = tmp_path / "profiles" / "mlperf"
@@ -15968,7 +15917,6 @@ def test_session_history_uses_session_profile_db(monkeypatch, tmp_path):
     finally:
         server._sessions.pop("sid", None)
 
-
 def test_session_history_ships_durable_row_ids(monkeypatch):
     """session.history must request row-id stamps — clients resolve truncation
     targets by content against this projection (#87059 client half)."""
@@ -16004,7 +15952,6 @@ def test_session_history_ships_durable_row_ids(monkeypatch):
         assert user_rows and user_rows[0].get("row_id") == 41
     finally:
         server._sessions.pop("rowid-hist-sid", None)
-
 
 def test_session_status_uses_session_profile_db(monkeypatch, tmp_path):
     """session.status must load meta from the session profile state.db."""
@@ -16051,7 +15998,6 @@ def test_session_status_uses_session_profile_db(monkeypatch, tmp_path):
         assert seen.get("launch") is None
     finally:
         server._sessions.pop("sid", None)
-
 
 def test_teardown_ends_session_in_profile_db(monkeypatch, tmp_path):
     """_teardown_session must end_session on the profile store, not launch."""
@@ -16104,7 +16050,6 @@ def test_teardown_ends_session_in_profile_db(monkeypatch, tmp_path):
     assert seen.get("launch_end") is None
     assert seen.get("launch") is None
     assert str(seen.get("db_path")).endswith("state.db")
-
 
 def test_session_branch_writes_to_parent_profile_db(monkeypatch, tmp_path):
     """session.branch must copy history into the parent's profile state.db."""
@@ -16228,7 +16173,6 @@ def test_session_branch_writes_to_parent_profile_db(monkeypatch, tmp_path):
         for k in list(server._sessions):
             server._sessions.pop(k, None)
 
-
 def test_session_create_persists_seeded_branch_child(monkeypatch):
     """A desktop branch (session.create with parent_session_id + seeded
     messages) must persist its row + transcript immediately (#93959).
@@ -16330,7 +16274,6 @@ def test_session_create_persists_seeded_branch_child(monkeypatch):
 
     server._sessions.pop(runtime_sid, None)
 
-
 def test_session_branch_stored_copies_parent_history_without_returning_transcript(monkeypatch):
     """Whole-session desktop branches read the parent in the gateway, not in the renderer."""
 
@@ -16386,7 +16329,6 @@ def test_session_branch_stored_copies_parent_history_without_returning_transcrip
     assert resp["result"].get("messages_omitted") is True
     assert "messages" not in resp["result"]
 
-
 def test_session_create_branch_seed_failure_does_not_break_create(monkeypatch):
     """Best-effort persistence: a broken DB must not fail session.create."""
 
@@ -16434,7 +16376,6 @@ def test_session_create_branch_seed_failure_does_not_break_create(monkeypatch):
     assert "result" in resp
 
     server._sessions.pop(resp["result"]["stored_session_id"], None)
-
 
 def test_session_create_seed_failure_after_row_compensates(monkeypatch):
     """Partial-failure compensation (#93959 review): if the row commits but
@@ -16513,7 +16454,6 @@ def test_session_create_seed_failure_after_row_compensates(monkeypatch):
 
     server._sessions.pop(runtime_sid, None)
 
-
 def test_session_create_seed_disk_full_keeps_row_for_retry(monkeypatch):
     """Disk-full is NOT compensated: the row stays (deleting data on a full
     disk can make things worse), create still succeeds, and the failure is
@@ -16579,7 +16519,6 @@ def test_session_create_seed_disk_full_keeps_row_for_retry(monkeypatch):
     assert warnings
 
     server._sessions.pop(resp["result"]["stored_session_id"], None)
-
 
 def test_session_create_without_parent_still_defers_row(monkeypatch):
     """Plain drafts keep the lazy-row contract: no parent + no explicit branch
@@ -16718,7 +16657,6 @@ def test_session_branch_installs_parent_profile_secret_scope(monkeypatch, tmp_pa
         for k in list(server._sessions):
             server._sessions.pop(k, None)
 
-
 def test_session_branch_uses_persisted_display_history_after_compaction(monkeypatch, tmp_path):
     """A live branch must copy the complete visible transcript, not the compacted model tail."""
     profile_home = tmp_path / "profiles" / "mlperf"
@@ -16851,12 +16789,6 @@ def test_session_branch_uses_persisted_display_history_after_compaction(monkeypa
         for key in list(server._sessions):
             server._sessions.pop(key, None)
 
-
-# --------------------------------------------------------------------------
-# model.options — curated-list parity with `hermes model` and classic /model
-# --------------------------------------------------------------------------
-
-
 def test_model_options_does_not_overwrite_curated_models(monkeypatch):
     """The TUI model.options handler must surface the same curated model
     list as `hermes model` and the classic CLI /model picker.
@@ -16907,7 +16839,6 @@ def test_model_options_does_not_overwrite_curated_models(monkeypatch):
     # Handler must not consult the live catalog — curated is the truth.
     live_fetch.assert_not_called()
 
-
 def test_model_options_propagates_list_exception(monkeypatch):
     """If list_authenticated_providers itself raises, surface as an RPC
     error rather than swallowing to a blank picker."""
@@ -16924,7 +16855,6 @@ def test_model_options_propagates_list_exception(monkeypatch):
     assert "error" in resp
     assert resp["error"]["code"] == 5033
     assert "catalog blew up" in resp["error"]["message"]
-
 
 def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypatch):
     from hermes_cli.inventory import ConfigContext
@@ -16992,7 +16922,6 @@ def test_model_options_preserves_canonical_custom_row_after_agent_init(monkeypat
         "custom:local-ollama"
     ]
 
-
 def test_model_save_key_uses_credential_lifecycle_and_picker_context(monkeypatch):
     env_var = "TEST_PROVIDER_API_KEY"
     agent = object()
@@ -17043,7 +16972,6 @@ def test_model_save_key_uses_credential_lifecycle_and_picker_context(monkeypatch
     assert resp["result"]["provider"] == {**provider, "authenticated": True}
     save_credential.assert_called_once_with(env_var, fake_key)
 
-
 def test_model_save_key_reconciles_the_launch_profiles_stale_setup_record(monkeypatch, tmp_path):
     """The gated picker's own chat waits on ``setup.status``, which answers from the boot record:
     a key saved for the launch profile must flip a ``False`` record (+ ``setup.ready``) at once;
@@ -17079,12 +17007,6 @@ def test_model_save_key_reconciles_the_launch_profiles_stale_setup_record(monkey
         assert broadcasts == [record]
     finally:
         fb.reset_for_tests()
-
-
-# ---------------------------------------------------------------------------
-# prompt.submit — auto-title
-# ---------------------------------------------------------------------------
-
 
 def test_prompt_submit_releases_old_history_before_heap_trim(monkeypatch, tmp_path):
     """The post-turn heap trim must run after the turn's pre-turn history snapshots are dropped:
@@ -17138,17 +17060,6 @@ def test_prompt_submit_releases_old_history_before_heap_trim(monkeypatch, tmp_pa
         assert observed["alive_at_trim"] is False, "a pre-turn history snapshot survived to the heap trim"
     finally:
         server._sessions.pop("sid_trim", None)
-
-
-class _ImmediateThread:
-    """Runs the target callable synchronously so assertions can follow."""
-
-    def __init__(self, target=None, daemon=None, **_thread_options):
-        self._target = target
-
-    def start(self):
-        self._target()
-
 
 def test_prompt_submit_wires_live_title_rename_callback(monkeypatch):
     """The gateway hands the agent a hook so a new title repaints the sidebar.
@@ -17209,7 +17120,6 @@ def test_prompt_submit_wires_live_title_rename_callback(monkeypatch):
         {"session_id": "session-key", "title": "Founding of Rome"},
     ) in emitted
 
-
 def test_prompt_submit_surfaces_backend_error_as_visible_text(monkeypatch):
     """When the backend fails with no visible response (e.g. invalid model slug
     → provider 4xx), the TUI must surface result['error'] as visible text
@@ -17255,7 +17165,6 @@ def test_prompt_submit_surfaces_backend_error_as_visible_text(monkeypatch):
     assert "invalid model id 'kimi-k2.6'" in text
     assert payload.get("error") == "HTTP 400: invalid model id 'kimi-k2.6'"
 
-
 def test_prompt_submit_preserves_empty_response_without_error(monkeypatch):
     """An empty final_response with NO backend error must stay empty — do not
     synthesize an error string. Preserves the existing None/empty-sentinel
@@ -17299,10 +17208,6 @@ def test_prompt_submit_preserves_empty_response_without_error(monkeypatch):
     # Text stays empty — we did NOT fabricate an "Error:" string
     text = payload.get("text", "")
     assert text in {"", None}, f"expected empty text, got {text!r}"
-
-
-# ── active live TUI sessions ─────────────────────────────────────────
-
 
 def test_session_active_list_reports_live_sessions(monkeypatch):
     class _DB:
@@ -17366,7 +17271,6 @@ def test_session_active_list_reports_live_sessions(monkeypatch):
     assert rows["sid-b"]["title"] == "Implement"
     assert rows["sid-b"]["preview"] == "writing code"
 
-
 def test_session_active_list_excludes_finalized_sessions(monkeypatch):
     """#38950: a finalized-but-not-yet-popped session must not inflate the count.
 
@@ -17414,7 +17318,6 @@ def test_session_active_list_excludes_finalized_sessions(monkeypatch):
 
     session_rows = resp["result"]["sessions"]
     assert [row["id"] for row in session_rows] == ["sid-live"]
-
 
 def test_session_activate_returns_inflight_stream_before_completion(monkeypatch):
     """Switching into a still-running live session must hydrate partial output.
@@ -17507,7 +17410,6 @@ def test_session_activate_returns_inflight_stream_before_completion(monkeypatch)
         done.wait(2)
         server._sessions.pop("sid-live", None)
 
-
 def test_session_activate_returns_prompt_queued_during_busy_turn(monkeypatch):
     """A full client restart must recover an accepted next-turn prompt.
 
@@ -17547,7 +17449,6 @@ def test_session_activate_returns_prompt_queued_during_busy_turn(monkeypatch):
     finally:
         server._sessions.pop("sid-live", None)
 
-
 def test_session_activate_switches_live_session_without_closing_siblings(monkeypatch):
     monkeypatch.setattr(server, "_session_info", lambda agent: {"model": agent.model})
     server._sessions["sid-a"] = _session(
@@ -17584,7 +17485,6 @@ def test_session_activate_switches_live_session_without_closing_siblings(monkeyp
         server._sessions.pop("sid-a", None)
         server._sessions.pop("sid-b", None)
 
-
 def test_session_activate_can_omit_duplicate_desktop_transcript(monkeypatch):
     monkeypatch.setattr(server, "_session_info", lambda agent: {"model": agent.model})
     server._sessions["sid-large"] = _session(
@@ -17611,10 +17511,6 @@ def test_session_activate_can_omit_duplicate_desktop_transcript(monkeypatch):
     finally:
         server._sessions.pop("sid-large", None)
 
-
-# ── session.most_recent ──────────────────────────────────────────────
-
-
 def test_session_most_recent_returns_first_non_denied(monkeypatch):
     """Drops `tool` rows like session.list does, returns the first hit."""
 
@@ -17636,7 +17532,6 @@ def test_session_most_recent_returns_first_non_denied(monkeypatch):
     assert resp["result"]["title"] == "real"
     assert resp["result"]["source"] == "tui"
 
-
 def test_session_most_recent_returns_null_when_only_tool_rows(monkeypatch):
     class _DB(_HandleRepositories):
         def list_sessions(self, _query, _window, *, compact_rows=False):
@@ -17650,7 +17545,6 @@ def test_session_most_recent_returns_null_when_only_tool_rows(monkeypatch):
     )
 
     assert resp["result"]["session_id"] is None
-
 
 def test_session_most_recent_skips_unknown_source_rows(monkeypatch):
     """#54320: a token-accounting guard placeholder (source='unknown') must never be
@@ -17673,7 +17567,6 @@ def test_session_most_recent_skips_unknown_source_rows(monkeypatch):
     assert resp["result"]["session_id"] == "tui-1"
     assert resp["result"]["source"] == "tui"
 
-
 def test_session_most_recent_returns_null_when_only_unknown_rows(monkeypatch):
     class _DB(_HandleRepositories):
         def list_sessions(self, _query, _window, *, compact_rows=False):
@@ -17687,7 +17580,6 @@ def test_session_most_recent_returns_null_when_only_unknown_rows(monkeypatch):
     )
 
     assert resp["result"]["session_id"] is None
-
 
 def test_session_most_recent_folds_db_exception_into_null_result(monkeypatch):
     """Per contract, errors are folded into the null-result shape so
@@ -17708,7 +17600,6 @@ def test_session_most_recent_folds_db_exception_into_null_result(monkeypatch):
     assert "error" not in resp
     assert resp["result"]["session_id"] is None
 
-
 def test_session_most_recent_handles_db_unavailable(monkeypatch):
     monkeypatch.setattr(server, "_get_db", lambda: None)
 
@@ -17717,10 +17608,6 @@ def test_session_most_recent_handles_db_unavailable(monkeypatch):
     )
 
     assert resp["result"]["session_id"] is None
-
-
-# ── verification.status ──────────────────────────────────────────────
-
 
 def test_verification_status_returns_recorded_evidence(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")  # ledger is inert when the guard is off
@@ -17762,7 +17649,6 @@ def test_verification_status_returns_recorded_evidence(tmp_path, monkeypatch):
     assert verification["evidence"]["canonical_command"] == "pnpm run test"
     assert verification["evidence"]["scope"] == "full"
 
-
 def test_verification_status_outside_workspace_is_not_applicable(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")  # ledger is inert when the guard is off
     # A cwd with no project facts (outside any code workspace) must report
@@ -17791,10 +17677,6 @@ def test_verification_status_outside_workspace_is_not_applicable(monkeypatch, tm
 
     assert resp["result"]["verification"]["status"] == "not_applicable"
 
-
-# ── config.get indicator normalization ───────────────────────────────
-
-
 def test_config_get_indicator_normalizes_casing_and_whitespace(monkeypatch):
     """Hand-edited config.yaml stays consistent with what the TUI shows.
 
@@ -17809,7 +17691,6 @@ def test_config_get_indicator_normalizes_casing_and_whitespace(monkeypatch):
     )
     assert resp["result"] == {"value": "emoji"}
 
-
 def test_config_get_indicator_falls_back_to_default_for_unknown(monkeypatch):
     """An unknown value in config.yaml falls back to the same default
     the frontend uses (`_INDICATOR_DEFAULT`)."""
@@ -17820,10 +17701,6 @@ def test_config_get_indicator_falls_back_to_default_for_unknown(monkeypatch):
         {"id": "1", "method": "config.get", "params": {"key": "indicator"}}
     )
     assert resp["result"] == {"value": "kaomoji"}
-
-
-# ── config.set indicator validation ──────────────────────────────────
-
 
 def test_config_set_indicator_accepts_known_value(monkeypatch):
     written: dict = {}
@@ -17842,10 +17719,6 @@ def test_config_set_indicator_accepts_known_value(monkeypatch):
     assert resp["result"] == {"key": "indicator", "value": "emoji"}
     assert written == {"display.tui_status_indicator": "emoji"}
 
-
-# ── reload.env ───────────────────────────────────────────────────────
-
-
 def test_reload_env_rpc_surfaces_errors(monkeypatch):
     def _broken():
         raise RuntimeError("env path locked")
@@ -17857,35 +17730,6 @@ def test_reload_env_rpc_surfaces_errors(monkeypatch):
     assert "error" in resp
     assert "env path locked" in resp["error"]["message"]
 
-
-# ── max_iterations config reading ─────────────────────────────────────
-
-
-def _setup_make_agent_mocks(monkeypatch, cfg):
-    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
-    monkeypatch.setattr(
-        server, "_resolve_startup_runtime", lambda: ("test-model", None)
-    )
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda requested=None, target_model=None: {
-            "provider": None,
-            "base_url": None,
-            "api_key": None,
-            "api_mode": None,
-            "command": None,
-            "args": None,
-            "credential_pool": None,
-        },
-    )
-    monkeypatch.setattr(server, "_load_tool_progress_mode", lambda: "off")
-    monkeypatch.setattr(server, "_load_reasoning_config", lambda model="": None)
-    monkeypatch.setattr(server, "_load_service_tier", lambda: None)
-    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: None)
-    monkeypatch.setattr(server, "_get_db", lambda: None)
-    monkeypatch.setattr(server, "_agent_cbs", lambda sid: {})
-
-
 def test_make_agent_reads_nested_max_turns(monkeypatch):
     _setup_make_agent_mocks(monkeypatch, {"agent": {"max_turns": 200}})
 
@@ -17893,7 +17737,6 @@ def test_make_agent_reads_nested_max_turns(monkeypatch):
         server._make_agent("sid1", "key1")
 
     assert mock_agent.call_args.kwargs["max_iterations"] == 200
-
 
 def test_make_agent_nested_max_turns_takes_priority(monkeypatch):
     _setup_make_agent_mocks(
@@ -17904,7 +17747,6 @@ def test_make_agent_nested_max_turns_takes_priority(monkeypatch):
         server._make_agent("sid1", "key1")
 
     assert mock_agent.call_args.kwargs["max_iterations"] == 400
-
 
 def test_make_agent_uses_session_runtime_overrides(monkeypatch):
     _setup_make_agent_mocks(monkeypatch, {})
@@ -17944,7 +17786,6 @@ def test_make_agent_uses_session_runtime_overrides(monkeypatch):
     assert mock_agent.call_args.kwargs["reasoning_config"] == {"enabled": True, "effort": "high"}
     assert mock_agent.call_args.kwargs["service_tier"] == "priority"
 
-
 def test_make_agent_handles_null_agent_config(monkeypatch):
     _setup_make_agent_mocks(monkeypatch, {"agent": None, "max_turns": 80})
 
@@ -17952,7 +17793,6 @@ def test_make_agent_handles_null_agent_config(monkeypatch):
         server._make_agent("sid1", "key1")
 
     assert mock_agent.call_args.kwargs["max_iterations"] == 80
-
 
 class _FakeAgentForBackground:
     base_url = None
@@ -17975,14 +17815,12 @@ class _FakeAgentForBackground:
     request_overrides = {}
     _fallback_model = None
 
-
 def test_background_agent_kwargs_reads_nested_max_turns(monkeypatch):
     monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": {"max_turns": 300}})
 
     kwargs = server._background_agent_kwargs(_FakeAgentForBackground(), "task_1")
 
     assert kwargs["max_iterations"] == 300
-
 
 def test_background_agent_kwargs_falls_back_to_root_max_turns(monkeypatch):
     monkeypatch.setattr(server, "_load_cfg", lambda: {"max_turns": 50})
@@ -17991,14 +17829,12 @@ def test_background_agent_kwargs_falls_back_to_root_max_turns(monkeypatch):
 
     assert kwargs["max_iterations"] == 50
 
-
 def test_background_agent_kwargs_handles_null_agent_config(monkeypatch):
     monkeypatch.setattr(server, "_load_cfg", lambda: {"agent": None, "max_turns": 40})
 
     kwargs = server._background_agent_kwargs(_FakeAgentForBackground(), "task_1")
 
     assert kwargs["max_iterations"] == 40
-
 
 def test_notification_poller_delivers_completion(monkeypatch):
     """Poller picks up completion events and triggers agent turns."""
@@ -18071,7 +17907,6 @@ def test_notification_poller_delivers_completion(monkeypatch):
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
 
-
 def test_notification_poller_skips_consumed(monkeypatch):
     """Already-consumed completions are not dispatched by the poller."""
     import queue as _queue_mod
@@ -18126,7 +17961,6 @@ def test_notification_poller_skips_consumed(monkeypatch):
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
 
-
 def test_notification_poller_starts_no_turn_after_stop(monkeypatch):
     """After the user pressed Stop, a completion that arrives must not start an
     automatic model turn; it waits (requeued) until the user submits again."""
@@ -18158,7 +17992,6 @@ def test_notification_poller_starts_no_turn_after_stop(monkeypatch):
     finally:
         server._sessions.pop("sid_stopped", None)
 
-
 def test_goal_continuation_starts_no_turn_after_stop(monkeypatch):
     """A Stop that lands after the model answered but before the post-turn follow-ups
     must not let an active /goal chain its continuation turn."""
@@ -18171,7 +18004,6 @@ def test_goal_continuation_starts_no_turn_after_stop(monkeypatch):
 
     assert started == []
     assert sess["running"] is False
-
 
 def test_notification_poller_requeues_when_busy(monkeypatch):
     """When the agent is busy, the poller requeues the event."""
@@ -18221,7 +18053,6 @@ def test_notification_poller_requeues_when_busy(monkeypatch):
         server._sessions.pop("sid_busy", None)
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
-
 
 def test_session_save_writes_under_hermes_home_with_system_prompt(monkeypatch, tmp_path):
     """TUI /save (session.save RPC) must snapshot under the Hermes profile
@@ -18281,7 +18112,6 @@ def test_session_save_writes_under_hermes_home_with_system_prompt(monkeypatch, t
     assert payload["system_prompt"] == "You are Hermes."
     assert payload["messages"] == history
 
-
 def test_session_save_lands_in_the_sessions_own_profile_a_b_a(monkeypatch, tmp_path):
     """/save writes under the SESSION's profile home, launch -> secondary -> launch under multiplexing:
     the RPC runs unscoped, so get_hermes_home() alone names the launch profile (#125241)."""
@@ -18314,7 +18144,6 @@ def test_session_save_lands_in_the_sessions_own_profile_a_b_a(monkeypatch, tmp_p
     assert parents == [saved, work_home / "sessions" / "saved", saved]
     assert len(list((work_home / "sessions" / "saved").glob("hermes_conversation_*.json"))) == 1
 
-
 def test_session_save_proxies_to_compute_host_history(monkeypatch):
     """Isolated turns own history in the host; /save must not export the stale parent mirror."""
     sid = "save-host-sid"
@@ -18335,7 +18164,6 @@ def test_session_save_proxies_to_compute_host_history(monkeypatch):
     assert resp["result"] == {"file": "/tmp/host-save.json"}
     assert calls == [(sid, {"route_name": "session.save", "wait": True})]
 
-
 def test_notification_event_dedup_key_preserves_distinct_watch_matches():
     """Watch-match identity includes match content, not just session/type."""
     base = {
@@ -18355,7 +18183,6 @@ def test_notification_event_dedup_key_preserves_distinct_watch_matches():
     assert server._notification_event_dedup_key(identical) == base_key
     assert server._notification_event_dedup_key(distinct_output) != base_key
     assert server._notification_event_dedup_key(distinct_pattern) != base_key
-
 
 def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
     """Distinct watch matches from one process emit; exact replay is deduped."""
@@ -18407,7 +18234,6 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
 
-
 def test_notification_event_dedup_key_keeps_completions_one_shot():
     """Completion identity remains process-session scoped to avoid floods."""
     first = {
@@ -18429,21 +18255,15 @@ def test_notification_event_dedup_key_keeps_completions_one_shot():
         replay
     )
 
-
-# --- image.attach_bytes / pdf.attach (remote-client byte upload) -------------
-
-# Smallest valid 1x1 PNG, base64-encoded.
 _PNG_1X1_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
     "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
 
-
 def _attach_bytes_cli(monkeypatch):
     fake_cli = types.ModuleType("cli")
     fake_cli._IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
     monkeypatch.setitem(sys.modules, "cli", fake_cli)
-
 
 def test_image_attach_bytes_writes_to_gateway_dir(monkeypatch, tmp_path):
     """Remote client uploads base64 bytes; gateway writes them to its own disk."""
@@ -18472,7 +18292,6 @@ def test_image_attach_bytes_writes_to_gateway_dir(monkeypatch, tmp_path):
     assert len(server._sessions["abx"]["attached_images"]) == 1
     assert res["bytes"] > 0
 
-
 def test_image_attach_bytes_accepts_data_url_prefix(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
@@ -18489,7 +18308,6 @@ def test_image_attach_bytes_accepts_data_url_prefix(monkeypatch, tmp_path):
         }
     )
     assert resp["result"]["attached"] is True
-
 
 def test_image_attach_bytes_data_alias_and_magic_sniff(monkeypatch, tmp_path):
     """Older desktop builds send `data` (not content_base64); ext sniffed from bytes."""
@@ -18508,7 +18326,6 @@ def test_image_attach_bytes_data_alias_and_magic_sniff(monkeypatch, tmp_path):
     assert res["attached"] is True
     assert Path(res["path"]).suffix == ".png"  # sniffed from magic bytes
 
-
 def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
@@ -18523,7 +18340,6 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 4017
-
 
 def test_image_attach_bytes_rejects_oversize(monkeypatch, tmp_path):
     import base64 as _b64
@@ -18543,7 +18359,6 @@ def test_image_attach_bytes_rejects_oversize(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 4018
-
 
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
@@ -18565,7 +18380,6 @@ def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path)
     assert "error" in resp
     assert resp["error"]["code"] == 4016
 
-
 def test_pdf_attach_requires_poppler(monkeypatch, tmp_path):
     """Without pdftoppm on PATH, pdf.attach returns a clear 5028."""
     _attach_bytes_cli(monkeypatch)
@@ -18582,7 +18396,6 @@ def test_pdf_attach_requires_poppler(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 5028
-
 
 def test_pdf_attach_rejects_non_pdf_bytes(monkeypatch, tmp_path):
     import base64 as _b64
@@ -18603,7 +18416,6 @@ def test_pdf_attach_rejects_non_pdf_bytes(monkeypatch, tmp_path):
     assert "error" in resp
     assert resp["error"]["code"] == 4017
 
-
 def test_pdf_attach_requires_path_or_bytes(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
@@ -18615,7 +18427,6 @@ def test_pdf_attach_requires_path_or_bytes(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 4015
-
 
 def test_decode_attach_base64_helper():
     import base64 as _b64
@@ -18630,7 +18441,6 @@ def test_decode_attach_base64_helper():
     assert server._decode_attach_base64(raw[:4] + "\n" + raw[4:], mime_prefix="image/", max_bytes=5) == b"hello"
     assert server._decode_attach_base64("@@@", mime_prefix="image/", max_bytes=5) is None
 
-
 def test_sniff_image_ext_magic_and_filename():
     assert server._sniff_image_ext(b"\x89PNG\r\n\x1a\n") == ".png"
     assert server._sniff_image_ext(b"\xff\xd8\xff\xe0") == ".jpg"
@@ -18640,7 +18450,6 @@ def test_sniff_image_ext_magic_and_filename():
     assert server._sniff_image_ext(b"unknown") == ".png"  # fallback
     # filename hint wins over magic bytes
     assert server._sniff_image_ext(b"\x89PNG", "photo.jpeg") == ".jpeg"
-
 
 def test_close_session_by_id_is_idempotent_and_full(monkeypatch):
     """One call tears the session down fully; a second is a no-op."""
@@ -18675,7 +18484,6 @@ def test_close_session_by_id_is_idempotent_and_full(monkeypatch):
     assert calls == {"worker": 1, "agent": 1, "unreg": 1, "finalize": 1}
     assert "sid-1" not in server._sessions
 
-
 def test_attach_worker_closes_orphan_when_session_already_torn_down():
     """A worker built after its session was reaped must be closed, not orphaned."""
     closed = []
@@ -18692,7 +18500,6 @@ def test_attach_worker_closes_orphan_when_session_already_torn_down():
     assert "slash_worker" not in detached
     assert "gone" not in server._sessions
 
-
 def test_attach_worker_stores_worker_on_live_session():
     class W:
         def close(self):
@@ -18706,7 +18513,6 @@ def test_attach_worker_stores_worker_on_live_session():
         assert live["slash_worker"] is worker
     finally:
         server._sessions.pop("live", None)
-
 
 def test_restart_slash_worker_closes_orphan_when_session_reaped(monkeypatch):
     """Post-turn restart of a session reaped mid-flight (e.g. close_on_disconnect
@@ -18733,7 +18539,6 @@ def test_restart_slash_worker_closes_orphan_when_session_reaped(monkeypatch):
     assert closed == [True, True]
     assert "reaped" not in server._sessions
 
-
 def test_restart_slash_worker_stores_on_live_session(monkeypatch):
     class _FakeWorker:
         def __init__(self, *a, **k):
@@ -18752,7 +18557,6 @@ def test_restart_slash_worker_stores_on_live_session(monkeypatch):
         assert live["slash_worker"] is not old_worker
     finally:
         server._sessions.pop("live-restart", None)
-
 
 def test_restart_slash_worker_noop_without_worker(monkeypatch):
     """A session that never spawned a worker (slash.exec not used yet) must
@@ -18776,7 +18580,6 @@ def test_restart_slash_worker_noop_without_worker(monkeypatch):
         assert live["slash_worker"] is None
     finally:
         server._sessions.pop("lazy-noop", None)
-
 
 def test_slash_exec_concurrent_first_use_spawns_single_worker(monkeypatch):
     """With eager pre-warm removed, slash.exec is the only spawn path — two
@@ -18836,7 +18639,6 @@ def test_slash_exec_concurrent_first_use_spawns_single_worker(monkeypatch):
     finally:
         server._sessions.pop("race-spawn", None)
 
-
 def test_close_sessions_for_transport_closes_flagged_repoints_rest(monkeypatch):
     seen = []
     monkeypatch.setattr(
@@ -18858,8 +18660,6 @@ def test_close_sessions_for_transport_closes_flagged_repoints_rest(monkeypatch):
     finally:
         server._sessions.clear()
 
-
-@pytest.mark.parametrize("close_on_disconnect", [True, False])
 def test_close_sessions_for_transport_skips_session_rebound_before_claim(
     monkeypatch, close_on_disconnect
 ):
@@ -18920,7 +18720,6 @@ def test_close_sessions_for_transport_skips_session_rebound_before_claim(
     finally:
         server._sessions.clear()
 
-
 def test_session_create_records_close_on_disconnect_flag(monkeypatch):
     monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
     server._sessions.clear()
@@ -18936,7 +18735,6 @@ def test_session_create_records_close_on_disconnect_flag(monkeypatch):
     finally:
         server._sessions.clear()
 
-
 def test_session_create_records_source(monkeypatch):
     monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
     server._sessions.clear()
@@ -18947,7 +18745,6 @@ def test_session_create_records_source(monkeypatch):
         assert server._sessions[sid]["source"] == "tool"
     finally:
         server._sessions.clear()
-
 
 def test_shutdown_sessions_closes_every_session_via_helper(monkeypatch):
     seen = []
@@ -18965,7 +18762,6 @@ def test_shutdown_sessions_closes_every_session_via_helper(monkeypatch):
     finally:
         server._sessions.clear()
 
-
 def _idle_evictable_session(now):
     """A session that satisfies every eviction precondition."""
     ready = threading.Event()
@@ -18979,12 +18775,10 @@ def _idle_evictable_session(now):
         "created_at": old,
     }
 
-
 def test_session_is_evictable_when_idle_dead_and_quiescent(monkeypatch):
     monkeypatch.setattr(server, "_session_pending_kind", lambda sid: "")
     now = time.time()
     assert server._session_is_evictable("s", _idle_evictable_session(now), now) is True
-
 
 def test_session_not_evictable_violating_each_exemption(monkeypatch):
     monkeypatch.setattr(server, "_session_pending_kind", lambda sid: "")
@@ -19011,7 +18805,6 @@ def test_session_not_evictable_violating_each_exemption(monkeypatch):
     monkeypatch.setattr(server, "_session_pending_kind", lambda sid: "input")
     assert server._session_is_evictable("s", _idle_evictable_session(now), now) is False
 
-
 def test_reap_idle_sessions_closes_only_evictable(monkeypatch):
     closed = []
     monkeypatch.setattr(server, "_session_pending_kind", lambda sid: "")
@@ -19029,7 +18822,6 @@ def test_reap_idle_sessions_closes_only_evictable(monkeypatch):
     finally:
         server._sessions.clear()
 
-
 def _periodic_trim_calls(monkeypatch):
     """Stub the reaper's side effects and capture trim_memory calls (delayed import → patch the module attr)."""
     from hermes_cli import mem_trim
@@ -19041,7 +18833,6 @@ def _periodic_trim_calls(monkeypatch):
     monkeypatch.setattr(server, "_reclaim_orphaned_leases", lambda: None)
     monkeypatch.setattr(mem_trim, "trim_memory", lambda **kw: calls.append(kw.get("reason", "")) or True)
     return calls
-
 
 def test_periodic_trim_deferred_while_a_session_is_busy_or_attached(monkeypatch):
     """The gen-2 collect + malloc_trim stalls the loop for its whole duration (#58576): it must not run
@@ -19059,7 +18850,6 @@ def test_periodic_trim_deferred_while_a_session_is_busy_or_attached(monkeypatch)
         finally:
             server._sessions.clear()
 
-
 def test_periodic_trim_runs_once_every_session_is_quiescent(monkeypatch):
     """Every quiescent scan trims, even with no victims: no sessions at all, or only recent (not yet
     TTL-evictable) sessions that are detached and idle."""
@@ -19074,7 +18864,6 @@ def test_periodic_trim_runs_once_every_session_is_quiescent(monkeypatch):
             assert len(calls) == 1, sessions
         finally:
             server._sessions.clear()
-
 
 def test_turn_completion_trim_skips_while_another_session_is_running(monkeypatch):
     """Only OTHER sessions gate the post-turn trim: a sole session trims at every turn end; a second in-flight turn defers it (#58576)."""
@@ -19095,7 +18884,6 @@ def test_turn_completion_trim_skips_while_another_session_is_running(monkeypatch
     finally:
         server._sessions.clear()
 
-
 def test_reap_idle_sessions_logs_trim_failure(monkeypatch, caplog):
     from hermes_cli import mem_trim
 
@@ -19108,7 +18896,6 @@ def test_reap_idle_sessions_logs_trim_failure(monkeypatch, caplog):
         assert "boom" in caplog.text
     finally:
         server._sessions.clear()
-
 
 def test_ttl_reaper_spares_session_with_active_delegation(monkeypatch):
     from agent.subagents import background as async_delegation
@@ -19139,7 +18926,6 @@ def test_ttl_reaper_spares_session_with_active_delegation(monkeypatch):
         server._sessions.clear()
         with async_delegation._records_lock:
             async_delegation._records.pop(delegation_id, None)
-
 
 def test_lru_reaper_spares_active_delegation_and_evicts_idle_peer(monkeypatch):
     from agent.subagents import background as async_delegation
@@ -19172,7 +18958,6 @@ def test_lru_reaper_spares_active_delegation_and_evicts_idle_peer(monkeypatch):
         server._sessions.clear()
         with async_delegation._records_lock:
             async_delegation._records.pop(delegation_id, None)
-
 
 def test_ttl_reaper_revalidates_session_before_teardown(monkeypatch):
     closed = []
@@ -19208,7 +18993,6 @@ def test_ttl_reaper_revalidates_session_before_teardown(monkeypatch):
     finally:
         server._sessions.clear()
 
-
 def test_lru_reaper_revalidates_and_tries_next_candidate(monkeypatch):
     closed = []
     live_transport = type("T", (), {"_closed": False})()
@@ -19242,7 +19026,6 @@ def test_lru_reaper_revalidates_and_tries_next_candidate(monkeypatch):
         assert [reason for _session, reason in closed] == ["lru_evict"]
     finally:
         server._sessions.clear()
-
 
 def test_session_create_records_ui_model_as_session_override(monkeypatch):
     """The desktop composer owns its model as plain UI state and ships it on
@@ -19291,8 +19074,6 @@ def test_session_create_records_ui_model_as_session_override(monkeypatch):
     finally:
         server._sessions.clear()
 
-
-@pytest.mark.parametrize("service_tier_override", ["priority", ""])
 def test_start_agent_build_passes_session_model_override(
     monkeypatch, service_tier_override
 ):
@@ -19350,10 +19131,6 @@ def test_start_agent_build_passes_session_model_override(
     finally:
         server._sessions.clear()
 
-
-# ── billing/subscription state + error serialization ─────────────────
-
-
 def test_reset_session_agent_clears_session_overrides(monkeypatch):
     """/new is a full conversation boundary: session-scoped /model, /reasoning,
     and /fast overrides do NOT carry into the fresh agent — it re-derives
@@ -19397,23 +19174,6 @@ def test_reset_session_agent_clears_session_overrides(monkeypatch):
     assert "create_service_tier_override" not in session
     assert session["agent"] is new_agent
 
-
-@pytest.mark.parametrize(
-    "card,expected",
-    [
-        ("canonical", {"kind": "canonical"}),
-        (
-            "distinct",
-            {
-                "kind": "distinct",
-                "payment_method_id": "pm_auto",
-                "brand": None,
-                "last4": None,
-            },
-        ),
-        ("none", {"kind": "none"}),
-    ],
-)
 def test_billing_state_serializes_auto_reload_card_union(monkeypatch, card, expected):
     from agent.billing_view import AutoReload, AutoReloadCard, BillingState
 
@@ -19431,7 +19191,6 @@ def test_billing_state_serializes_auto_reload_card_union(monkeypatch, card, expe
 
     assert result["auto_reload"]["card"] == expected
 
-
 def test_billing_state_serializes_server_plan_capability(monkeypatch):
     from agent.billing_view import BillingState
 
@@ -19447,7 +19206,6 @@ def test_billing_state_serializes_server_plan_capability(monkeypatch):
     assert result["is_admin"] is False
     assert result["can_change_plan"] is True
 
-
 class _BillingHeaders:
     def __init__(self, values):
         self._values = values
@@ -19455,15 +19213,6 @@ class _BillingHeaders:
     def get(self, key):
         return self._values.get(key)
 
-
-@pytest.mark.parametrize(
-    "status,error,retry_after",
-    [
-        (503, "stripe_unavailable", 75),
-        (429, "upgrade_cap_exceeded", None),
-        (429, "rate_limited", None),
-    ],
-)
 def test_billing_error_serialization_preserves_server_code(
     status, error, retry_after
 ):
@@ -19479,7 +19228,6 @@ def test_billing_error_serialization_preserves_server_code(
     assert ei.value.error == error
     assert result["retry_after"] == retry_after
 
-
 def test_billing_rate_limit_without_error_defaults_wire_code():
     import hermes_cli.nous_billing as nb
 
@@ -19489,15 +19237,10 @@ def test_billing_rate_limit_without_error_defaults_wire_code():
 
     assert result["error"] == "rate_limited"
 
-
-# ── subscription change RPCs (V3): preview + pending-change + upgrade ──
-
-
 def _sub_rpc(method, params):
     # These RPCs are in _LONG_HANDLERS (pool-routed → dispatch returns None and the
     # worker writes via the transport), so drive the inline handler directly.
     return server.handle_request({"id": "1", "method": method, "params": params})["result"]
-
 
 def test_subscription_preview_serializes_quote(monkeypatch):
     import hermes_cli.nous_billing as nb
@@ -19524,12 +19267,10 @@ def test_subscription_preview_serializes_quote(monkeypatch):
     assert res["target_tier_name"] == "Ultra"
     assert res["monthly_credits_delta"] == "6000"
 
-
 def test_subscription_preview_requires_tier():
     res = _sub_rpc("subscription.preview", {})
     assert res["ok"] is False
     assert res["error"] == "invalid_request"
-
 
 def test_subscription_preview_scope_error_maps_to_step_up(monkeypatch):
     import hermes_cli.nous_billing as nb
@@ -19541,7 +19282,6 @@ def test_subscription_preview_scope_error_maps_to_step_up(monkeypatch):
     res = _sub_rpc("subscription.preview", {"subscription_type_id": "ultra"})
     assert res["ok"] is False
     assert res["error"] == "insufficient_scope"
-
 
 def test_subscription_change_cancellation(monkeypatch):
     import hermes_cli.nous_billing as nb
@@ -19559,7 +19299,6 @@ def test_subscription_change_cancellation(monkeypatch):
     assert seen == {"tier": None, "cancel": True}
     assert res["message"] == "Scheduled to cancel."
 
-
 def test_subscription_change_tier_downgrade(monkeypatch):
     import hermes_cli.nous_billing as nb
 
@@ -19575,12 +19314,10 @@ def test_subscription_change_tier_downgrade(monkeypatch):
     assert res["ok"] is True
     assert seen == {"tier": "plus", "cancel": False}
 
-
 def test_subscription_change_requires_tier_or_cancel():
     res = _sub_rpc("subscription.change", {})
     assert res["ok"] is False
     assert res["error"] == "invalid_request"
-
 
 def test_subscription_upgrade_echoes_status_and_idempotency(monkeypatch):
     import hermes_cli.nous_billing as nb
@@ -19598,7 +19335,6 @@ def test_subscription_upgrade_echoes_status_and_idempotency(monkeypatch):
     assert res["target_tier_name"] == "Ultra"
     assert res["idempotency_key"] == "k-1"
     assert seen["key"] == "k-1"
-
 
 def test_subscription_upgrade_requires_action_surfaces_recovery(monkeypatch):
     import hermes_cli.nous_billing as nb
@@ -19618,19 +19354,12 @@ def test_subscription_upgrade_requires_action_surfaces_recovery(monkeypatch):
     assert res["status"] == "requires_action"
     assert res["recovery_url"].startswith("https://portal.example")
     assert res["idempotency_key"]  # minted when the caller omits one
-# ── _get_usage active_subagents (TUI status-bar ⛓ indicator) ──────────────
-# Mirrors the classic CLI status bar: _get_usage embeds a live count of
-# background/async subagents from agent.subagents.background.active_count() so the
-# Ink status bar can render ⛓ N. Source of truth is the same registry the CLI
-# reads; the field rides the existing per-update `usage` payload.
-
 
 class _BareAgent:
     """Agent stub with no compressor — exercises the active_subagents path
     independent of the `if comp:` context-percent block."""
 
     model = "x"
-
 
 def test_get_usage_perf_readouts_present():
     """cache_hit_pct / avg_latency_s / avg_tps mirror the classic CLI bar."""
@@ -19648,7 +19377,6 @@ def test_get_usage_perf_readouts_present():
     assert usage["avg_latency_s"] == 3.2
     assert usage["avg_tps"] == 50.0  # true throughput sum(out)/sum(lat), not mean of ratios
 
-
 def test_get_usage_perf_readouts_omitted_without_data():
     """Zero cache reads / empty history omit the keys — never fabricate 0s."""
 
@@ -19661,7 +19389,6 @@ def test_get_usage_perf_readouts_omitted_without_data():
     assert "cache_hit_pct" not in usage
     assert "avg_latency_s" not in usage
     assert "avg_tps" not in usage
-
 
 def test_get_usage_perf_readouts_guard_negative_latency():
     """Odd provider timings (negative durations seen in logs) are dropped."""
@@ -19676,13 +19403,11 @@ def test_get_usage_perf_readouts_guard_negative_latency():
     assert "avg_latency_s" not in usage
     assert "avg_tps" not in usage
 
-
 def test_get_usage_includes_active_subagents(monkeypatch):
     import agent.subagents.background as ad_mod
     monkeypatch.setattr(ad_mod, "active_count", lambda: 4)
     usage = server._get_usage(_BareAgent())
     assert usage["active_subagents"] == 4
-
 
 def test_get_usage_safe_when_active_count_raises(monkeypatch):
     """A raising active_count() must not break the usage payload."""
@@ -19696,11 +19421,6 @@ def test_get_usage_safe_when_active_count_raises(monkeypatch):
     # Field omitted, but the rest of the payload is intact.
     assert "active_subagents" not in usage
     assert usage["model"] == "x"
-
-
-# ---------------------------------------------------------------------------
-# _resolve_runtime_with_fallback — init-time provider fallback
-# ---------------------------------------------------------------------------
 
 class TestResolveRuntimeWithFallback:
     """Tests for _resolve_runtime_with_fallback(): init-time provider
@@ -19932,7 +19652,6 @@ class TestResolveRuntimeWithFallback:
         assert captured["base_url"] == "https://fallback.invalid/v1"
         assert captured["api_key"] == "fb-tok"
 
-
 def test_get_usage_does_not_substitute_cumulative_total_for_context_used():
     """An external context engine that does not report last_prompt_tokens must
     not have the cumulative lifetime session_total_tokens shown as its current
@@ -19953,7 +19672,6 @@ def test_get_usage_does_not_substitute_cumulative_total_for_context_used():
     assert "context_used" not in usage
     assert "context_percent" not in usage
 
-
 def test_get_usage_reports_real_current_occupancy():
     """When the compressor reports a real current prompt size, context_used is
     that value (not the cumulative total) and the percent is sane."""
@@ -19970,7 +19688,6 @@ def test_get_usage_reports_real_current_occupancy():
     assert usage["context_used"] == 60_000
     assert usage["context_max"] == 120_000
     assert usage["context_percent"] == 50
-
 
 def test_get_usage_clamps_post_compression_sentinel():
     """Right after a compression, last_prompt_tokens is the -1 sentinel
@@ -19989,11 +19706,6 @@ def test_get_usage_clamps_post_compression_sentinel():
     usage = server._get_usage(agent)
     assert "context_used" not in usage
     assert "context_percent" not in usage
-
-
-# ---------------------------------------------------------------------------
-# Streaming TTS — per-turn pipeline + barge-in
-# ---------------------------------------------------------------------------
 
 def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, listen=None, transcribe=None):
     """Install lightweight tools.tts_tool / speech.voice.mode fakes."""
@@ -20040,17 +19752,14 @@ def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, li
     monkeypatch.setattr(server, "_fd_listener_active", False)
     return started
 
-
 def test_tts_stream_begin_requires_voice_tts(monkeypatch):
     monkeypatch.setenv("HERMES_VOICE_TTS", "0")
     assert server._tts_stream_begin() is None
-
 
 def test_tts_stream_begin_requires_working_provider(monkeypatch):
     monkeypatch.setenv("HERMES_VOICE_TTS", "1")
     _fake_tts_modules(monkeypatch, requirements=False)
     assert server._tts_stream_begin() is None
-
 
 def test_tts_stream_begin_and_stop_lifecycle(monkeypatch):
     """begin() spawns the consumer; stop() cuts it and clears the slot."""
@@ -20073,7 +19782,6 @@ def test_tts_stream_begin_and_stop_lifecycle(monkeypatch):
     with server._tts_stream_lock:
         assert server._tts_stream_state is None
 
-
 def test_tts_stream_begin_barges_in_on_previous_pipeline(monkeypatch):
     """A new turn's pipeline stops the previous turn's speech (one speaker)."""
     monkeypatch.setenv("HERMES_VOICE_TTS", "1")
@@ -20086,7 +19794,6 @@ def test_tts_stream_begin_barges_in_on_previous_pipeline(monkeypatch):
     server._tts_stream_begin()
     assert first is not None and first["stop"].is_set()
     server._tts_stream_stop()
-
 
 def test_tts_stream_stop_latches_interruption_for_next_turn(monkeypatch):
     """Cutting live speech (interrupt / typing barge) marks the latch the next
@@ -20106,7 +19813,6 @@ def test_tts_stream_stop_latches_interruption_for_next_turn(monkeypatch):
     server._tts_stream_stop(user_barge=False)  # /voice off
     assert ts.take_speech_interrupted() is False
 
-
 def test_tts_stream_stop_after_natural_finish_does_not_latch(monkeypatch):
     """Speech that already finished (done set) isn't an interruption."""
     import speech.synthesis.streaming as ts
@@ -20121,7 +19827,6 @@ def test_tts_stream_stop_after_natural_finish_does_not_latch(monkeypatch):
         server._tts_stream_state["done"].set()
     server._tts_stream_stop()
     assert ts.take_speech_interrupted() is False
-
 
 def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, tmp_path):
     """User speech during playback cuts TTS at the moment of detection
@@ -20162,7 +19867,6 @@ def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, 
     assert not wav.exists()  # capture temp file cleaned up
     assert ts.take_speech_interrupted() is True  # VAD cut latches the model note
     server._tts_stream_stop()
-
 
 def test_full_duplex_generation_phase_interrupts_running_turn(monkeypatch, tmp_path):
     """Speech DURING LLM generation (no TTS audio yet) must interrupt the
@@ -20208,7 +19912,6 @@ def test_full_duplex_generation_phase_interrupts_running_turn(monkeypatch, tmp_p
     assert ("voice.interrupted", None) in events
     assert ("voice.transcript", {"text": "wait, try another way"}) in events
     assert not wav.exists()
-
 
 def test_full_duplex_stop_phrase_mid_generation_ends_voice_chat(monkeypatch, tmp_path):
     """Bare 'stop' during generation = interrupt the turn AND end the voice
@@ -20256,7 +19959,6 @@ def test_full_duplex_stop_phrase_mid_generation_ends_voice_chat(monkeypatch, tmp
     assert interrupted.is_set()
     assert ("voice.transcript", {"stop_phrase": True, "text": "stop"}) in events
     assert os.environ.get("HERMES_VOICE") == "0"  # voice chat ended
-
 
 def test_speak_text_with_barge_arms_monitor_and_cuts_playback(monkeypatch, tmp_path):
     """The fallback whole-reply speak path (streaming pipeline couldn't
@@ -20325,7 +20027,6 @@ def test_speak_text_with_barge_arms_monitor_and_cuts_playback(monkeypatch, tmp_p
     assert ("voice.transcript", {"text": "hang on"}) in events
     assert ts.take_speech_interrupted() is True
 
-
 def test_speak_text_with_barge_no_monitor_when_voice_mode_off(monkeypatch):
     """Auto-speak with voice mode off (no mic loop) must not open the mic."""
     monkeypatch.setenv("HERMES_VOICE", "0")
@@ -20352,7 +20053,6 @@ def test_speak_text_with_barge_no_monitor_when_voice_mode_off(monkeypatch):
     time.sleep(0.1)
     assert not listened.is_set()
 
-
 def _capture_server_request(monkeypatch, result):
     """Stub the server-request send and capture (method, sid, params, timeout)."""
     from tui_gateway import server_requests
@@ -20364,7 +20064,6 @@ def _capture_server_request(monkeypatch, result):
 
     monkeypatch.setattr(server_requests, "send", fake_send)
     return captured
-
 
 def test_clarify_callback_uses_configured_timeout(monkeypatch):
     """The TUI/desktop clarify bridge sends a ``clarify`` server request with the canonical clarify timeout
@@ -20382,11 +20081,6 @@ def test_clarify_callback_uses_configured_timeout(monkeypatch):
     assert captured["params"] == {"questions": questions}
     assert captured["qids"] == ["q0"]
 
-
-@pytest.mark.parametrize(
-    ("configured", "expected"),
-    [(0, None), (-1, None), (42, 42)],
-)
 def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, configured, expected):
     """A ``<= 0`` clarify timeout means unlimited and reaches the server request as None
     (wait(None) waits forever) rather than an immediate wait(0) skip."""
@@ -20394,13 +20088,11 @@ def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, con
 
     assert server._clarify_timeout_seconds() == expected
 
-
 def test_build_persist_message_with_image_refs_without_images_returns_text(monkeypatch):
     """#70720: when no images are attached the persisted message is the raw
     prompt — no @image directive prefix is introduced."""
     assert server._build_persist_message_with_image_refs("what is this?", []) == "what is this?"
     assert server._build_persist_message_with_image_refs("", []) == ""
-
 
 def test_build_persist_message_with_image_refs_appends_existing_paths(monkeypatch, tmp_path):
     """Attached images that still exist on disk are persisted as trailing
@@ -20413,7 +20105,6 @@ def test_build_persist_message_with_image_refs_appends_existing_paths(monkeypatc
 
     assert result == f"what is in this photo?\n@image:{img}"
 
-
 def test_build_persist_message_with_image_refs_skips_missing_paths(monkeypatch, tmp_path):
     """Only paths that still exist are persisted; a missing file must not
     inject a dangling @image ref into the transcript."""
@@ -20425,7 +20116,6 @@ def test_build_persist_message_with_image_refs_skips_missing_paths(monkeypatch, 
 
     assert result == f"compare them\n@image:{existing}"
 
-
 def test_build_persist_message_with_image_refs_without_text_is_refs_only(monkeypatch, tmp_path):
     """A stand-alone attachment (no caption) persists as just the directive
     line, so a bare image survives in history and is not dropped as empty."""
@@ -20433,7 +20123,6 @@ def test_build_persist_message_with_image_refs_without_text_is_refs_only(monkeyp
     img.write_bytes(b"png")
 
     assert server._build_persist_message_with_image_refs("", [str(img)]) == f"@image:{img}"
-
 
 def test_build_persist_message_quotes_paths_containing_spaces(tmp_path):
     """The unquoted alternative in the directive pattern is ``\\S+``, so a path
@@ -20449,7 +20138,6 @@ def test_build_persist_message_quotes_paths_containing_spaces(tmp_path):
 
     assert result == f"what is this?\n@image:`{img}`"
 
-
 def test_persist_user_message_mirrors_the_shape_sent_to_the_model(tmp_path):
     """A native-vision turn sends ``content`` as a parts list, and the session
     store ignores a plain-string override for a list payload. The override must
@@ -20464,7 +20152,6 @@ def test_persist_user_message_mirrors_the_shape_sent_to_the_model(tmp_path):
 
     assert override == [{"type": "text", "text": f"what is this?\n@image:{img}"}, image_part]
 
-
 def test_persist_user_message_stays_a_string_for_text_mode(tmp_path):
     """Text-mode (vision-preprocessed) turns send a string, so the override
     stays a string — the shape the session store rewrites directly."""
@@ -20474,7 +20161,6 @@ def test_persist_user_message_stays_a_string_for_text_mode(tmp_path):
     override = server._build_persist_user_message("what is this?", [str(img)], "enriched api-only text")
 
     assert override == f"what is this?\n@image:{img}"
-
 
 def test_native_vision_turn_persists_a_renderable_image_ref(tmp_path):
     """End to end through the real session-store flush: whichever image input
@@ -20521,7 +20207,6 @@ def test_native_vision_turn_persists_a_renderable_image_ref(tmp_path):
     # The model keeps the pixels for the rest of the session.
     assert any(part.get("type") == "image_url" for part in agent._persist_user_message_override)
 
-
 def test_prompt_submit_passes_persist_user_message_to_agent(monkeypatch):
     """#70720: _run_prompt_submit must forward the (image-ref-aware) persisted
     user message to run_conversation via persist_user_message, so the gateway
@@ -20564,7 +20249,6 @@ def test_prompt_submit_passes_persist_user_message_to_agent(monkeypatch):
     finally:
         server._sessions.pop("sid", None)
 
-
 def test_fallback_session_info_reports_session_cwd_not_launch_dir(monkeypatch):
     """A lazily-resumed session must report ITS workspace, not the gateway's.
 
@@ -20582,7 +20266,6 @@ def test_fallback_session_info_reports_session_cwd_not_launch_dir(monkeypatch):
     assert info["cwd"] == "/projects/session-own-repo"
     assert info["branch"] == "bb/feature"
 
-
 def test_fallback_session_info_always_emits_branch(monkeypatch):
     """``branch`` is always present so a client can CLEAR a stale label.
 
@@ -20599,15 +20282,18 @@ def test_fallback_session_info_always_emits_branch(monkeypatch):
     assert "branch" in info
     assert info["branch"] == ""
 
-
 BRANCH_REASONING = "the parent's chain of thought"
+
 BRANCH_REASONING_CONTENT = "the parent's reasoning content"
+
 BRANCH_REASONING_DETAILS = [
     {"type": "reasoning.text", "text": "keep the parent's plan", "format": "unknown"}
 ]
+
 BRANCH_CODEX_REASONING_ITEMS = [
     {"id": "rs_1", "type": "reasoning", "encrypted_content": "opaque-blob"}
 ]
+
 BRANCH_CODEX_MESSAGE_ITEMS = [
     {
         "id": "msg_1",
@@ -20616,7 +20302,6 @@ BRANCH_CODEX_MESSAGE_ITEMS = [
         "content": [{"type": "output_text", "text": "done"}],
     }
 ]
-
 
 def _branch_history():
     return [
@@ -20640,7 +20325,6 @@ def _branch_history():
         },
     ]
 
-
 def _branched_marker(db, session_key):
     return next(
         (
@@ -20651,14 +20335,12 @@ def _branched_marker(db, session_key):
         None,
     )
 
-
 def _branched_assistant(db, session_key):
     return next(
         m
         for m in conversation(db, session_key)
         if m["role"] == "assistant"
     )
-
 
 def test_persist_branch_seed_keeps_reasoning_fields(monkeypatch, tmp_path):
     """The seed write must carry the parent's reasoning fields.
@@ -20695,7 +20377,6 @@ def test_persist_branch_seed_keeps_reasoning_fields(monkeypatch, tmp_path):
         assert session["_branch_seed_persisted"] is True
     finally:
         db.close()
-
 
 def test_session_branch_keeps_reasoning_fields(monkeypatch, tmp_path):
     """session.branch copies the live transcript with its reasoning fields.
@@ -20742,18 +20423,6 @@ def test_session_branch_keeps_reasoning_fields(monkeypatch, tmp_path):
         server._sessions.pop("sid", None)
         db.close()
 
-
-# ── _save_cfg comment-preservation regression tests ────────────────────────
-#
-# Until ~mid-2026 _save_cfg used yaml.safe_dump on a deep-loaded config dict.
-# Every /personality (or /reasoning, /details_mode, /prompt, ...) write
-# silently rewrote ~/.hermes/config.yaml top-to-bottom — top-level keys
-# reordered alphabetically, comments stripped, kaomoji/Chinese in stored
-# personality prompts mangled to \uXXXX escapes. These tests pin the
-# user-visible behavior of the comment-preserving replacement so we don't
-# regress.
-
-
 def test_save_cfg_preserves_user_comments(tmp_path, monkeypatch):
     """The TUI gateway must not strip user-edited comments on setting writes."""
     cfg_path = tmp_path / "config.yaml"
@@ -20784,7 +20453,6 @@ def test_save_cfg_preserves_user_comments(tmp_path, monkeypatch):
 
     parsed = _yaml.safe_load(text)
     assert parsed["display"]["skin"] == "mono"
-
 
 def test_save_cfg_preserves_top_level_key_order(tmp_path, monkeypatch):
     """Top-level keys must keep the file's hand-edited ordering instead of
@@ -20823,7 +20491,6 @@ def test_save_cfg_preserves_top_level_key_order(tmp_path, monkeypatch):
     ]
     assert top_keys == ["model", "toolsets", "agent", "display"]
 
-
 def test_save_cfg_keeps_unicode_personalities_readable(tmp_path, monkeypatch):
     """The catgirl/kawaii personality prompts must stay readable on disk
     instead of being \\uXXXX-escaped on every unrelated setting write."""
@@ -20851,7 +20518,6 @@ def test_save_cfg_keeps_unicode_personalities_readable(tmp_path, monkeypatch):
     assert "你好" in text
     assert "(=^･ω･^=)" in text
     assert "\\u4f60" not in text
-
 
 def test_personality_marker_does_not_shift_truncate_ordinal(monkeypatch):
     """A personality pivot must not occupy a slot in the ordinal address space.
@@ -20970,7 +20636,6 @@ def test_personality_marker_does_not_shift_truncate_ordinal(monkeypatch):
     finally:
         server._sessions.pop("personality-ordinal-sid", None)
 
-
 def test_prompt_submit_truncation_archives_instead_of_deleting(monkeypatch):
     """The rewind write must be recoverable, not a hard DELETE.
 
@@ -21053,7 +20718,6 @@ def test_prompt_submit_truncation_archives_instead_of_deleting(monkeypatch):
     finally:
         server._sessions.pop("archive-trunc-sid", None)
 
-
 def test_prompt_submit_unmatched_row_id_refuses_even_with_ordinal(monkeypatch):
     """#82959: Unknown row_id must refuse (4018), not fall back to a client ordinal."""
     replaced = []
@@ -21098,7 +20762,6 @@ def test_prompt_submit_unmatched_row_id_refuses_even_with_ordinal(monkeypatch):
         assert len(sess["history"]) == 4
     finally:
         server._sessions.pop("fallback-row-id-sid", None)
-
 
 def test_prompt_submit_unmatched_message_id_refuses_even_with_ordinal(monkeypatch):
     """#82959: Unknown message_id must refuse; no silent ordinal degradation."""
@@ -21145,7 +20808,6 @@ def test_prompt_submit_unmatched_message_id_refuses_even_with_ordinal(monkeypatc
         assert len(sess["history"]) == 4
     finally:
         server._sessions.pop("synthetic-msg-id-sid", None)
-
 
 def test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps(monkeypatch):
     """#82959: After turn rewrite strips _row_id, resolve against durable DB history."""
@@ -21201,14 +20863,12 @@ def test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps(monkeypat
     finally:
         server._sessions.pop("db-row-resolve-sid", None)
 
-
 def _insert_rows(db, session_key, messages):
     """Store *messages* as rows of *session_key* and stamp each dict with its stored row id, uid and timestamp, as
     the store's transcript insert does to the live dicts it writes."""
     seed_messages(db, session_key, *messages)
     for message, row in zip(messages, transcript_rows(db, session_key)):
         message.update(_row_id=row["id"], message_uid=row["message_uid"], timestamp=row["timestamp"])
-
 
 def test_prompt_submit_row_id_real_sessiondb_resolve_without_memory_stamps(
     monkeypatch, tmp_path
@@ -21276,7 +20936,6 @@ def test_prompt_submit_row_id_real_sessiondb_resolve_without_memory_stamps(
     finally:
         server._sessions.pop(sid, None)
 
-
 def test_prompt_submit_row_id_real_sessiondb_unknown_refuses_despite_ordinal(
     monkeypatch, tmp_path
 ):
@@ -21328,7 +20987,6 @@ def test_prompt_submit_row_id_real_sessiondb_unknown_refuses_despite_ordinal(
         assert len(conversation(db, session_key)) == n_before
     finally:
         server._sessions.pop(sid, None)
-
 
 def test_prompt_submit_row_id_misaligned_memory_refuses_content_swap(
     monkeypatch, tmp_path
@@ -21393,7 +21051,6 @@ def test_prompt_submit_row_id_misaligned_memory_refuses_content_swap(
         assert len(conversation(db, session_key)) == n_before
     finally:
         server._sessions.pop(sid, None)
-
 
 def test_prompt_submit_row_id_misaligned_memory_role_shift_targets_real_turn(
     monkeypatch, tmp_path
@@ -21466,7 +21123,6 @@ def test_prompt_submit_row_id_misaligned_memory_role_shift_targets_real_turn(
     finally:
         server._sessions.pop(sid, None)
 
-
 def test_prompt_submit_row_id_db_fallback_ordinal_mapping_verifies_content(
     monkeypatch,
 ):
@@ -21537,7 +21193,6 @@ def test_prompt_submit_row_id_db_fallback_ordinal_mapping_verifies_content(
     finally:
         server._sessions.pop(sid, None)
 
-
 def _join_turn_thread(sess, timeout=10.0):
     """Join the real turn ``prompt.submit`` started, so nothing it does races the
     assertions or leaks into the next test. The submit's dispatch thread hands off to a
@@ -21550,8 +21205,6 @@ def _join_turn_thread(sess, timeout=10.0):
         if sess.get("_run_thread") is run_thread:
             return
 
-
-@pytest.mark.parametrize("turn_isolation", [False, True])
 def test_prompt_submit_consecutive_rewinds_with_returned_survivor_row_ids(
     monkeypatch, tmp_path, turn_isolation
 ):
@@ -21660,7 +21313,6 @@ def test_prompt_submit_consecutive_rewinds_with_returned_survivor_row_ids(
     finally:
         server._sessions.pop(sid, None)
 
-
 def test_prompt_submit_rebind_map_clears_active_row_hidden_by_sequence_repair(
     monkeypatch, tmp_path
 ):
@@ -21715,7 +21367,6 @@ def test_prompt_submit_rebind_map_clears_active_row_hidden_by_sequence_repair(
         assert "999999" not in row_id_map
     finally:
         server._sessions.pop(sid, None)
-
 
 def test_prompt_submit_unconfirmed_truncation_refuses_before_target_resolution(
     monkeypatch,
@@ -21793,7 +21444,6 @@ def test_prompt_submit_unconfirmed_truncation_refuses_before_target_resolution(
     finally:
         server._sessions.pop(sid, None)
 
-
 def test_persist_live_session_system_prompt_uses_profile_home(monkeypatch, tmp_path):
     """Issue #50233: _persist_live_session_system_prompt must re-bind
     HERMES_HOME to the session's profile before rebuilding the system
@@ -21857,7 +21507,6 @@ def test_persist_live_session_system_prompt_uses_profile_home(monkeypatch, tmp_p
     from hermes_constants import get_hermes_home_override
     assert get_hermes_home_override() is None
 
-
 def test_persist_live_session_system_prompt_no_profile_is_unchanged(monkeypatch):
     """Sessions without a profile_home must not set/clear any override —
     the function should behave identically to before the fix."""
@@ -21890,7 +21539,6 @@ def test_persist_live_session_system_prompt_no_profile_is_unchanged(monkeypatch)
     # Should not raise, should still build and cache.
     server._persist_live_session_system_prompt(session)
     assert agent._cached_system_prompt == "plain prompt"
-
 
 def test_persist_live_session_system_prompt_restores_pre_existing_override(monkeypatch, tmp_path):
     """reset_hermes_home_override() restores the previous ContextVar state,
@@ -21950,7 +21598,6 @@ def test_persist_live_session_system_prompt_restores_pre_existing_override(monke
     finally:
         reset_hermes_home_override(outer_token)
     assert get_hermes_home_override() is None
-
 
 def test_persist_live_session_system_prompt_binds_session_cwd(monkeypatch, tmp_path):
     """The prompt rebuild after a live model switch must record the SESSION's
@@ -22021,7 +21668,6 @@ def test_persist_live_session_system_prompt_binds_session_cwd(monkeypatch, tmp_p
     assert result["cached"] == expected, result["cached"]
     assert persisted["prompt"] == expected, persisted["prompt"]
 
-
 def test_workspace_move_rehomes_running_session(monkeypatch, tmp_path):
     """An explicit Move-to-project must win for a RUNNING session: the stored
     row and the live runtime session re-anchor together, never a UI-vs-db
@@ -22074,7 +21720,6 @@ def test_workspace_move_rehomes_running_session(monkeypatch, tmp_path):
     assert live["cwd"] == str(new_cwd)
     assert live.get("explicit_cwd") is True
 
-
 def test_load_cfg_raw_sees_replacement_with_pinned_mtime_and_size(monkeypatch, tmp_path):
     """#111105: the raw-config cache must not serve (and later write back) a stale document after a
     same-size replacement that keeps the old mtime."""
@@ -22098,7 +21743,6 @@ def test_load_cfg_raw_sees_replacement_with_pinned_mtime_and_size(monkeypatch, t
     os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert server._load_cfg_raw()["model"]["default"] == "aaaa-route"
 
-
 def test_session_create_uses_bound_profile_backend_not_launch(monkeypatch, tmp_path):
     """The regression: launch profile is LOCAL, the session is bound to an SSH profile.
     session.create must read the BOUND profile's backend, keep the remote cwd, and mark it
@@ -22121,7 +21765,6 @@ def test_session_create_uses_bound_profile_backend_not_launch(monkeypatch, tmp_p
         assert session["explicit_cwd"] is True
     finally:
         server._sessions.pop(sid, None)
-
 
 def test_workspace_move_accepts_remote_dir_for_bound_ssh_profile(monkeypatch, tmp_path):
     """session.workspace.move must not reject a remote project dir that does not
@@ -22148,8 +21791,6 @@ def test_workspace_move_accepts_remote_dir_for_bound_ssh_profile(monkeypatch, tm
     assert "result" in resp, resp
     assert resp["result"]["cwd"] == remote
 
-
-@pytest.mark.parametrize("launch_backend", ["ssh", "local"])
 def test_ssh_named_profile_cwd_beats_launch_terminal_cwd(monkeypatch, tmp_path, launch_backend):
     """A named SSH profile's terminal.cwd is on the remote. The desktop must use
     it even when that path does not exist on this host and the process
@@ -22186,7 +21827,6 @@ def test_ssh_named_profile_cwd_beats_launch_terminal_cwd(monkeypatch, tmp_path, 
     assert server._completion_cwd({"profile": "hunter"}) == "~"
     assert server._terminal_task_cwd({"cwd": launch, "explicit_cwd": False, "profile_home": str(home)}) == "~"
 
-
 def test_named_profile_without_backend_stays_local_under_ssh_launch(monkeypatch, tmp_path):
     """A named profile that declares no terminal.backend is local; the launch profile's ssh backend must not
     turn its terminal.cwd into a remote path."""
@@ -22198,3 +21838,1284 @@ def test_named_profile_without_backend_stays_local_under_ssh_launch(monkeypatch,
     monkeypatch.setattr(server, "_profile_home", lambda name: home if name == "plain" else None)
 
     assert server._completion_cwd({"profile": "plain", "cwd": launch, "cwd_explicit": False}) == launch
+
+def test_write_json_unserializable_payload_becomes_error_frame(monkeypatch, caplog):
+    """The stdio twin of the WS guard (#92506): an unserializable result must reach the Ink TUI /
+    stdio bridge as a JSON-RPC error frame with the original id plus a log line, not kill the pool
+    worker silently while the client waits forever."""
+    import datetime
+    import logging
+
+    out = _ChunkyStdout()
+    monkeypatch.setattr(server, "_real_stdout", out)
+    with caplog.at_level(logging.ERROR, logger="tui_gateway.transport"):
+        assert server.write_json({"jsonrpc": "2.0", "id": "profiles",
+                                  "result": {"created": datetime.datetime(2026, 8, 22)}}) is True
+    frame = json.loads("".join(out.parts))
+    assert frame["id"] == "profiles" and frame["error"]["code"] == -32603
+    assert "datetime" in frame["error"]["message"]
+    assert any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+def test_load_enabled_toolsets_accepts_plugin_env_after_discovery(monkeypatch):
+    monkeypatch.setenv("HERMES_TUI_TOOLSETS", "plugin_demo")
+
+    import toolsets
+
+    discovered = {"ready": False}
+    original_validate = toolsets.validate_toolset
+
+    def fake_validate(name):
+        return name == "plugin_demo" and discovered["ready"] or original_validate(name)
+
+    monkeypatch.setattr(toolsets, "validate_toolset", fake_validate)
+    monkeypatch.setitem(
+        sys.modules,
+        "hermes_cli.plugins",
+        types.SimpleNamespace(
+            discover_plugins=lambda: discovered.update({"ready": True})
+        ),
+    )
+
+    assert server._load_enabled_toolsets() == ["plugin_demo"]
+
+def test_load_enabled_toolsets_honors_disabled_project_on_configured_fallback(
+    monkeypatch,
+):
+    """#54433: configured/fallback path must not re-add disabled `project`."""
+    monkeypatch.delenv("HERMES_TUI_TOOLSETS", raising=False)
+
+    import agent.coding_context as cc
+    import hermes_cli.tools_config as tools_config_mod
+
+    monkeypatch.setattr(cc, "coding_selection", lambda **_: None)
+    monkeypatch.setattr(
+        tools_config_mod,
+        "_get_platform_tools",
+        lambda *_args, **_kwargs: {"memory", "web"},
+    )
+    monkeypatch.setattr(server, "_load_disabled_toolsets", lambda: ["project"])
+
+    result = server._load_enabled_toolsets("tui")
+    assert result == ["memory", "web"]
+    assert "project" not in result
+
+def test_load_enabled_toolsets_rejects_disabled_mcp_env(monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_TUI_TOOLSETS", "mcp-off")
+    monkeypatch.setitem(
+        sys.modules,
+        "hermes_cli.plugins",
+        types.SimpleNamespace(discover_plugins=lambda: None),
+    )
+
+    import hermes_cli.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod,
+        "read_raw_config",
+        lambda: {"mcp_servers": {"mcp-off": {"enabled": False}}},
+    )
+    monkeypatch.setattr(
+        config_mod, "load_config", lambda: {"platform_toolsets": {"cli": ["memory"]}}
+    )
+
+    # Sorted: ["memory", "project"]. `kanban` is a configurable opt-in and is
+    # never recovered onto a saved list; `project` is GUI-only, folded in by
+    # _load_enabled_toolsets. Toolsets inside their first release
+    # (_RECENTLY_SHIPPED_TOOLSETS) are back-filled onto saved lists that never
+    # offered them — allow those too.
+    from hermes_cli.tools_config import _RECENTLY_SHIPPED_TOOLSETS
+
+    result = server._load_enabled_toolsets()
+    assert result is not None
+    assert {"memory", "project"} <= set(result)
+    assert "kanban" not in result
+    assert set(result) - {"memory", "project"} <= _RECENTLY_SHIPPED_TOOLSETS
+    err = capsys.readouterr().err
+    assert "mcp-off" in err
+
+def test_load_enabled_toolsets_falls_back_when_tui_env_invalid(monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_TUI_TOOLSETS", "nope")
+    monkeypatch.setitem(
+        sys.modules,
+        "hermes_cli.plugins",
+        types.SimpleNamespace(discover_plugins=lambda: None),
+    )
+
+    import hermes_cli.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod, "load_config", lambda: {"platform_toolsets": {"cli": ["memory"]}}
+    )
+
+    from hermes_cli.tools_config import _RECENTLY_SHIPPED_TOOLSETS
+
+    result = server._load_enabled_toolsets()
+    assert result is not None
+    assert {"memory", "project"} <= set(result)
+    assert "kanban" not in result
+    assert set(result) - {"memory", "project"} <= _RECENTLY_SHIPPED_TOOLSETS
+    assert capsys.readouterr().err.strip()  # a fallback warning is printed
+
+def test_command_dispatch_reviews_staged_skill_writes(tmp_path, monkeypatch):
+    # #98330/#118812: command.dispatch is the desktop/TUI FALLBACK stage when the slash
+    # worker cannot start. With no /skills route there, a failed worker turned every
+    # review command into the routing refusal, stranding staged writes with no surface
+    # left. The review slice (pending/approve/reject/diff/approval) must answer; the
+    # CLI-hub mutations must keep refusing.
+    from tools import write_approval as wa
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("skills:\n  write_approval: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    rec = wa.stage_write(
+        wa.SKILLS,
+        {"action": "create", "name": "demo-review",
+         "content": "---\nname: demo-review\ndescription: Use when testing staged review.\n---\n\nBody.\n"},
+        summary="create demo-review", origin="background_review")
+    server._sessions["sid-wa"] = _session(profile_home=str(home))
+    try:
+        pending = server._methods["command.dispatch"](
+            "d1", {"name": "skills", "arg": "pending", "session_id": "sid-wa"})
+        assert pending["result"]["type"] == "exec", pending
+        assert rec["id"] in pending["result"]["output"]
+        assert "demo-review" in pending["result"]["output"]
+
+        diff = server._methods["command.dispatch"](
+            "d2", {"name": "skills", "arg": f"diff {rec['id']}", "session_id": "sid-wa"})
+        assert diff["result"]["type"] == "exec", diff
+        assert "demo-review" in diff["result"]["output"]
+
+        reject = server._methods["command.dispatch"](
+            "d3", {"name": "skills", "arg": f"reject {rec['id']}", "session_id": "sid-wa"})
+        assert "Rejected pending skills write" in reject["result"]["output"], reject
+        assert wa.pending_count(wa.SKILLS) == 0
+
+        # The hub mutations are NOT routed — the desktop allowlist mirrors this refusal.
+        refused = server._methods["command.dispatch"](
+            "d4", {"name": "skills", "arg": "install demo", "session_id": "sid-wa"})
+        assert refused["error"]["code"] == 4018, refused
+    finally:
+        server._sessions.pop("sid-wa", None)
+
+def test_command_dispatch_memory_pending_reviews_staged_writes(tmp_path, monkeypatch):
+    # Same fallback for /memory (#118812): the store must resolve under the session's
+    # profile home, applying the write on approve instead of dropping it.
+    from tools import write_approval as wa
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("memory:\n  write_approval: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    wa.stage_write(wa.MEMORY, {"action": "add", "target": "memory", "content": "dispatched fact"},
+                   summary="add dispatched fact", origin="foreground")
+    server._sessions["sid-wa"] = _session(profile_home=str(home))
+    try:
+        res = server._methods["command.dispatch"](
+            "d1", {"name": "memory", "arg": "pending", "session_id": "sid-wa"})
+        assert res["result"]["type"] == "exec", res
+        assert "dispatched fact" in res["result"]["output"]
+
+        approve = server._methods["command.dispatch"](
+            "d2", {"name": "memory", "arg": "approve all", "session_id": "sid-wa"})
+        assert "Approved 1" in approve["result"]["output"], approve
+        assert wa.pending_count(wa.MEMORY) == 0
+    finally:
+        server._sessions.pop("sid-wa", None)
+
+def test_session_resume_profile_uses_profile_db_cwd(monkeypatch, tmp_path):
+    target = "stored-profile-session"
+    launch_cwd = tmp_path / "launch"
+    profile_cwd = tmp_path / "worker"
+    profile_home = tmp_path / "profiles" / "worker"
+    launch_cwd.mkdir()
+    profile_cwd.mkdir()
+    profile_home.mkdir(parents=True)
+    captured = {}
+
+    class ProfileDB(_ResumeStore):
+        def get(self, _target):
+            return _stored({"id": target, "cwd": str(profile_cwd), "git_branch": "main",
+                            "git_repo_root": str(profile_cwd)})
+
+        def read_resume_conversations(self, _session_id):
+            hello = _replay([{"role": "user", "content": "hello"}])
+            return ResumeConversations(model=hello, display=hello)
+
+        def update_cwd(self, *_args, **_kwargs):
+            raise AssertionError("profile row already has cwd")
+
+    class LaunchDB(_ResumeStore):
+        def get(self, _target):
+            return _stored({"id": target, "cwd": str(launch_cwd)})
+
+        def update_cwd(self, *_args, **_kwargs):
+            captured["launch_update"] = True
+
+    profile_db = ProfileDB()
+    launch_db = LaunchDB()
+
+    class FakeWorker:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    def fake_make_agent(sid, key, session_id=None, session_db=None, **kwargs):
+        captured["agent_db"] = session_db
+        captured["agent_cwd"] = kwargs.get("cwd_override")
+        return types.SimpleNamespace(model="test/model")
+
+    monkeypatch.setenv("TERMINAL_CWD", str(launch_cwd))
+    monkeypatch.setattr(server, "_profile_home", lambda _profile: profile_home)
+    _stores_open_as(monkeypatch, lambda _path: profile_db)
+    monkeypatch.setattr(server, "_get_db", lambda: launch_db)
+    _fakes_are_handles(monkeypatch, ProfileDB, LaunchDB)
+    monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
+    monkeypatch.setattr(
+        server,
+        "_set_session_context",
+        lambda target, cwd=None: captured.setdefault("context_cwd", cwd) or [],
+    )
+    monkeypatch.setattr(server, "_clear_session_context", lambda tokens: None)
+    monkeypatch.setattr(server, "_make_agent", fake_make_agent)
+    monkeypatch.setattr(server, "_SlashWorker", FakeWorker)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        server,
+        "_session_info",
+        lambda _agent, session=None: {"cwd": session.get("cwd") if session else ""},
+    )
+
+    from tools import approval
+
+    monkeypatch.setattr(approval, "register_gateway_notify", lambda key, cb: None)
+    monkeypatch.setattr(approval, "load_permanent_allowlist", lambda: None)
+
+    try:
+        # eager_build: asserts the synchronous build receives the profile's db
+        # (the deferred default builds with the same db via _start_agent_build).
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.resume",
+                "params": {"session_id": target, "profile": "worker", "eager_build": True},
+            }
+        )
+
+        assert "error" not in resp
+        sid = resp["result"]["session_id"]
+        assert captured["agent_db"] is profile_db
+        assert captured["context_cwd"] == str(profile_cwd)
+        assert captured["agent_cwd"] == str(profile_cwd)
+        assert server._sessions[sid]["cwd"] == str(profile_cwd)
+        assert resp["result"]["info"]["cwd"] == str(profile_cwd)
+        assert "launch_update" not in captured
+    finally:
+        server._sessions.clear()
+
+def test_session_cwd_set_profile_session_updates_profile_db(monkeypatch, tmp_path):
+    target = "stored-profile-session"
+    profile_home = tmp_path / "profiles" / "worker"
+    profile_home.mkdir(parents=True)
+    new_cwd = tmp_path / "new-workspace"
+    new_cwd.mkdir()
+    captured = {}
+
+    class ProfileDB:
+        def close(self):
+            captured["profile_closed"] = True
+
+    class LaunchDB:
+        pass
+
+    profile_db = ProfileDB()
+
+    class Sessions:
+        """The handle beside ``db``: records which store took the cwd write."""
+
+        def __init__(self, db):
+            self._db = db
+
+        def update_cwd(self, session_id, cwd, git_branch=None, git_repo_root=None):
+            if self._db is profile_db:
+                captured["profile_update"] = (session_id, cwd)
+            else:
+                captured["launch_update"] = True
+
+    monkeypatch.setattr(server, "_persistence_for",
+                        lambda db: contextlib.nullcontext(types.SimpleNamespace(sessions=Sessions(db))))
+
+    from tools import terminal_tool_lifecycle
+
+    _stores_open_as(monkeypatch, lambda _path: profile_db)
+    monkeypatch.setattr(server, "_get_db", lambda: LaunchDB())
+    monkeypatch.setattr(terminal_tool_lifecycle, "cleanup_vm", lambda _key: None)
+    monkeypatch.setattr(server, "_register_session_cwd", lambda _session: None)
+
+    session = {"session_key": target, "profile_home": str(profile_home)}
+    assert server._set_session_cwd(session, str(new_cwd)) == str(new_cwd)
+    assert session["cwd"] == str(new_cwd)
+    assert session["explicit_cwd"] is True
+    assert captured["profile_update"] == (target, str(new_cwd))
+    assert captured["profile_closed"] is True
+    assert "launch_update" not in captured
+
+def test_init_session_fires_reset_hook(monkeypatch):
+    hooks = []
+
+    class _FakeWorker:
+        def __init__(self, key, model, profile_home=None):
+            self.key = key
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(server, "_SlashWorker", _FakeWorker)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        server,
+        "_notify_session_boundary",
+        lambda event, session_id, *_args: hooks.append((event, session_id)),
+    )
+
+    import tools.approval as _approval
+
+    monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
+    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
+
+    sid = "sid"
+    try:
+        server._init_session(
+            sid,
+            "session-key",
+            types.SimpleNamespace(model="x"),
+            history=[],
+            cols=80,
+        )
+        assert ("on_session_reset", "session-key") in hooks
+    finally:
+        server._sessions.pop(sid, None)
+
+def test_notification_poller_live_loop_requeues_foreign_completion_for_owner(
+    monkeypatch,
+):
+    """A foreign live-loop dequeue is handed back to its proven owner."""
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    delivered = {"a": [], "b": []}
+    emitted = []
+    session_a = _session(session_key="session-a-live-handoff")
+    session_b = _session(session_key="session-b-live-handoff")
+    event = {
+        "type": "completion",
+        "session_id": "proc-live-handoff",
+        "session_key": "session-a-live-handoff",
+        "command": "echo owner",
+        "exit_code": 0,
+        "output": "owner",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **_kwargs: emitted.append(args))
+
+    def _deliver(_rid, sid, session, text, **_kw):
+        delivered["a" if sid == "sid-a-live-handoff" else "b"].append(text)
+        session["running"] = False
+        return True  # the execution gate accepted the turn; None would re-queue for redelivery
+
+    monkeypatch.setattr(server, "_run_prompt_submit", _deliver)
+    server._sessions.update(
+        {
+            "sid-a-live-handoff": session_a,
+            "sid-b-live-handoff": session_b,
+        }
+    )
+    process_registry._completion_consumed.discard(event["session_id"])
+
+    try:
+        server._notification_poller_loop(
+            _StopAfterOneNotificationPoll(), "sid-b-live-handoff", session_b
+        )
+
+        assert delivered["b"] == []
+        assert emitted == []
+        assert isolated_queue.qsize() == 1
+        assert isolated_queue.queue[0] is event
+
+        server._notification_poller_loop(
+            _StopAfterOneNotificationPoll(), "sid-a-live-handoff", session_a
+        )
+
+        assert len(delivered["a"]) == 1
+        assert "proc-live-handoff" in delivered["a"][0]
+        assert delivered["b"] == []
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid-a-live-handoff", None)
+        server._sessions.pop("sid-b-live-handoff", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+        while not isolated_queue.empty():
+            isolated_queue.get_nowait()
+
+def test_completion_ownership_lineage_lookup_failure_fails_closed(monkeypatch):
+    """A provenance lookup failure cannot turn an addressed event into ours."""
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    class _BrokenDB:
+        def resolve_resume_target(self, _session_key):
+            raise RuntimeError("lineage database unavailable")
+
+    session = _session(session_key="unrelated-live-session")
+    event = {
+        "type": "completion",
+        "session_id": "proc-unknown-lineage",
+        "session_key": "unknown-parent",
+        "command": "echo unknown",
+        "exit_code": 0,
+        "output": "unknown",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    monkeypatch.setattr(server, "_get_db", lambda: _BrokenDB())
+    monkeypatch.setattr(server, "_persistence_for", _lineage_persistence_for)
+
+    drained = process_registry.drain_notifications(
+        session_key="unrelated-live-session",
+        owns_event=lambda candidate: server._session_owns_notification_event(
+            "sid-unrelated-live", session, candidate
+        ),
+    )
+
+    assert drained == []
+    assert isolated_queue.qsize() == 1
+    assert isolated_queue.get_nowait() is event
+
+def test_notification_poller_live_loop_drops_addressed_orphan(
+    monkeypatch, routing
+):
+    """A live poll never injects an addressed event whose owner is gone."""
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    delivered = []
+    emitted = []
+    session = _session(session_key="unrelated-live-key")
+    event = {
+        "type": "completion",
+        "session_id": "proc-live-orphan",
+        "command": "echo orphan",
+        "exit_code": 0,
+        "output": "orphan",
+        **routing,
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_emit", lambda *args, **_kwargs: emitted.append(args))
+    monkeypatch.setattr(
+        server,
+        "_run_prompt_submit",
+        lambda _rid, _sid, _session, text, **_kw: delivered.append(text),
+    )
+    server._sessions["sid-live-orphan"] = session
+    process_registry._completion_consumed.discard(event["session_id"])
+
+    try:
+        server._notification_poller_loop(
+            _StopAfterOneNotificationPoll(), "sid-live-orphan", session
+        )
+
+        assert delivered == []
+        assert emitted == []
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid-live-orphan", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+        while not isolated_queue.empty():
+            isolated_queue.get_nowait()
+
+def test_notification_poller_drops_orphaned_events(monkeypatch, routing):
+    """Addressed completions whose owner is gone are dropped, not hijacked."""
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    emitted = []
+    delivered = []
+    sess = _session(session_key="session-a")
+    server._sessions["sid_a"] = sess
+    monkeypatch.setattr(server, "_emit", lambda *a, **kw: emitted.append(a))
+    monkeypatch.setattr(
+        server,
+        "_run_prompt_submit",
+        lambda _rid, _sid, _session, text, **_kw: delivered.append(text),
+    )
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    process_registry._completion_consumed.discard("proc_ghost")
+    isolated_queue.put(
+        {
+            "type": "completion",
+            "session_id": "proc_ghost",
+            "command": "echo from ghost",
+            "exit_code": 0,
+            "output": "ghost output",
+            **routing,
+        }
+    )
+
+    stop = threading.Event()
+    stop.set()
+
+    try:
+        server._notification_poller_loop(stop, "sid_a", sess)
+
+        assert [a for a in emitted if a[0] == "status.update"] == []
+        assert delivered == []
+    finally:
+        server._sessions.pop("sid_a", None)
+        while not process_registry.completion_queue.empty():
+            process_registry.completion_queue.get_nowait()
+
+def test_notification_poller_delivers_owned_events(
+    monkeypatch, routing, resolved_key
+):
+    """Direct, UI-origin, and compression-lineage owners are delivered."""
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    class _CompressionDB:
+        def resolve_resume_target(self, key):
+            return resolved_key if key == "old-parent-key" and resolved_key else key
+
+    delivered = []
+    emitted = []
+    sess = _session(session_key="session-a")
+    server._sessions["sid_a"] = sess
+    monkeypatch.setattr(server, "_emit", lambda *a, **kw: emitted.append(a))
+    monkeypatch.setattr(
+        server,
+        "_run_prompt_submit",
+        lambda _rid, _sid, _session, text, **_kw: delivered.append(text),
+    )
+    monkeypatch.setattr(server, "_get_db", lambda: _CompressionDB())
+    monkeypatch.setattr(server, "_persistence_for", _lineage_persistence_for)
+
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    process_registry._completion_consumed.discard("proc_mine")
+    isolated_queue.put(
+        {
+            "type": "completion",
+            "session_id": "proc_mine",
+            "command": "echo mine",
+            "exit_code": 0,
+            "output": "mine",
+            **routing,
+        }
+    )
+
+    stop = threading.Event()
+    stop.set()
+
+    try:
+        server._notification_poller_loop(stop, "sid_a", sess)
+
+        status_calls = [a for a in emitted if a[0] == "status.update"]
+        assert len(status_calls) == 1
+        assert status_calls[0][2]["kind"] == "process"
+        assert len(delivered) == 1
+        assert "proc_mine" in delivered[0]
+    finally:
+        server._sessions.pop("sid_a", None)
+        while not process_registry.completion_queue.empty():
+            process_registry.completion_queue.get_nowait()
+
+def test_run_prompt_submit_requeues_foreign_completion(
+    monkeypatch, tmp_path, exit_code
+):
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    _configure_immediate_prompt_run(monkeypatch, tmp_path)
+    turns = []
+    session_a = _session(session_key="session-a")
+    session_b = _session(
+        session_key="session-b",
+        agent=_RecordingAgent(turns),
+        running=True,
+    )
+    event = {
+        "type": "completion",
+        "session_id": f"proc_foreign_{exit_code}",
+        "session_key": "session-a",
+        "command": "safe-test-command",
+        "exit_code": exit_code,
+        "output": "foreign",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    server._sessions["sid_a"] = session_a
+    server._sessions["sid_b"] = session_b
+
+    try:
+        server._run_prompt_submit("rid-b", "sid_b", session_b, "session-b-turn")
+
+        assert turns == ["session-b-turn"]
+        assert isolated_queue.get_nowait() == event
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid_a", None)
+        server._sessions.pop("sid_b", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+
+def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp_path):
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    _configure_immediate_prompt_run(monkeypatch, tmp_path)
+    turns = []
+    session = _session(
+        session_key="session-a",
+        agent=_RecordingAgent(turns),
+        running=True,
+    )
+    event = {
+        "type": "completion",
+        "session_id": "proc_polled",
+        "session_key": "session-a",
+        "command": "safe-test-command",
+        "exit_code": 0,
+        "output": "observed but not consumed",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    process_registry._completion_consumed.discard(event["session_id"])
+    process_registry._poll_observed.add(event["session_id"])
+    server._sessions["sid_a"] = session
+
+    try:
+        server._run_prompt_submit("rid-a", "sid_a", session, "session-a-turn")
+
+        assert turns[0] == "session-a-turn"
+        assert len(turns) == 2
+        assert "proc_polled" in turns[1]
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid_a", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+        process_registry._poll_observed.discard(event["session_id"])
+
+def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_threading(
+    monkeypatch, tmp_path
+):
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    _configure_immediate_prompt_run(
+        monkeypatch, tmp_path, immediate_threads=False
+    )
+    real_thread_class = threading.Thread
+    threads = []
+    nested_started = threading.Event()
+    release_nested = threading.Event()
+    turns = []
+
+    def _recording_thread(*args, **kwargs):
+        thread = real_thread_class(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    class _BlockingNotificationAgent(_RecordingAgent):
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            turns.append(prompt)
+            if "proc_batch_1" in prompt:
+                nested_started.set()
+                if not release_nested.wait(timeout=5):
+                    raise TimeoutError("notification turn was not released")
+            return {"final_response": "", "messages": []}
+
+    monkeypatch.setattr(server.threading, "Thread", _recording_thread)
+    session = _session(
+        session_key="session-a",
+        agent=_BlockingNotificationAgent(turns),
+        running=True,
+    )
+    events = [
+        {
+            "type": "completion",
+            "session_id": f"proc_batch_{index}",
+            "session_key": "session-a",
+            "command": "safe-test-command",
+            "exit_code": 0,
+            "output": f"owned-{index}",
+        }
+        for index in range(1, 4)
+    ]
+    # Consecutive completions share one turn (#104671); a watch_match is a turn
+    # barrier, so it is the in-flight turn behind which batch_2/batch_3 must survive.
+    events[0].update(type="watch_match", pattern="owned-1")
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    for event in events:
+        isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    server._sessions["sid_a"] = session
+
+    try:
+        server._run_prompt_submit("rid-a", "sid_a", session, "session-a-turn")
+
+        assert nested_started.wait(timeout=5)
+        threads[0].join(timeout=5)
+        assert not threads[0].is_alive()
+        # Membership, not order: the completion_queue is process-global, and
+        # notification pollers leaked by earlier session.init tests in this
+        # file legitimately steal-and-requeue foreign-session events (see
+        # _notification_poller_loop's belongs-elsewhere branch), rotating the
+        # queue. The requeue contract is that batch_2 and batch_3 both remain
+        # queued (never consumed) while batch_1's turn is in flight — so drain
+        # with a deadline (an event may be transiently held by a poller
+        # mid-cycle) and assert exactly {batch_2, batch_3} come back.
+        queued: dict = {}
+        deadline = time.time() + 5.0
+        while time.time() < deadline and set(queued) != {
+            "proc_batch_2",
+            "proc_batch_3",
+        }:
+            try:
+                evt = isolated_queue.get(timeout=0.1)
+            except _queue_mod.Empty:
+                continue
+            queued[evt["session_id"]] = evt
+        assert set(queued) == {"proc_batch_2", "proc_batch_3"}
+    finally:
+        release_nested.set()
+        for thread in threads:
+            thread.join(timeout=5)
+        server._sessions.pop("sid_a", None)
+        while not isolated_queue.empty():
+            isolated_queue.get_nowait()
+        for event in events:
+            process_registry._completion_consumed.discard(event["session_id"])
+            process_registry._poll_observed.discard(event["session_id"])
+
+def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage(
+    monkeypatch, tmp_path
+):
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    class _CompressionDB:
+        def resolve_resume_target(self, key):
+            return "new-child-key" if key == "old-parent-key" else key
+
+    _configure_immediate_prompt_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "_get_db", lambda: _CompressionDB())
+    monkeypatch.setattr(server, "_persistence_for", _lineage_persistence_for)
+    ownership_checks = []
+    original_owns_event = server._session_owns_notification_event
+
+    def _record_ownership_check(sid, checked_session, checked_event):
+        ownership_checks.append(checked_event["session_id"])
+        return original_owns_event(sid, checked_session, checked_event)
+
+    monkeypatch.setattr(
+        server, "_session_owns_notification_event", _record_ownership_check
+    )
+    turns = []
+    session = _session(
+        session_key="new-child-key",
+        agent=_RecordingAgent(turns),
+        running=True,
+    )
+    event = {
+        "type": "completion",
+        "session_id": "proc_precompression",
+        "session_key": "old-parent-key",
+        "command": "safe-test-command",
+        "exit_code": 0,
+        "output": "owned",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    server._sessions["sid_b"] = session
+
+    try:
+        server._run_prompt_submit("rid-b", "sid_b", session, "session-b-turn")
+
+        assert turns[0] == "session-b-turn"
+        assert len(turns) == 2
+        assert "proc_precompression" in turns[1]
+        assert ownership_checks == ["proc_precompression"]
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid_b", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+
+def test_run_prompt_submit_prefers_origin_ui_session_id(monkeypatch, tmp_path):
+    import queue as _queue_mod
+
+    from tools.process_registry import process_registry
+
+    _configure_immediate_prompt_run(monkeypatch, tmp_path)
+    ownership_checks = []
+    original_owns_event = server._session_owns_notification_event
+
+    def _record_ownership_check(sid, checked_session, checked_event):
+        ownership_checks.append(checked_event["session_id"])
+        return original_owns_event(sid, checked_session, checked_event)
+
+    monkeypatch.setattr(
+        server, "_session_owns_notification_event", _record_ownership_check
+    )
+    turns = []
+    session = _session(
+        session_key="current-key",
+        agent=_RecordingAgent(turns),
+        running=True,
+    )
+    event = {
+        "type": "completion",
+        "session_id": "proc_origin_owned",
+        "session_key": "stale-durable-key",
+        "origin_ui_session_id": "sid_b",
+        "command": "safe-test-command",
+        "exit_code": 0,
+        "output": "owned",
+    }
+    isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
+    isolated_queue.put(event)
+    monkeypatch.setattr(process_registry, "completion_queue", isolated_queue)
+    server._sessions["sid_b"] = session
+
+    try:
+        server._run_prompt_submit("rid-b", "sid_b", session, "session-b-turn")
+
+        assert turns[0] == "session-b-turn"
+        assert len(turns) == 2
+        assert "proc_origin_owned" in turns[1]
+        assert ownership_checks == ["proc_origin_owned"]
+        assert isolated_queue.empty()
+    finally:
+        server._sessions.pop("sid_b", None)
+        process_registry._completion_consumed.discard(event["session_id"])
+
+
+    """session.create must NOT eagerly write a DB row.
+
+    Every TUI/desktop launch opens a session here just to paint the composer;
+    eagerly creating a row left an empty "Untitled" session behind for every
+    launch the user never typed into. The row is created lazily on first prompt.
+    """
+    created = []
+
+    class _FakeDB:
+        def create_session(self, *args, **kwargs):
+            created.append((args, kwargs))
+
+    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
+    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+    monkeypatch.setattr(
+        server.threading,
+        "Timer",
+        lambda *a, **k: types.SimpleNamespace(daemon=False, start=lambda: None),
+    )
+
+    resp = server.handle_request(
+        {"id": "1", "method": "session.create", "params": {"cols": 80}}
+    )
+    sid = resp["result"]["session_id"]
+    try:
+        assert resp["result"]["stored_session_id"]
+        assert created == [], "session.create should not persist an empty DB row"
+    finally:
+        server._sessions.pop(sid, None)
+
+def test_config_set_yolo_toggles_session_scope():
+    from tools.approval import clear_session, is_session_yolo_enabled
+
+    server._sessions["sid"] = _session()
+    try:
+        resp_on = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {"session_id": "sid", "key": "yolo"},
+            }
+        )
+        assert resp_on["result"]["value"] == "1"
+        assert is_session_yolo_enabled("session-key") is True
+
+        resp_off = server.handle_request(
+            {
+                "id": "2",
+                "method": "config.set",
+                "params": {"session_id": "sid", "key": "yolo"},
+            }
+        )
+        assert resp_off["result"]["value"] == "0"
+        assert is_session_yolo_enabled("session-key") is False
+    finally:
+        clear_session("session-key")
+        server._sessions.clear()
+
+def test_config_get_approval_mode_fails_safe_to_manual_for_invalid_explicit_value(
+    tmp_path, monkeypatch
+):
+    import hermes_yaml as yaml
+
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    # _load_approval_mode delegates to the canonical resolver in
+    # tools.approval, which reads via hermes_cli.config.load_config —
+    # that path resolves HERMES_HOME from the environment, not
+    # server._hermes_home.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        yaml.safe_dump({"approvals": {"mode": "sometimes"}})
+    )
+
+    response = server.handle_request(
+        {"id": "1", "method": "config.get", "params": {"key": "approvals.mode"}}
+    )
+    assert response["result"]["value"] == "manual"
+
+def test_config_set_approval_mode_persists_three_way_value_and_emits_live_status(
+    tmp_path, monkeypatch
+):
+    import hermes_yaml as yaml
+
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    # config.set writes via server._hermes_home, but the post-write
+    # session.info emit resolves the effective mode through the canonical
+    # tools.approval resolver (load_config → env HERMES_HOME).
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    emitted = []
+    monkeypatch.setattr(server, "_emit", lambda *args: emitted.append(args))
+    server._sessions["sid"] = {"agent": object(), "session_key": "profile-session"}
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "config.set",
+                "params": {"key": "approvals.mode", "value": "manual"},
+            }
+        )
+    finally:
+        server._sessions.clear()
+
+    assert resp["result"] == {"key": "approvals.mode", "value": "manual"}
+    assert yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8-sig"))["approvals"]["mode"] == "manual"
+    assert emitted and emitted[0][0:2] == ("session.info", "sid")
+    assert emitted[0][2]["approval_mode"] == "manual"
+
+def test_session_create_close_race_does_not_orphan_resources(monkeypatch):
+    """Regression guard: if session.close runs while session.create's
+    _build thread is still constructing the agent, the build thread
+    must detect the orphan, close the just-built agent, and unregister
+    the notify registration it's about to install - avoiding installing
+    a slash_worker or notify callback for the dead session.  It must also
+    never pre-warm a slash worker (each worker forks the full stdio MCP
+    fleet; spawn is on-demand in slash.exec) - a worker constructed here
+    would be a regression.  Without the early abort the agent outlives
+    the session until gateway shutdown."""
+    import threading
+
+    created_workers: list[str] = []
+    closed_workers: list[str] = []
+    closed_agents: list[str] = []
+    registered_keys: list[str] = []
+    unregistered_keys: list[str] = []
+
+    class _FakeWorker:
+        def __init__(self, key, model, profile_home=None):
+            self.key = key
+            self._closed = False
+            created_workers.append(key)
+
+        def close(self):
+            self._closed = True
+            closed_workers.append(self.key)
+
+    class _FakeAgent:
+        def __init__(self):
+            self.model = "x"
+            self.provider = "openrouter"
+            self.base_url = ""
+            self.api_key = ""
+
+        def close(self):
+            closed_agents.append("closed")
+
+    # Make _build block until we release it — simulates slow agent init.
+    # Also signal when _build actually reaches _make_agent so the test
+    # can close the session at the right moment: session.create now
+    # defers _start_agent_build behind a 50ms timer (see the
+    # `_deferred_build` path in @method("session.create")), so closing
+    # before the build thread has even started would skip the orphan
+    # detection entirely and the test would race a non-event.
+    build_started = threading.Event()
+    release_build = threading.Event()
+    build_entered = threading.Event()
+
+    def _slow_make_agent(sid, key, session_id=None, session_db=None, **_kwargs):
+        build_started.set()
+        build_entered.set()
+        release_build.wait(timeout=3.0)
+        return _FakeAgent()
+
+    # Stub everything _build touches
+    monkeypatch.setattr(server, "_make_agent", _slow_make_agent)
+    monkeypatch.setattr(server, "_SlashWorker", _FakeWorker)
+    monkeypatch.setattr(
+        server,
+        "_get_db",
+        lambda: types.SimpleNamespace(create_session=lambda *a, **kw: None),
+    )
+    monkeypatch.setattr(server, "_session_info", lambda _a, *a2: {"model": "x"})
+    monkeypatch.setattr(server, "_probe_credentials", lambda _a: None)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
+
+    # Shim register/unregister to observe leaks
+    import tools.approval as _approval
+
+    monkeypatch.setattr(
+        _approval,
+        "register_gateway_notify",
+        lambda key, cb: registered_keys.append(key),
+    )
+    monkeypatch.setattr(
+        _approval,
+        "unregister_gateway_notify",
+        lambda key: unregistered_keys.append(key),
+    )
+    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
+
+    # Start: session.create spawns _build thread, returns synchronously
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "session.create",
+            "params": {"cols": 80},
+        }
+    )
+    assert resp.get("result"), f"got error: {resp.get('error')}"
+    sid = resp["result"]["session_id"]
+    own_key = resp["result"]["stored_session_id"]
+    assert build_entered.wait(timeout=1.0), "deferred build did not start"
+
+    # Wait until the (deferred) build thread has actually entered
+    # _make_agent — otherwise session.close pops _sessions[sid] before
+    # _build ever runs, _start_agent_build never calls _build, and we
+    # never exercise the orphan-cleanup path.
+    assert build_started.wait(timeout=2.0), "build thread never entered _make_agent"
+
+    # Build thread is blocked in _slow_make_agent.  Close the session
+    # NOW — this pops _sessions[sid] before _build can install the
+    # worker/notify.
+    close_resp = server.handle_request(
+        {
+            "id": "2",
+            "method": "session.close",
+            "params": {"session_id": sid},
+        }
+    )
+    assert close_resp.get("result", {}).get("closed") is True
+
+    # At this point session.close saw agent=None and slash_worker=None (never
+    # eagerly installed) so it had nothing to close.  Release the build thread:
+    # it must close the agent that finishes late and abort before registering
+    # any more session resources - without ever having constructed a worker.
+    release_build.set()
+
+    # Give the build thread a moment to run through its finally.
+    for _ in range(100):
+        if closed_agents:
+            break
+        import time
+
+        time.sleep(0.02)
+
+    assert closed_agents == ["closed"], (
+        "agent built after session.close was never closed - "
+        f"closed_agents={closed_agents}"
+    )
+    assert created_workers == [], (
+        f"build thread pre-warmed a slash worker (spawn must stay on-demand "
+        f"in slash.exec) — created_workers={created_workers}"
+    )
+    # Notify may be unregistered by both session.close (unconditional)
+    # and the orphan-cleanup path; the key guarantee is that THIS session's
+    # key gets unregistered (any prior close already popped the callback; the
+    # duplicate is a no-op). Match on our own key, not the global count: the
+    # registry is process-wide and a leaked _build thread from another
+    # session.create test can append a foreign key here and falsely satisfy
+    # a bare `>= 1`.
+    assert own_key in unregistered_keys, (
+        f"orphan notify registration was not unregistered — "
+        f"{own_key} not in unregistered_keys={unregistered_keys}"
+    )
+    assert own_key not in registered_keys, (
+        f"the abandoned build registered {own_key} for a closed session"
+    )
+
+def test_session_create_no_race_keeps_worker_alive(monkeypatch):
+    """Regression guard: when session.close does NOT race, the build
+    thread must install the notify normally and leave it alone (no
+    over-eager cleanup) — and must not pre-warm a slash worker (spawn
+    is on-demand in slash.exec)."""
+    closed_workers: list[str] = []
+    unregistered_keys: list[str] = []
+
+    class _FakeWorker:
+        def __init__(self, key, model, profile_home=None):
+            self.key = key
+
+        def close(self):
+            closed_workers.append(self.key)
+
+    class _FakeAgent:
+        def __init__(self):
+            self.model = "x"
+            self.provider = "openrouter"
+            self.base_url = ""
+            self.api_key = ""
+
+    monkeypatch.setattr(server, "_make_agent", lambda sid, key, session_db=None, **_kwargs: _FakeAgent())
+    monkeypatch.setattr(server, "_SlashWorker", _FakeWorker)
+    monkeypatch.setattr(
+        server,
+        "_get_db",
+        lambda: types.SimpleNamespace(create_session=lambda *a, **kw: None),
+    )
+    monkeypatch.setattr(server, "_session_info", lambda _a, *a2: {"model": "x"})
+    monkeypatch.setattr(server, "_probe_credentials", lambda _a: None)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
+
+    import tools.approval as _approval
+
+    monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
+    monkeypatch.setattr(
+        _approval,
+        "unregister_gateway_notify",
+        lambda key: unregistered_keys.append(key),
+    )
+    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
+
+    # Isolate from sibling-test leakage: daemon build threads from prior
+    # session.create tests in the same shard process mutate the shared
+    # ``server._sessions`` dict under ``_sessions_lock`` and can replace/pop
+    # entries mid-run, which would flip this build thread's ``replaced`` check
+    # to True and trigger a spurious unregister. Snapshot, clear, and restore
+    # so this test sees only its own session regardless of shard composition.
+    _saved_sessions = dict(server._sessions)
+    server._sessions.clear()
+
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.create",
+                "params": {"cols": 80},
+            }
+        )
+        sid = resp["result"]["session_id"]
+
+        # Wait for the build to finish (ready event inside session dict).
+        session = server._sessions[sid]
+        built = session["agent_ready"].wait(timeout=10.0)
+        assert built, "agent build did not complete within timeout"
+
+        # Build finished without a close race — nothing should have been
+        # cleaned up by the orphan check.  Scope the assertions to THIS
+        # test's own session_key: a daemon build thread leaked from a prior
+        # session.create test in the same shard process can fire close/
+        # unregister against its own (foreign) key after we've patched the
+        # global hooks, polluting these lists.  Filtering by this session's
+        # key keeps the regression intent (this session's worker/notify must
+        # survive) while making the test immune to shard composition.
+        # (flaky under -j 8: foreign key e.g. 20260629_210208_d4f545)
+        own_key = session["session_key"]
+        own_closed = [k for k in closed_workers if k == own_key]
+        own_unregistered = [k for k in unregistered_keys if k == own_key]
+        assert (
+            own_closed == []
+        ), f"build thread closed its own worker despite no race: {own_closed}"
+        assert (
+            own_unregistered == []
+        ), f"build thread unregistered its own notify despite no race: {own_unregistered}"
+
+        # No pre-warmed worker: slash.exec spawns on demand, so a fresh
+        # session that hasn't run a worker-routed command carries None.
+        assert session.get("slash_worker") is None
+    finally:
+        # Cleanup + restore sibling sessions we snapshotted.
+        server._sessions.clear()
+        server._sessions.update(_saved_sessions)
+
+def test_session_create_continues_when_state_db_is_unavailable(monkeypatch):
+    class _FakeWorker:
+        def __init__(self, key, model, profile_home=None):
+            self.key = key
+
+        def close(self):
+            return None
+
+    class _FakeAgent:
+        def __init__(self):
+            self.model = "x"
+            self.provider = "openrouter"
+            self.base_url = ""
+            self.api_key = ""
+
+    emits = []
+
+    monkeypatch.setattr(server, "_make_agent", lambda sid, key, session_db=None, **_kwargs: _FakeAgent())
+    monkeypatch.setattr(server, "_SlashWorker", _FakeWorker)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_session_info", lambda _a, *a2: {"model": "x"})
+    monkeypatch.setattr(server, "_probe_credentials", lambda _a: None)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
+    monkeypatch.setattr(server, "_emit", lambda *a, **kw: emits.append(a))
+
+    import tools.approval as _approval
+
+    monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
+    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
+
+    resp = server.handle_request(
+        {"id": "1", "method": "session.create", "params": {"cols": 80}}
+    )
+    sid = resp["result"]["session_id"]
+    session = server._sessions[sid]
+    session["agent_ready"].wait(timeout=2.0)
+
+    assert session["agent_error"] is None
+    assert session["agent"] is not None
+    assert not any(args and args[0] == "error" for args in emits)
+
+    server._sessions.pop(sid, None)

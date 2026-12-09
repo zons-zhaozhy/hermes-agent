@@ -9,7 +9,7 @@ import json
 import pytest
 
 from tests.tools.test_bot_mode_dm import _canonical_target, _capture_spawn, _FakeAgent, _managed_home
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
 from tools.message_agent_tool import message_agent_tool
 
 
@@ -71,3 +71,7 @@ def test_remote_default_is_never_offered_as_a_bare_form_a_local_profile_answers_
     assert offered != "default" and ack["status"] == "queued", (offered, ack)
     assert authority.calls == []
     assert [(e["target_connection"], e["target_profile"]) for e in bot_relay.claim_pending_envelopes(sender)] == [("box", "default")]
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+

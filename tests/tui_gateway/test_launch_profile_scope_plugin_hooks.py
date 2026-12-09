@@ -23,7 +23,7 @@ import pytest
 from agent.secret_scope import set_multiplex_active
 from hermes_cli import plugins as plugins_mod
 from hermes_constants import get_hermes_home, get_hermes_home_override
-from tools.daemon_pool import DaemonThreadPoolExecutor
+from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from tui_gateway import server
 from tui_gateway import launch_profile_policy as lpp
@@ -137,3 +137,7 @@ def test_single_profile_launch_scope_binds_no_override(two_homes):
         server._release_profile_runtime_scope_tokens(scopes)
     assert seen == [{"home": "hermes_home", "x": "alpha", "bound": False}]
     assert Path(get_hermes_home()) == launch
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+

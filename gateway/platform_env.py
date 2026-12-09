@@ -184,7 +184,8 @@ class EnvCred:
 def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
     """``plugins/platforms/<directory>/<stem>.py`` (a light declaration module importing only core)
     executed from its file under a private name: the plugin package (``__init__``, adapter,
-    ``register()``) is never imported. None when absent or *directory* is not a bundled plugin."""
+    ``register()``) is never imported. None when absent, when *directory* is not a bundled plugin, or
+    when the file raises on import (logged once)."""
     from gateway.config import Platform
     if directory not in Platform._scan_bundled_plugin_platforms()[0]:
         return None
@@ -194,7 +195,16 @@ def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
         return None
     spec = importlib.util.spec_from_file_location(f"_hermes_bundled_{stem}_{directory}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # health: allow BLE001 -- one broken bundled declaration must not stop config load
+        # A folder an earlier release shipped and a file-level update left behind (a platform that has
+        # since moved out of core still names ``Platform.<X>``) must not take the gateway down: the
+        # platform reads as unavailable, once per process (the cache keeps the None).
+        logger.warning("Ignoring bundled platform %r: %s.py could not be loaded (%s: %s); the platform is "
+                       "unavailable. Remove %s if it is a leftover from an earlier release.",
+                       directory, stem, type(exc).__name__, exc, path.parent)
+        return None
     return module
 
 
@@ -223,3 +233,21 @@ def authz_field(name: str, field: str, entry: Any = None) -> Any:
     always enforced for it; never looser than the bundled adapter."""
     value = getattr(entry, field, None) if entry is not None else None
     return value or bundled_authz(str(name or "").strip().lower()).get(field)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
+    """``plugins/platforms/<directory>/<stem>.py`` (a light declaration module importing only core)
+    executed from its file under a private name: the plugin package (``__init__``, adapter,
+    ``register()``) is never imported. None when absent or *directory* is not a bundled plugin."""
+    from gateway.config import Platform
+    if directory not in Platform._scan_bundled_plugin_platforms()[0]:
+        return None
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    path = get_bundled_plugins_dir() / "platforms" / directory / f"{stem}.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(f"_hermes_bundled_{stem}_{directory}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

@@ -9,17 +9,16 @@ import json
 import re
 import string
 from typing import Any
-from urllib.parse import urlparse
 
 from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_effort,
-    clamp_reasoning_config, kimi_supported_efforts, requested_effort, tokenhub_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
+    kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
 from session_rules.turns import coalesce_tool_call_id
 from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
-from agent.prompt_builder import DEVELOPER_ROLE_MODELS
+from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
 
@@ -27,7 +26,7 @@ from agent.transports.types import NormalizedResponse, ToolCall, Usage
 # declarations); aliased on the wire, mapped back in normalize_response.
 # xAI's chat-completions API reserves the function name ``tool_search`` for its own server-side tool and
 # rejects any request declaring a client function with that name (HTTP 400 "The function name tool_search is
-# reserved for the tool_search tool", #95003). The Tool Search bridge (tools/tool_search.py) assembles its
+# reserved for the tool_search tool", #95003). The Tool Search bridge (tools/deferral.py) assembles its
 # client-side discovery tool under the same literal name for every provider, so Grok providers are unusable
 # whenever the bridge is active. Mirror the web_search treatment in transports/codex.py
 # (_rename_client_web_search_for_xai): alias the wire declaration and map the alias back in
@@ -165,7 +164,7 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_
     narrower sets clamp again downstream. A model on the managed local server is clamped onto the levels
     its chat template accepts: the template raises on any other level and llama-server answers HTTP 500.
     """
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
+    return clamp_chat_reasoning(reasoning_config, model, base_url)
 
 
 from agent.gemini_model_family import (
@@ -185,17 +184,6 @@ def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None,
     if not thinking_config:
         return requested
     return effective_gemini_max_output_tokens(requested, thinking_config)
-
-
-def _is_openai_api_base_url(base_url: Any) -> bool:
-    """True only for the exact api.openai.com host (implies ``prompt_cache_key`` support).
-
-    Not a substring match: Azure / strict compat endpoints stay opt-in via ``supports_prompt_cache_key``.
-    """
-    try:
-        return (urlparse(str(base_url or "").strip()).hostname or "").lower() == "api.openai.com"
-    except Exception:
-        return False
 
 
 _GEMINI_SIGNATURE_HOSTS = ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")
@@ -297,25 +285,26 @@ def _pareto_score(raw: Any) -> float | None:
     return score if score is not None and 0.0 <= score <= 1.0 else None
 
 
-def _swap_developer_role(sanitized: list, model_lower: str) -> list:
-    """GPT-5/Codex models take a ``developer`` role instead of ``system``."""
+def _swap_developer_role(sanitized: list, system_role: str) -> list:
     if (
         sanitized and isinstance(sanitized[0], dict) and sanitized[0].get("role") == "system"
-        and any(p in model_lower for p in DEVELOPER_ROLE_MODELS)
+        and system_role == "developer"
     ):
         return [{**sanitized[0], "role": "developer"}, *sanitized[1:]]
     return sanitized
 
 
-def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, profile_max: Any = None) -> None:
+def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, compat, profile_max: Any = None) -> None:
     """Preserve internal task/recovery budgets and provider protocol exceptions."""
     max_tokens_fn = params.get("max_tokens_param_fn")
-    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens")):
-        if candidate is not None and max_tokens_fn:
-            api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)))
+    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens"), profile_max or None):
+        if candidate is not None and (compat.max_tokens_param or callable(max_tokens_fn)):
+            value = _raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)
+            if compat.max_tokens_param:
+                api_kwargs[compat.max_tokens_param] = value
+            elif callable(max_tokens_fn):
+                api_kwargs.update(max_tokens_fn(value))
             return
-    if profile_max and max_tokens_fn:
-        api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, profile_max)))
 
 
 
@@ -342,12 +331,14 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     return api_kwargs
 
 
-def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
+def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, compat) -> dict[str, Any]:
     """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
     _add_prompt_cache_key(
-        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=supports_prompt_cache_key,
+        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
     return api_kwargs
 
 
@@ -458,6 +449,329 @@ def _sanitize_message(
             out_msg["tool_calls"] = copied_tool_calls
     return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
 
+
+class ChatCompletionsTransport(ProviderTransport):
+    """Transport for api_mode='chat_completions'."""
+
+    # ``{alias: original}`` of the most recent request. ``None`` = no request recorded
+    # (normalize-only call sites) -> static alias; ``{}`` = no aliases emitted.
+    _last_wire_aliases: dict[str, str] | None = None
+
+    @property
+    def api_mode(self) -> str:
+        return "chat_completions"
+
+    def convert_messages(self, messages: list[dict[str, Any]], **kwargs) -> list[dict[str, Any]]:
+        """Strip internal fields that strict chat-completions providers reject (HTTP 400/422).
+
+        Returns the input list unchanged when nothing needs sanitizing.
+        """
+        profile = kwargs.get("provider_profile")
+        provider = getattr(profile, "name", None) or kwargs.get("provider")
+        strip_extra_content = not _model_consumes_thought_signature(kwargs.get("model"), kwargs.get("base_url"), provider)
+        native_type = getattr(profile, "native_reasoning_details_type", None) or None
+        carriers = _wire_reasoning_carriers(provider, kwargs.get("base_url"))
+        if native_type and carriers:
+            # A profile declaring a native carrier type consumes replayed details by contract.
+            carriers = carriers | {"reasoning_details"}
+        strip_reasoning = frozenset({"reasoning_content", "reasoning", "reasoning_details"}) - carriers
+        mistral_ids = _route_requires_mistral_tool_ids(provider, kwargs.get("model"), kwargs.get("base_url"))
+        sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
+                                                 mistral_tool_ids=mistral_ids))
+                           for m in messages]
+        if all(s is None for _, s in sanitized_pairs):
+            return messages
+        return [m if s is None else s for m, s in sanitized_pairs]
+
+    def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Tools are already in OpenAI format — identity."""
+        return tools
+
+    def build_kwargs(
+        self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, **params,
+    ) -> dict[str, Any]:
+        """Build chat.completions.create() kwargs.
+
+        With ``provider_profile`` every quirk comes from the profile; the legacy flag
+        path below (is_kimi, is_openrouter, ...) is only reached for unregistered providers.
+        """
+        _profile = params.get("provider_profile")
+        compat = params.get("request_compat") or resolve_request_compat(
+            model=model, provider=params.get("provider_name") or "", base_url=params.get("base_url") or "",
+            profile=_profile, supports_prompt_cache_key=params.get("supports_prompt_cache_key", False),
+            role_model=params.get("model_lower") if _profile is None else None)
+        # Read before convert_messages strips the key; only a profile that asks for it consumes it.
+        params["data_use"] = data_use_requirement(messages)
+        sanitized = self.convert_messages(
+            messages, model=model, base_url=params.get("base_url"), provider_profile=_profile,
+            provider=params.get("provider_name"),
+        )
+        if _profile:
+            return self._build_kwargs_from_profile(_profile, model, sanitized, tools, params, compat)
+
+        sanitized = _swap_developer_role(sanitized, compat.system_role)
+        api_kwargs = _base_kwargs(model, sanitized, tools, params)
+
+        is_kimi = params.get("is_kimi", False)
+        supports_reasoning = params.get("supports_reasoning", False)
+        reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
+        _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat)
+
+        # Kimi / TokenHub by host (agents with no registered profile): top-level reasoning_effort (unless thinking disabled).
+        thinking_off = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+        _e = requested_effort(reasoning_config)
+        if is_kimi and not thinking_off:
+            # K3 = low/high/max (server default high), K2-era = low/medium/high (default medium).
+            _supported = kimi_supported_efforts(model)
+            is_k3 = _supported is KIMI_K3_EFFORTS
+            api_kwargs["reasoning_effort"] = (
+                ("high" if is_k3 else "medium") if _e is None
+                else clamp_effort(_e, _supported, KIMI_K3_OVERRIDES if is_k3 else None)
+            )
+        if params.get("is_tokenhub", False) and not thinking_off:
+            api_kwargs["reasoning_effort"] = tokenhub_effort(_e)
+
+        extra_body: dict[str, Any] = {}
+        is_openrouter = params.get("is_openrouter", False)
+        base_url = params.get("base_url")
+        if is_openrouter and params.get("provider_preferences"):
+            extra_body["provider"] = params["provider_preferences"]
+        # Pareto Code router plugin (same shape as the OpenRouter profile path).
+        if is_openrouter and model == "openrouter/pareto-code":
+            _pareto_score_f = _pareto_score(params.get("openrouter_min_coding_score"))
+            if _pareto_score_f is not None:
+                extra_body["plugins"] = [{"id": "pareto-router", "min_coding_score": _pareto_score_f}]
+        if is_kimi:
+            extra_body["thinking"] = {"type": "disabled" if thinking_off else "enabled"}
+
+        if supports_reasoning:
+            # An endpoint claimed by a profile (providers.profile_for_host) takes its verbatim payload.
+            if params.get("profile_endpoint", False):
+                if params.get("endpoint_reasoning") is not None:
+                    extra_body["reasoning"] = params["endpoint_reasoning"]
+            else:
+                _effort = (reasoning_config.get("effort", "medium") or "medium") if reasoning_config and isinstance(reasoning_config, dict) else "medium"
+                # Honor explicit "thinking off" like the profile path — never re-enable it.
+                off = thinking_off or _effort == "none"
+                extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else _effort}
+
+        if str(params.get("provider_name") or "").strip().lower() == "gemini":
+            raw_thinking_config = _build_gemini_thinking_config(model, reasoning_config)
+            if _is_gemini_openai_compat_base_url(base_url):
+                thinking_config = _snake_case_gemini_thinking_config(raw_thinking_config)
+                if thinking_config:
+                    openai_compat_extra = extra_body.get("extra_body", {})
+                    openai_compat_extra["google"] = {**openai_compat_extra.get("google", {}), "thinking_config": thinking_config}
+                    extra_body["extra_body"] = openai_compat_extra
+            elif raw_thinking_config:
+                extra_body["thinking_config"] = raw_thinking_config
+
+        if params.get("extra_body_additions"):
+            extra_body.update(params["extra_body_additions"])
+        if extra_body:
+            api_kwargs["extra_body"] = extra_body
+        if params.get("request_overrides"):
+            api_kwargs.update(params["request_overrides"])
+        return _finish_kwargs(api_kwargs, sanitized, params, compat)
+
+    def _build_kwargs_from_profile(self, profile, model, sanitized, tools, params, compat):
+        """Build API kwargs from a ProviderProfile — every quirk comes from the profile object."""
+        sanitized = _swap_developer_role(profile.prepare_messages(sanitized), compat.system_role)
+        api_kwargs = _base_kwargs(model, sanitized, tools, params, profile=profile)
+
+        reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
+        # Profiles fronting several backends override get_max_tokens() per model.
+        _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat, profile_max=profile.get_max_tokens(model))
+
+        # LM Studio's probed allowed_options ride only when present, so plugin hooks written
+        # against the older keyword set (no ``**context``) keep working.
+        _lm_options = params.get("lmstudio_reasoning_options")
+        extra_body_from_profile, top_level_from_profile = profile.build_api_kwargs_extras(
+            reasoning_config=reasoning_config, supports_reasoning=params.get("supports_reasoning", False),
+            qwen_session_metadata=params.get("qwen_session_metadata"), model=model,
+            base_url=params.get("base_url"), ollama_num_ctx=params.get("ollama_num_ctx"),
+            session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
+            **({"lmstudio_reasoning_options": _lm_options} if _lm_options is not None else {}),
+        )
+        api_kwargs.update(top_level_from_profile)
+
+        extra_body: dict[str, Any] = {}
+        profile_body = profile.build_extra_body(
+            session_id=params.get("session_id"), provider_preferences=params.get("provider_preferences"), model=model,
+            base_url=params.get("base_url"), reasoning_config=reasoning_config,
+            openrouter_min_coding_score=params.get("openrouter_min_coding_score"), data_use=params.get("data_use"),
+        )
+        for part in (profile_body, extra_body_from_profile, params.get("extra_body_additions")):
+            if part:
+                extra_body.update(part)
+        for k, v in (params.get("request_overrides") or {}).items():
+            if k == "extra_body" and isinstance(v, dict):
+                extra_body.update(v)
+            else:
+                api_kwargs[k] = v
+
+        if extra_body:
+            # Native Gemini speaks Google's REST schema: OpenAI-style extra_body
+            # keys (tags, reasoning, provider, ...) are unknown fields -> HTTP 400.
+            # The native client reads only thinking_config and the long-decode budget.
+            if is_native_gemini_base_url(params.get("base_url")):
+                extra_body = {k: v for k, v in extra_body.items() if k in ("thinking_config", "thinkingConfig", "max_output_tokens")}
+            if extra_body:
+                api_kwargs["extra_body"] = extra_body
+        return _finish_kwargs(api_kwargs, sanitized, params, compat)
+
+    def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
+        """Normalize an OpenAI ChatCompletion.
+
+        Gemini ``extra_content`` rides on ToolCall.provider_data; ``reasoning_content`` and
+        ``reasoning_details`` stay distinct in provider_data because downstream reads them so.
+        """
+        choice = response.choices[0]
+        msg = getattr(choice, "message", None)
+        _fr = getattr(choice, "finish_reason", None)
+        # Poolside returns int finish_reason; Gemini-fronting gateways return
+        # uppercase STOP / MAX_TOKENS — fold to the OpenAI contract here.
+        finish_reason = _normalize_finish_reason(str(_fr) if isinstance(_fr, int) else _fr) or "stop"
+
+        tool_calls = None
+        if getattr(msg, "tool_calls", None):
+            tool_calls = [tc for tc in (self._normalize_tool_call(tc) for tc in msg.tool_calls) if tc is not None]
+
+        usage = Usage.from_openai(response.usage) if hasattr(response, "usage") and response.usage else None
+
+        # Fields some SDKs park in pydantic ``model_extra`` rather than as attributes.
+        reasoning_content = _attr_or_model_extra(msg, "reasoning_content")
+        provider_data: dict[str, Any] = {}
+        if reasoning_content is not None:
+            provider_data["reasoning_content"] = reasoning_content
+        if getattr(msg, "reasoning_details", None):
+            provider_data["reasoning_details"] = msg.reasoning_details
+        # Message-level carriers (Gemini text-turn signature, profile-declared reasoning keys):
+        # agent/reasoning_carriers.py.
+        from agent.reasoning_carriers import declared_carrier_keys
+
+        opaque_keys, text_keys = declared_carrier_keys()
+        for key in dict.fromkeys(("extra_content", *opaque_keys, *text_keys)):
+            if (value := _attr_or_model_extra(msg, key)) is not None:
+                provider_data[key] = _dump_extra_content(value)
+
+        # OpenAI structured refusal (``message.refusal`` set, ``content`` empty); without
+        # promotion the loop retries a deterministic refusal as an empty response.
+        content = getattr(msg, "content", None)
+        refusal = _attr_or_model_extra(msg, "refusal")
+        if isinstance(refusal, str) and refusal.strip():
+            provider_data["refusal"] = refusal
+            # Terminal ``content_filter`` only when the refusal is the sole payload.
+            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+                content = refusal
+                if finish_reason in (None, "stop"):
+                    finish_reason = "content_filter"
+
+        return NormalizedResponse(
+            content=content, tool_calls=tool_calls, finish_reason=finish_reason,
+            # A profile-declared text carrier doubles as the readable reasoning (first declared wins).
+            reasoning=getattr(msg, "reasoning", None) or next(
+                (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
+            provider_data=provider_data or None,
+        )
+
+    def _normalize_tool_call(self, tc: Any) -> ToolCall | None:
+        """One SDK tool call -> ToolCall; None when it lacks a function/name (matches Relay's codec)."""
+        tc_function = getattr(tc, "function", None)
+        name = getattr(tc_function, "name", None)
+        if tc_function is None or name is None:
+            return None
+        # Reverse only aliases THIS request emitted; a real ``hermes_tool_search`` tool stays itself.
+        alias_map = self._last_wire_aliases
+        if alias_map is None:
+            name = "tool_search" if name == _XAI_TOOL_SEARCH_ALIAS else name
+        else:
+            name = alias_map.get(name, name)
+        arguments = getattr(tc_function, "arguments", None)
+        extra = _attr_or_model_extra(tc, "extra_content")
+        fn_sig = _attr_or_model_extra(tc_function, "thought_signature")  # gateway-signed Gemini 3 calls
+        provider_data = {k: v for k, v in (("extra_content", None if extra is None else _dump_extra_content(extra)),
+                                            ("thought_signature", fn_sig)) if v is not None}
+        call = ToolCall(
+            id=getattr(tc, "id", None), name=name, arguments="{}" if arguments is None else arguments,
+            provider_data=provider_data or None,
+        )
+        if getattr(tc_function, "args_repaired", False) is True:
+            call.args_repaired = True  # stream assembly fixed the JSON; read by tool-call quality metrics
+        return call
+
+    def validate_response(self, response: Any) -> bool:
+        """Check that response has valid choices and is not a router failure shim."""
+        if response is None or not getattr(response, "choices", None):
+            return False
+        return not is_router_timeout_shim(response)
+
+    def extract_cache_stats(self, response: Any) -> dict[str, int] | None:
+        """Cache stats from prompt_tokens_details (OpenRouter/OpenAI) or DeepSeek's top-level prompt_cache_hit_tokens."""
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return None
+        details = getattr(usage, "prompt_tokens_details", None)
+        cached = getattr(details, "cached_tokens", 0) or 0 if details else 0
+        written = getattr(details, "cache_write_tokens", 0) or 0 if details else 0
+        cached = cached or getattr(usage, "prompt_cache_hit_tokens", 0) or 0  # DeepSeek native
+        return {"cached_tokens": cached, "creation_tokens": written} if cached or written else None
+
+
+from agent.transports import register_transport
+
+register_transport("chat_completions", ChatCompletionsTransport)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _is_openai_api_base_url(base_url: Any) -> bool:
+    """True only for the exact api.openai.com host (implies ``prompt_cache_key`` support).
+
+    Not a substring match: Azure / strict compat endpoints stay opt-in via ``supports_prompt_cache_key``.
+    """
+    try:
+        return (urlparse(str(base_url or "").strip()).hostname or "").lower() == "api.openai.com"
+    except Exception:
+        return False
+
+def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_url: str | None = None) -> dict | None:
+    """Clamp Hermes' extended effort set (``ultra``) to the OpenAI-compat wire vocabulary.
+
+    Hermes' internal effort set extends the wire vocabulary with ``ultra`` (the /reasoning command documents
+    none..xhigh|max|ultra). OpenAI- compatible wires — OpenRouter chief among them — accept exactly
+    max|xhigh|high|medium|low|minimal|none and reject the extension with HTTP 400 (#89503). Clamp against
+    the declared wire vocabulary via the shared policy in ``agent.reasoning_effort``; provider profiles with
+    narrower sets clamp again downstream. A model on the managed local server is clamped onto the levels
+    its chat template accepts: the template raises on any other level and llama-server answers HTTP 500.
+    """
+    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
+
+def _swap_developer_role(sanitized: list, model_lower: str) -> list:
+    """GPT-5/Codex models take a ``developer`` role instead of ``system``."""
+    if (
+        sanitized and isinstance(sanitized[0], dict) and sanitized[0].get("role") == "system"
+        and any(p in model_lower for p in DEVELOPER_ROLE_MODELS)
+    ):
+        return [{**sanitized[0], "role": "developer"}, *sanitized[1:]]
+    return sanitized
+
+def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, profile_max: Any = None) -> None:
+    """Preserve internal task/recovery budgets and provider protocol exceptions."""
+    max_tokens_fn = params.get("max_tokens_param_fn")
+    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens")):
+        if candidate is not None and max_tokens_fn:
+            api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)))
+            return
+    if profile_max and max_tokens_fn:
+        api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, profile_max)))
+
+def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
+    """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
+    _add_prompt_cache_key(
+        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=supports_prompt_cache_key,
+        session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
+    )
+    return api_kwargs
 
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
@@ -726,8 +1040,3 @@ class ChatCompletionsTransport(ProviderTransport):
         written = getattr(details, "cache_write_tokens", 0) or 0 if details else 0
         cached = cached or getattr(usage, "prompt_cache_hit_tokens", 0) or 0  # DeepSeek native
         return {"cached_tokens": cached, "creation_tokens": written} if cached or written else None
-
-
-from agent.transports import register_transport
-
-register_transport("chat_completions", ChatCompletionsTransport)

@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from tools import clarify_gateway as clarify_mod
+from approval import clarify_gateway as clarify_mod
 from tests.fixtures.storage_seed import seed_session
 
 
@@ -88,3 +88,7 @@ def test_clarify_without_an_answering_viewer_is_declined(ask, owner):
     (response, answered), _ = ask('cli', on_sent=lambda key: outcomes.append(
         clarify_mod.attempt_text_response('q-cli', 'blue')))
     assert (response, answered) == ('blue', True)
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+

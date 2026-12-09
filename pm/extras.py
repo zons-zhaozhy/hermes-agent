@@ -44,11 +44,12 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "discord": "discord",
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
+    # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
+    # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)
+    # imports them all. python-olm alone (kept from an older venv beside plain
+    # mautrix) does not import OlmMachine. `matrix` already proves mautrix.
+    "matrix-e2ee": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
-    # DingTalk left [all] as "covered by lazy-install"; the adapter imports dingtalk_stream.
-    # Without this entry _anchors() guessed "dingtalk" (nothing imports under that name), so
-    # available() read False forever and ensure_import could neither short-circuit nor sync it.
-    "dingtalk": "dingtalk_stream",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
     "modal": "modal",

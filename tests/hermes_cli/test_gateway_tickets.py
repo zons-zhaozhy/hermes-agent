@@ -20,13 +20,10 @@ import time
 import httpx
 import pytest
 
-from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
-
 from gateway.runtime_bootstrap import TicketStore
 from tests.gateway.test_native_http_auth import daemon, headers
 from tests.gateway.test_normal_runtime_boot import control
-from tests.hermes_cli.test_gateway_attach import REPO, _attach, _serve
+from tests.hermes_cli.test_gateway_attach import REPO, _serve
 from tests.fixtures.child_env import hermes_child_env
 
 
@@ -354,7 +351,6 @@ def test_an_interactive_request_that_names_a_profile_is_refused(home, profile):
 @contextmanager
 def _owner(home, served, tickets=None):
     """A ready owner whose identify answer the test can change; yields that answer (a dict)."""
-    import asyncio
     import threading
     from gateway.control_socket import GatewayControlServer
 
@@ -468,7 +464,12 @@ def _settled(home):
         time.sleep(.05)
 
 
-@pytest.mark.platforms("linux")
+def _stored_sessions(profile_home):
+    with sqlite3.connect(f"file:{profile_home / 'state.db'}?mode=ro", uri=True) as db:
+        return {row[0] for row in db.execute("SELECT id FROM sessions")}
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 def test_the_gateway_takes_a_named_profiles_ticket_on_that_profiles_routes_only(tmp_path):
     with _multiplexing_daemon(tmp_path, ("beta", "gamma")) as (home, descriptor), _channel(home) as (hello, ask, _done):
         assert hello["endpoint"]["instance_id"] == descriptor["instance_id"]
@@ -489,8 +490,6 @@ def test_the_gateway_takes_a_named_profiles_ticket_on_that_profiles_routes_only(
             assert client.get("/api/config?profile=beta", headers=ticket()).status_code == 403
             assert client.get("/api/config?profile=default", headers=ticket("default")).status_code == 200
 
-
-@pytest.mark.platforms("linux")
 def test_the_gateway_takes_profile_management_tickets_on_their_own_routes_only(tmp_path):
     with _multiplexing_daemon(tmp_path, ("beta", "gamma")) as (home, _descriptor), _channel(home) as (hello, ask, _done):
         def ticket(purpose, profile=None):
@@ -536,7 +535,6 @@ def test_the_gateway_takes_profile_management_tickets_on_their_own_routes_only(t
             assert (gone["ok"], gone["error"]["code"]) == (False, "unknown_profile")
             assert client.get("/api/profiles/delta/soul", headers=ticket("native-http", "delta")).status_code == 200
 
-
 async def _socket_calls(origin, ticket, calls):
     """Dial /api/ws with *ticket* and answer each (method, params): its result, or its error message."""
     url = origin.replace("http:", "ws:") + "/api/ws"
@@ -551,13 +549,6 @@ async def _socket_calls(origin, ticket, calls):
             answers.append(reply["result"] if "result" in reply else reply["error"]["message"])
     return answers
 
-
-def _stored_sessions(profile_home):
-    with sqlite3.connect(f"file:{profile_home / 'state.db'}?mode=ro", uri=True) as db:
-        return {row[0] for row in db.execute("SELECT id FROM sessions")}
-
-
-@pytest.mark.platforms("linux")
 def test_one_served_interactive_ticket_opens_a_socket_that_works_in_every_profile(tmp_path):
     with _multiplexing_daemon(tmp_path, ("beta",)) as (home, _descriptor), _channel(home) as (hello, ask, _done):
         origin, beta = hello["endpoint"]["api_origin"], home / "profiles" / "beta"
@@ -583,8 +574,6 @@ def test_one_served_interactive_ticket_opens_a_socket_that_works_in_every_profil
             unspent = ask('{"id":2,"purpose":"interactive"}')["ticket"]
             assert client.get("/api/config", headers=headers(unspent)).status_code == 401
 
-
-@pytest.mark.platforms("linux")
 def test_the_ticket_attach_returns_still_reaches_its_own_profile_only(tmp_path):
     with _multiplexing_daemon(tmp_path, ("beta",)) as (home, _descriptor):
         attached = json.loads(_attach(home).stdout)
@@ -594,3 +583,24 @@ def test_the_ticket_attach_returns_still_reaches_its_own_profile_only(tmp_path):
         assert refused == "profile_mismatch"
         assert own["session_id"] in _stored_sessions(home)
         assert not _stored_sessions(home / "profiles" / "beta")
+
+def _owner(home, served, tickets=None):
+    """A ready owner whose identify answer the test can change; yields that answer (a dict)."""
+    import asyncio
+    import threading
+    from gateway.control_socket import GatewayControlServer
+
+    identify = {"runtime_protocol": 1, "state": "ready", "capabilities": ["session-authority-v1"],
+                "served_profiles": [{"home": str(h), "profile_id": str(h)} for h in served],
+                "authority_epoch": 1, "instance_id": "owner", "api_origin": "http://127.0.0.1:8765",
+                "supervisor": "none"}
+    server = GatewayControlServer(home, verb_handlers={"identify": lambda: identify})
+    server.ticket_store = tickets
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    assert asyncio.run_coroutine_threadsafe(server.start(), loop).result(10)
+    try:
+        yield identify
+    finally:
+        asyncio.run_coroutine_threadsafe(server.stop(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)

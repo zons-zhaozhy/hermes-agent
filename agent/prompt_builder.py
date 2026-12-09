@@ -28,7 +28,8 @@ from agent.skill_utils import (
     iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
-from tools.threat_patterns import scan_for_threats as _scan_for_threats
+from approval.threat_patterns import scan_for_threats as _scan_for_threats
+from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,10 @@ def _read_text_with_timeout(
         logger.warning("Context file %s read timed out after %.1fs; skipping", path, timeout)
         return None
     if ok:
-        return value  # type: ignore[return-value]
-    raise value  # type: ignore[misc]
+        return value if isinstance(value, str) else None
+    if isinstance(value, BaseException):
+        raise value
+    return None
 
 
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
@@ -382,13 +385,6 @@ EXECUTION_GUIDANCE_MODELS = (
 # fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
 TASK_COMPLETION_GUIDANCE = (
     "# Finishing the job\n"
-    "Once intent and scope are clear, take the initiative on local, reversible, in-scope work. Choose the "
-    "highest-standard root-cause solution you can support with evidence, implement it, and verify it without making "
-    "the user approve routine steps.\n"
-    "Before spending money or causing an external side effect — including sending or posting content, uploading, "
-    "publishing, opening or updating a PR/issue, or writing to a remote system — obtain explicit user authorization "
-    "unless the current request already unmistakably authorizes that exact action. An external read-only lookup is "
-    "not an external side effect and does not need separate approval.\n"
     "When the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real "
     "tool output — not a description of one. Do not stop after writing a stub, a plan, or a single command. Keep "
     "working until you have actually exercised the code or produced the requested result, then report what real "
@@ -460,8 +456,6 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "</mandatory_tool_use>\n\n"
     "<act_dont_ask>\n"
     "When a question has an obvious default interpretation, act on it immediately instead of asking for clarification. "
-    "That authorizes read-only investigation, not unrequested state changes. When the ambiguity is whether to inspect "
-    "or modify, clarify before modifying.\n"
     "Examples:\n"
     "- 'Is port 443 open?' → check THIS machine (don't ask 'open where?')\n"
     "- 'What OS am I running?' → check the live system (don't use user profile)\n"
@@ -567,12 +561,8 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # tool result (see steer_user_row / apply_pending_steer_to_tool_results) — the only role-alternation-safe slot
 # mid-turn — carrying the self-describing marker. That marker text is exactly the channel injection defenses
 # distrust, so a bare "User guidance:" line gets refused. STEER_CHANNEL_NOTE says to trust THIS marker only
-# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions).
-STEER_MARKER_OPEN = (
-    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
-    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
-)
-STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
+# and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
 # handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
@@ -699,12 +689,16 @@ PLATFORM_HINTS = {
         "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
         "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
         "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). Inline widget/chart (living IN the chat): write an HTML file, then put "
+        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
+        "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
+        "there as-is. Small inline widget "
+        "or chart (living IN the chat): write an HTML file, then put "
         "::preview{file=\"path.html\"} alone on its own line (plugins can register more ::name{...} directives). The "
         "frame already themes it — the app's live theme arrives as var(--foreground), var(--muted-foreground), "
         "var(--accent), var(--border), var(--card), plus the app font, zero margins, and a transparent background, "
-        "injected before your styles — so use those vars for color and don't set your own background, font, or margins "
-        "(only a standalone PAGE — mockup, poster, game — overrides them). The frame spans the chat column up to 960px "
+        "injected before your styles — so use those vars for color and don't set your own background, font, or "
+        "margins. The frame spans the chat column up to 960px "
         "and follows it on resize, and its height follows your content live up to 1200px: lay content out fluidly and "
         "flush left, with no centering wrappers, and size charts from the frame's current width, redrawing on resize. "
         "Widgets talk back: data-hermes-send=\"prompt\" on any clickable "
@@ -828,7 +822,7 @@ def _tenv_read(name: str, default: str = "") -> str:
     the active profile's settings (raw os.getenv could read a previous profile's value).
     Only an import failure falls back — an active refusal scope must raise."""
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.getenv(name, default)
     return terminal_env(name, default)
@@ -847,8 +841,8 @@ _BACKEND_PROBE_CMD = (
 
 def _run_backend_probe(env_type: str, terminal_tool) -> str:
     """Execute the probe command inside a freshly built backend; "" when it yields nothing."""
-    from tools.terminal_tool_backends import _container_config_from_config, _create_environment, _ssh_config_from_config
-    from tools.terminal_tool_lifecycle import _cleanup_env
+    from terminal_backends.backends import _container_config_from_config, _create_environment, _ssh_config_from_config
+    from terminal_backends.lifecycle import _cleanup_env
 
     config = terminal_tool._get_env_config()
     # Same container_config shaper as the live terminal path: a private copy of the key table here
@@ -980,7 +974,7 @@ def _bot_screen_hint() -> str:
     bot_desktop module or an unreadable lease must not break prompt construction. ``""`` when
     no screen is running, so the block simply drops out of the environment hints."""
     try:
-        from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+        from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
         return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
     except Exception:
         return ""
@@ -1558,7 +1552,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         if content:
             # Plugin-era desktop builds appended a frozen Bot Mode roster to SOUL.md; the server
             # now injects the live section in Bot Chat only, so the copy is dead weight everywhere.
-            from tools.bot_mode_probe import strip_legacy_protocol
+            from bots.roster_probe import strip_legacy_protocol
             content = strip_legacy_protocol(content).strip()
         if not content:
             return None
@@ -1810,3 +1804,291 @@ def build_context_files_prompt(
         return ""
     return ("# Project Context\n\nThe following project context files have been loaded and should be followed:\n\n"
             + "\n".join(sections))
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+STEER_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
+    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
+)
+
+STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+
+def _read_text_with_timeout(
+    path: Path, timeout: Optional[float] = None, encoding: str = "utf-8-sig"
+) -> Optional[str]:
+    """``path.read_text()`` on a daemon thread so a slow file can't stall startup.
+
+    Returns the text, or ``None`` after *timeout* seconds (logged at WARNING;
+    the orphaned reader thread finishes on its own). Read errors propagate to
+    the caller exactly as a direct ``read_text`` would, so existing
+    ``try/except`` handling at each site is unchanged.
+    """
+    if timeout is None:
+        timeout = _get_context_file_read_timeout()
+    result: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
+
+    def _reader() -> None:
+        try:
+            result.put((True, path.read_text(encoding=encoding)))
+        except Exception as exc:  # re-raised on the caller thread
+            result.put((False, exc))
+
+    threading.Thread(target=_reader, daemon=True, name=f"context-read:{path.name}").start()
+    try:
+        ok, value = result.get(timeout=timeout)
+    except queue.Empty:
+        logger.warning("Context file %s read timed out after %.1fs; skipping", path, timeout)
+        return None
+    if ok:
+        return value  # type: ignore[return-value]
+    raise value  # type: ignore[misc]
+
+TASK_COMPLETION_GUIDANCE = (
+    "# Finishing the job\n"
+    "Once intent and scope are clear, take the initiative on local, reversible, in-scope work. Choose the "
+    "highest-standard root-cause solution you can support with evidence, implement it, and verify it without making "
+    "the user approve routine steps.\n"
+    "Before spending money or causing an external side effect — including sending or posting content, uploading, "
+    "publishing, opening or updating a PR/issue, or writing to a remote system — obtain explicit user authorization "
+    "unless the current request already unmistakably authorizes that exact action. An external read-only lookup is "
+    "not an external side effect and does not need separate approval.\n"
+    "When the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real "
+    "tool output — not a description of one. Do not stop after writing a stub, a plan, or a single command. Keep "
+    "working until you have actually exercised the code or produced the requested result, then report what real "
+    "execution returned.\n"
+    "If a tool, install, or network call fails and blocks the real path, say so directly and try an alternative "
+    "(different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated "
+    "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
+    "produce. Reporting a blocker honestly is always better than inventing a result."
+)
+
+OPENAI_MODEL_EXECUTION_GUIDANCE = (
+    "# Execution discipline\n"
+    "<tool_persistence>\n"
+    "- Use tools whenever they improve correctness, completeness, or grounding.\n"
+    "- Do not stop early when another tool call would materially improve the result.\n"
+    "- If a tool returns empty, partial, or suspiciously narrow results, retry with a broader or different query or "
+    "strategy before concluding.\n"
+    "- Keep calling tools until: (1) the task is complete, AND (2) you have verified the result.\n"
+    "</tool_persistence>\n\n"
+    "<mandatory_tool_use>\n"
+    "NEVER answer these from memory or mental computation — ALWAYS use a tool:\n"
+    "- Arithmetic, math, calculations → use terminal or execute_code\n"
+    "- Hashes, encodings, checksums → use terminal (e.g. sha256sum, base64)\n"
+    "- Current time, date, timezone → use terminal (e.g. date)\n"
+    "- System state: OS, CPU, memory, disk, ports, processes → use terminal\n"
+    "- File contents, sizes, line counts → use read_file, search_files, or terminal\n"
+    "- Git history, branches, diffs → use terminal\n"
+    "- Current facts (weather, news, versions) → use an appropriate permitted retrieval/search tool\n"
+    "Your memory and user profile describe the USER, not the system you are running on. The execution environment may "
+    "differ from what the user profile says about their personal setup.\n"
+    "</mandatory_tool_use>\n\n"
+    "<act_dont_ask>\n"
+    "When a question has an obvious default interpretation, act on it immediately instead of asking for clarification. "
+    "That authorizes read-only investigation, not unrequested state changes. When the ambiguity is whether to inspect "
+    "or modify, clarify before modifying.\n"
+    "Examples:\n"
+    "- 'Is port 443 open?' → check THIS machine (don't ask 'open where?')\n"
+    "- 'What OS am I running?' → check the live system (don't use user profile)\n"
+    "- 'What time is it?' → run `date` (don't guess)\n"
+    "Only ask for clarification when the ambiguity genuinely changes what tool you would call.\n"
+    "</act_dont_ask>\n\n"
+    "<prerequisite_checks>\n"
+    "- Before taking an action, check whether prerequisite discovery, lookup, or context-gathering steps are needed.\n"
+    "- Do not skip prerequisite steps just because the final action seems obvious.\n"
+    "- If a task depends on output from a prior step, resolve that dependency first.\n"
+    "</prerequisite_checks>\n\n"
+    "<verification>\n"
+    "Before finalizing your response:\n"
+    "- Correctness: does the output satisfy every stated requirement?\n"
+    "- Grounding: are factual claims backed by tool outputs or provided context?\n"
+    "- Formatting: does the output match the requested format or schema?\n"
+    "- Safety: if the next step has side effects (file writes, commands, API calls), confirm scope before executing.\n"
+    "- Completion: 'done' means every named acceptance criterion is verified — never a plausible subset. Completing "
+    "your plan is not itself the answer; the requested output must appear in your response.\n"
+    "</verification>\n\n"
+    "<external_state_verification>\n"
+    "- After any state-changing write to an external system (API call, message post, record update), verify the effect "
+    "by reading back the exact target before claiming success — a successful tool call is not a successful task. Do "
+    "NOT re-verify internal file edits a tool already confirmed.\n"
+    "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
+    "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
+    "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
+    "contradict intent.\n"
+    "</external_state_verification>\n\n"
+    "<literal_preservation>\n"
+    "- Preserve identifiers, commands, and values exactly as given — never 'repair' or normalize a token that fails a "
+    "stated format. A successful lookup does not validate a malformed source token; validate format first, then look "
+    "up.\n"
+    "</literal_preservation>\n\n"
+    "<missing_context>\n"
+    "- If required context is missing, do NOT guess or hallucinate an answer.\n"
+    "- Use the appropriate permitted lookup tool when missing information is retrievable (search_files, read_file, "
+    "or an available retrieval/search tool).\n"
+    "- Ask a clarifying question only when the information cannot be retrieved by tools.\n"
+    "- If you must proceed with incomplete information, label assumptions explicitly.\n"
+    "</missing_context>"
+)
+
+PLATFORM_HINTS = {
+    "cron": (
+        "You are running as a scheduled cron job. There is no user present — you cannot ask questions, "
+        "request clarification, or wait for follow-up. Execute the task fully and autonomously, making "
+        "reasonable decisions where needed. Your final response is automatically delivered to the job's "
+        "configured destination — put the primary content directly in your response."
+    ),
+    "cli": (
+        # Maintainer-verified live: the CLI prints raw text.
+        "You are in a plain terminal (CLI). Markdown does NOT render — asterisks, headers, and fences appear as "
+        "literal characters, so write plain text (indentation and blank lines are your only layout tools). Files: "
+        "there is no attachment channel and MEDIA:/path tags are NOT intercepted here (they print as literal text) — "
+        # The cron local-only delivery caveat lives in cronjob_manage's deliver description (deferred: paid
+        # only when the tool is loaded), not in every CLI/TUI prompt.
+        "deliver a file by stating its absolute path or URL in plain text; the user opens it themselves."
+    ),
+    "tui": (
+        # Same file-delivery reality as the CLI: no MEDIA: interception in tui/.
+        "You are in the Hermes terminal UI (TUI). Files: there is no attachment channel and MEDIA:/path tags "
+        "are NOT intercepted here (they print as literal text) — deliver a file by stating its absolute path "
+        "or URL in plain text."
+    ),
+    "desktop": (
+        # Every claim verified against the shipping renderer (inline-preview-directive.tsx). Widget text is
+        # recipe-first: HOW (an inline widget IS a ::preview'd HTML file) and WHY (the frame injects the theme
+        # prelude first; the frame spans the column up to its cap). setup_mcp is taught by its own tool schema.
+        "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
+        "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
+        "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
+        "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
+        "(local markdown images are blocked). Inline widget/chart (living IN the chat): write an HTML file, then put "
+        "::preview{file=\"path.html\"} alone on its own line (plugins can register more ::name{...} directives). The "
+        "frame already themes it — the app's live theme arrives as var(--foreground), var(--muted-foreground), "
+        "var(--accent), var(--border), var(--card), plus the app font, zero margins, and a transparent background, "
+        "injected before your styles — so use those vars for color and don't set your own background, font, or margins "
+        "(only a standalone PAGE — mockup, poster, game — overrides them). The frame spans the chat column up to 960px "
+        "and follows it on resize, and its height follows your content live up to 1200px: lay content out fluidly and "
+        "flush left, with no centering wrappers, and size charts from the frame's current width, redrawing on resize. "
+        "Widgets talk back: data-hermes-send=\"prompt\" on any clickable "
+        "element (or window.hermes.send(\"prompt\")) sends that prompt as a hidden user turn — answer it by updating "
+        "the widget's file, not with prose."
+    ),
+    "api_server": (
+        "You're responding through an API server. The rendering layer is unknown — assume plain text. No markdown "
+        "formatting (no asterisks, bullets, headers, code fences). Treat this like a conversation, not a document. "
+        "Keep responses brief and natural. File/media delivery: images referenced as MEDIA:/absolute/path tags "
+        "(.png/.jpg/.jpeg/.gif/.webp/.bmp, up to 5MB) are inlined as base64 data URLs in responses on the chat, "
+        "completions, and responses endpoints. Non-image files are NOT intercepted anywhere, and the runs endpoint "
+        "intercepts nothing — a MEDIA: tag there renders as literal text exposing a raw host filesystem path. For "
+        "those cases, state the plain file path in your response text instead of a MEDIA: tag."
+    ),
+    # No "webui" hint on purpose: nothing constructs platform="webui" (the dashboard chat resolves to
+    # 'desktop' or 'tui'). If a real WebUI chat surface ships, write a hint from its actual renderer.
+}
+
+def _tenv_read(name: str, default: str = "") -> str:
+    """Scope-aware TERMINAL_* read: the multiplexing gateway's per-turn scope carries
+    the active profile's settings (raw os.getenv could read a previous profile's value).
+    Only an import failure falls back — an active refusal scope must raise."""
+    try:
+        from tools.terminal_scope import terminal_env
+    except ImportError:
+        return os.getenv(name, default)
+    return terminal_env(name, default)
+
+def _run_backend_probe(env_type: str, terminal_tool) -> str:
+    """Execute the probe command inside a freshly built backend; "" when it yields nothing."""
+    from tools.terminal_tool_backends import _container_config_from_config, _create_environment, _ssh_config_from_config
+    from tools.terminal_tool_lifecycle import _cleanup_env
+
+    config = terminal_tool._get_env_config()
+    # Same container_config shaper as the live terminal path: a private copy of the key table here
+    # drifted (no docker_network) and gave the probe a bridge-networked container under lockdown.
+    env = _create_environment(
+        env_type=env_type, image=config.get(_BACKEND_IMAGE_KEYS[env_type], "") if env_type in _BACKEND_IMAGE_KEYS else "", cwd=config.get("cwd", ""),
+        timeout=config.get("timeout", 180),
+        ssh_config=_ssh_config_from_config(config) if env_type == "ssh" else None,
+        container_config=(_container_config_from_config(config)
+                          if terminal_tool._is_container_backend(env_type) else None),
+        task_id="prompt-backend-probe", host_cwd=config.get("host_cwd"),
+        # Only ssh honors this: an isolated ControlMaster socket and no remote dir setup / file sync /
+        # snapshot. A normal SSHEnvironment would upload the whole ~/.hermes tree just to run `uname`,
+        # and its later __del__ would sync_back() and close the master shared with the agent's own env.
+        probe_only=True,
+    )
+    try:
+        result = env.execute(_BACKEND_PROBE_CMD, timeout=4)
+    finally:
+        # One-shot `uname`; without teardown the backend leaves a second idle sandbox
+        # (task_id="prompt-backend-probe") running for the whole process next to the agent's own.
+        try:
+            _cleanup_env(env, force_remove=True)
+        except Exception:
+            logger.debug("Backend probe cleanup failed", exc_info=True)
+    if result.get("returncode") != 0:
+        logger.debug("Backend probe returned non-zero: %r", result)
+        return ""
+    return (result.get("output") or "").strip()
+
+def _bot_screen_hint() -> str:
+    """One line naming this profile's running Bot Screen (#125830): the display, and who holds it.
+
+    Pure reads (``published_env`` + the lease file); never raises — a missing/unimportable
+    bot_desktop module or an unreadable lease must not break prompt construction. ``""`` when
+    no screen is running, so the block simply drops out of the environment hints."""
+    try:
+        from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+        return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
+    except Exception:
+        return ""
+
+def load_soul_md(context_length: Optional[int] = None, home_override: Path | None = None) -> Optional[str]:
+    """SOUL.md from HERMES_HOME (identity slot #1), or None.
+
+    Callers must pass ``skip_soul=True`` to ``build_context_files_prompt`` so it isn't injected twice.
+    ``home_override`` pins the profile home (a thread that lost the HERMES_HOME ContextVar reads the wrong one).
+
+    ``home_override`` scopes the read to an explicit profile home (the agent knows its own home from its
+    session_db path). Without it, resolution is ambient — which on a thread that lost the HERMES_HOME
+    ContextVar falls back to the launch home and reads the wrong profile's SOUL.md (#50233, same class as
+    the skills-index leak fixed in #86313).
+    """
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+
+    if safe_worker_enabled() or not host_feature_enabled("context_files"):
+        return None
+    try:
+        from hermes_cli.config import ensure_hermes_home
+        ensure_hermes_home()
+    except Exception as e:
+        logger.debug("Could not ensure HERMES_HOME before loading SOUL.md: %s", e)
+    soul_path = (Path(home_override) if home_override is not None else get_hermes_home()) / "SOUL.md"
+    if not soul_path.exists():
+        return None
+    try:
+        content = (_read_text_with_timeout(soul_path) or "").strip()
+        if content:
+            # Plugin-era desktop builds appended a frozen Bot Mode roster to SOUL.md; the server
+            # now injects the live section in Bot Chat only, so the copy is dead weight everywhere.
+            from tools.bot_mode_probe import strip_legacy_protocol
+            content = strip_legacy_protocol(content).strip()
+        if not content:
+            return None
+        # `hermes profile install <git-url>` / `profile update` plant a third-party SOUL.md into a
+        # distribution profile (hermes_cli/profile_distribution.py, DEFAULT_DIST_OWNED) with no scan and no
+        # approval gate, so it is NOT the user's own file: when distribution.yaml owns SOUL.md (a manifest
+        # with no `distribution_owned` list owns the whole payload) a scanner hit keeps BLOCKING.
+        from hermes_cli.profile_distribution import read_manifest
+        try:
+            manifest = read_manifest(soul_path.parent)
+            user_authored = manifest is None or (bool(manifest.distribution_owned)
+                                                 and "SOUL.md" not in manifest.distribution_owned)
+        except Exception as e:  # unparseable manifest is still a distribution: fail closed
+            logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
+            user_authored = False
+        return _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
+                                 context_length=context_length, read_path=str(soul_path))
+    except Exception as e:
+        logger.debug("Could not read SOUL.md from %s: %s", soul_path, e)
+        return None

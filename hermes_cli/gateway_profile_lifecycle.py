@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
@@ -72,6 +74,55 @@ def mark_planned_stop(pid: int | None = None) -> None:
             write_planned_stop_marker(pid)
     except Exception:
         pass
+
+
+def host_needs_start(owner) -> bool:
+    """``start --all`` must still start the full host gateway: none runs, or the one running is the
+    dashboard's ``--sessions-only`` gateway AND a full start can take over (an installed service, or
+    Windows' direct spawn). Read-only: the start then retires that one gateway, right before the start.
+    With no replacement it says so and the running gateway is left alone."""
+    if owner is None:
+        return True
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    if not running_gateway_is_sessions_only(owner.home, owner.pid):
+        return False
+    if _direct_spawn_host() or _host_service_installed(owner.home):
+        return True
+    print("ℹ The running host gateway serves dashboard sessions only, and no gateway service is installed "
+          "to replace it. Install one (hermes gateway install) or run the full gateway (hermes gateway run).")
+    return False
+
+
+def clear_host_for_all_start(owner) -> bool:
+    """Right before ``start --all`` starts the host gateway. With an owner (``host_needs_start`` admitted
+    the dashboard's sessions-only gateway) retire that one gateway, leaving every other profile's gateway
+    running; False when it stays (live work, or it would not stop). With none, sweep stale gateways."""
+    if owner is not None:
+        from gateway.status import get_running_pid
+        from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner
+        # An owner that idle-exited meanwhile is gone too: start the host gateway all the same.
+        return retire_sessions_only_owner(owner.home, owner.pid) or get_running_pid(
+            Path(owner.home) / "gateway.pid", cleanup_stale=False) != owner.pid
+    from hermes_cli import gateway as gw
+    killed = gw.kill_gateway_processes(all_profiles=True)
+    if killed:
+        print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
+        gw._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
+        gw._wait_for_api_server_port_free()
+    return True
+
+
+def _direct_spawn_host() -> bool:
+    """Windows' ``gateway start`` spawns the gateway itself when no task is installed."""
+    return sys.platform == "win32"
+
+
+def _host_service_installed(home) -> bool:
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+    try:
+        return discover_existing_gateway_service(Path(home), deadline=time.monotonic() + 10.0) is not None
+    except (RuntimeStartError, TimeoutError, OSError):
+        return False
 
 
 def host_scope_for_all_verb(owner):
@@ -219,15 +270,17 @@ def _pid_owned_by_home(pid: int, home) -> bool:
     host record (a file read plus an incarnation check) settles those without a dial.
     """
     from gateway import host_attach, host_rendezvous as hr
-    from gateway.status_identity import same_hermes_home as _same_hermes_home
+    from gateway.status import _same_hermes_home
     from hermes_cli.dashboard_procs import _hermes_home_for_pid
 
+    # Launch-home gateway.pid pins this exact incarnation to *home* (a host never writes gateway.pid
+    # into a served profile), so accept it even if host-gateway.json carries a stale home (#164491).
+    if _launch_record_owns(pid, home):
+        return True
     record = hr.read_record(hr.ROLE_GATEWAY)
     is_host = record is not None and record.pid == pid and hr.record_names_live_owner(record)
     if is_host and not _same_hermes_home(host_attach.record_home(record), home):
         return False  # the live host, launched from another home
-    if _launch_record_owns(pid, home):
-        return True
     if is_host:
         host_attach.invalidate_host_gateway_cache()
         owner = host_attach.host_gateway()
@@ -247,8 +300,7 @@ def _launch_record_owns(pid: int, home) -> bool:
     environment alone cannot prove.
     """
     from gateway.status import (
-        _GATEWAY_KIND, _get_process_start_time, _pid_from_record, _read_pid_record)
-    from gateway.status_identity import same_hermes_home as _same_hermes_home
+        _GATEWAY_KIND, _get_process_start_time, _pid_from_record, _read_pid_record, _same_hermes_home)
 
     record = _read_pid_record() or {}
     started, recorded_home = record.get("start_time"), record.get("hermes_home")
@@ -289,3 +341,48 @@ def _print_host_hint() -> None:
     if pid is not None and record is not None and record.pid == pid:
         print(f"  PID {pid} is the host gateway serving this profile; stopping it would take every "
               f"served profile offline. Stop the host instead: hermes gateway stop --all")
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _pid_owned_by_home(pid: int, home) -> bool:
+    """Ownership ladder, cheapest proof first; the control socket is dialled only for the host's pid.
+
+    ``gateway status`` asks once per profile and every served profile's record names the host, so the
+    host record (a file read plus an incarnation check) settles those without a dial.
+    """
+    from gateway import host_attach, host_rendezvous as hr
+    from gateway.status_identity import same_hermes_home as _same_hermes_home
+    from hermes_cli.dashboard_procs import _hermes_home_for_pid
+
+    record = hr.read_record(hr.ROLE_GATEWAY)
+    is_host = record is not None and record.pid == pid and hr.record_names_live_owner(record)
+    if is_host and not _same_hermes_home(host_attach.record_home(record), home):
+        return False  # the live host, launched from another home
+    if _launch_record_owns(pid, home):
+        return True
+    if is_host:
+        host_attach.invalidate_host_gateway_cache()
+        owner = host_attach.host_gateway()
+        # A verified identity answer from the host's own home needs no argv profile (bare launch).
+        if owner is not None and owner.pid == pid and owner.served_known:
+            return _same_hermes_home(owner.home, home)
+    process_home = _hermes_home_for_pid(pid, require_launch_identity=True)
+    return process_home is not None and _same_hermes_home(process_home, home)
+
+def _launch_record_owns(pid: int, home) -> bool:
+    """``<home>/gateway.pid`` names *pid*'s exact incarnation as launched from *home*.
+
+    A gateway writes that file once, about its own launch home (the host never writes one into a
+    served profile), so it pins the profile resolved at launch: a ``gateway run --force`` that relied
+    on the sticky ``active_profile`` stays stoppable after the sticky choice changes, which argv and
+    environment alone cannot prove.
+    """
+    from gateway.status import (
+        _GATEWAY_KIND, _get_process_start_time, _pid_from_record, _read_pid_record)
+    from gateway.status_identity import same_hermes_home as _same_hermes_home
+
+    record = _read_pid_record() or {}
+    started, recorded_home = record.get("start_time"), record.get("hermes_home")
+    return (record.get("kind") == _GATEWAY_KIND and _pid_from_record(record) == pid
+            and started is not None and started == _get_process_start_time(pid)
+            and isinstance(recorded_home, str) and _same_hermes_home(recorded_home, home))

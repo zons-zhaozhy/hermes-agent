@@ -34,6 +34,12 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.gateway_windows_store import (
+    AliasUnavailable,
+    autostart_problem,
+    logon_program,
+    task_launcher_script,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -369,9 +375,10 @@ def _stable_gateway_working_dir(project_root: Path, home: Path | None = None) ->
 
 # ── Script rendering
 
-def _gateway_run_argv(python_exe: str, profile_arg: str) -> list[str]:
-    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer."""
-    argv = [python_exe, "-m", "hermes_cli.main"]
+def _gateway_run_argv(python_exe: str, profile_arg: str, program: tuple[str, ...] = ()) -> list[str]:
+    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer.
+    ``program`` replaces ``python -m hermes_cli.main`` (a sign-in launcher's ``logon_program``)."""
+    argv = list(program or (python_exe, "-m", "hermes_cli.main"))
     if profile_arg:
         argv.extend(profile_arg.split())
     argv.extend(["gateway", "run"])
@@ -405,6 +412,7 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
     ``--replace`` (repeated /Run calls must be idempotent, not takeover loops)."""
     python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
     pythonpath = ";".join([*_launcher_pythonpath_entries(extra_pythonpath), "%PYTHONPATH%"])
+    program = logon_program(python_exe_path)
     lines = [
         "@echo off",
         f"rem {_TASK_DESCRIPTION}",
@@ -414,7 +422,8 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
         # VIRTUAL_ENV lets the gateway's own python detection find the venv.
         f'set "VIRTUAL_ENV={_preserve_hermes_home_path(venv_dir)}"',
         f'set "PYTHONPATH={pythonpath}"',
-        " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg)),
+        *program.cmd_guard(),
+        " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg, program.argv)),
         "exit /b 0",
     ]
     return "\r\n".join(lines) + "\r\n"
@@ -439,7 +448,8 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
     """
     python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
     # list2cmdline gives CreateProcess-correct quoting for WScript.Shell.Run.
-    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg))
+    program = logon_program(python_exe_path)
+    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg, program.argv))
     static_pythonpath = os.pathsep.join(_launcher_pythonpath_entries(extra_pythonpath))
     q = _quote_vbs_string
     lines = [
@@ -459,6 +469,7 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
         f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
         "End If",
         f"sh.CurrentDirectory = {q(working_dir)}",
+        *program.vbs_guard(),
         # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
         # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
         # that returned at once ended the task "successfully" before the gateway could ever fail.
@@ -516,49 +527,15 @@ def _write_task_script() -> Path:
     return scripts[0][0]
 
 
-def refresh_dead_launcher(home: Path, task_name: str) -> bool:
-    """Re-render ``home``'s launcher when the interpreter it runs no longer exists; True if rewritten.
-
-    A Store update replaces the versioned payload folder that interpreter lived in, and a Store
-    install has no ``hermes update`` to re-render it, so the task and the Startup entry kept running a
-    dead launcher (#150448). Only a launcher this installer wrote for ``home`` is touched, and only
-    its files: the task and the Startup entry already point at them.
-    """
-    from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text, read_definition
-
-    vbs = home / "gateway-service" / f"{_sanitize_filename(task_name)}.vbs"
-    try:
-        configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
-    except (OSError, ValueError):
-        return False
-    interpreter = Path(argv[0]) if argv else None
-    try:
-        if (interpreter is None or not interpreter.is_absolute() or interpreter.exists()
-                or os.path.normcase(str(Path(configured).resolve())) != os.path.normcase(str(home.resolve()))):
-            return False
-    except OSError:  # Path.exists() raises on access denied before Python 3.13: not provably dead
-        return False
-    rewritten = False
-    # One file at a time: the task and the Startup entry run the .vbs, so a broken .cmd helper must not
-    # hold its repair back, and no failure here may stop discovery from querying the task.
-    # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
-    for path, content, encoding in _render_launchers(_launcher_settings(Path(configured)), vbs.with_suffix(".cmd")):
-        try:
-            if not path.exists() or path.read_bytes() != content.encode(encoding):
-                _write_launcher_scripts([(path, content, encoding)])
-                rewritten = True
-        except OSError:
-            logger.warning("Could not re-render the gateway launcher %s", path, exc_info=True)
-    if rewritten:
-        logger.info("Re-rendered the gateway launcher %s: its interpreter %s no longer exists", vbs, interpreter)
-    return rewritten
-
-
 def launcher_script_drift() -> list[str]:
     """Names of the launcher scripts whose bytes differ from what this install generates."""
     _assert_windows()
     drift = []
-    for path, content, encoding in _launcher_scripts():
+    try:
+        scripts = _launcher_scripts()
+    except AliasUnavailable:  # nothing that could run to compare with; status reports why
+        return drift
+    for path, content, encoding in scripts:
         try:
             current = path.read_bytes() == content.encode(encoding)
         except OSError:
@@ -749,7 +726,10 @@ def reconcile_autostart_launchers() -> tuple[list[str], list[str]]:
         return _remove_startup_entries()
     legacy = _legacy_startup_entry_path()
     if legacy.exists():
-        entry = _install_startup_entry(_write_task_script())
+        try:
+            entry = _install_startup_entry(task_launcher_script())
+        except AliasUnavailable as exc:
+            return [], [str(exc)]
         if legacy.exists():  # _install_startup_entry swallows the unlink failure; both would fire at logon
             return [], [f"Could not remove legacy Windows login item: {legacy} (locked or access denied; it still fires at logon beside {entry})"]
         return [f"Migrated legacy Windows login item to: {entry}"], []
@@ -869,7 +849,7 @@ def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -
     """
     _assert_windows()
     argv, working_dir, env_overlay = _build_gateway_argv(home)
-    from tools.environments.local import gateway_child_env
+    from terminal_backends.local import gateway_child_env
     # home=None is this process's own gateway, not a forced jump to the default root.
     # gateway_child_env overlays that home's secrets instead of os.environ.copy().
     target = home if home is not None else _hermes_home()
@@ -927,6 +907,13 @@ def _stdin_console_mode_ok() -> bool | None:
     return bool(kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())))
 
 
+def _console_can_answer() -> bool:
+    """Someone at a console can answer a prompt or a UAC offer; never a captured or closed stdio."""
+    from hermes_cli.setup import is_interactive_stdin, is_noninteractive
+    return not is_noninteractive() and _stdout_isatty() and _stdin_is_interactive(
+        isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok())
+
+
 def _install_choice_from_env(name: str) -> bool | None:
     raw = os.environ.get(name)
     if raw is None:
@@ -961,11 +948,12 @@ def _report_already_running(running_pids: list[int]) -> None:
     print(f"✓ Gateway already running (PID: {', '.join(map(str, running_pids))})")
 
 
-def _start_or_report_running(running_pids: list[int] | None = None) -> None:
-    """Spawn the gateway unless one is already running for this profile."""
+def _start_or_report_running(running_pids: list[int] | None = None, start_now: bool = True) -> None:
+    """Spawn the gateway unless one is already running for this profile (*start_now* False: only report)."""
     if running_pids is None:
         running_pids = _gateway_pids()
-    if running_pids:
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
+    if running_pids and not (start_now and retire_sessions_only_owner()):
         _report_already_running(running_pids)
     else:
         _spawn_detached()
@@ -989,7 +977,7 @@ def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -
     # controlled by the pre-UAC start_now answer so every user decision precedes elevation.
     running_pids = _gateway_pids()
     if running_pids or start_now:
-        _start_or_report_running(running_pids)
+        _start_or_report_running(running_pids, start_now=start_now)
     else:
         from hermes_cli.gateway import _profile_arg
 
@@ -1020,14 +1008,13 @@ def _offer_elevated_install(headline: str, force: bool, start_now: bool, start_o
     return False
 
 
-def install(
-    force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
-    elevated_handoff: bool = False,
-) -> None:
+def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
+            elevated_handoff: bool = False, offer_elevation: bool = True) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
     _assert_windows()
     start_now, start_on_login = _prompt_install_choices(start_now, start_on_login)
+    offer_elevation = offer_elevation and _console_can_answer()  # else non-admin: Startup, no UAC
 
     if not start_on_login:
         print("ℹ Skipped Windows login auto-start install.")
@@ -1039,7 +1026,13 @@ def install(
         return
 
     task_name = get_task_name()
-    script_path = _write_task_script()
+    try:
+        script_path = _write_task_script()
+    except AliasUnavailable as exc:  # no launcher that cannot run: nothing is written or registered
+        print(f"✗ Gateway auto-start not installed. {exc}")
+        if start_now:
+            _start_or_report_running()
+        sys.exit(1)
     # A pre-fix install that failed its Startup-folder swap left `Hermes_Gateway.tmp` there, and the
     # Scheduled Task path below never touches that folder — sweep it so a re-run clears the debris.
     try:
@@ -1055,7 +1048,7 @@ def install(
     # On locked-down accounts schtasks can sit for the full timeout before returning Access Denied.
     # All intent questions were asked above, so ask for UAC before touching schtasks.
     if not _is_running_as_admin() and not elevated_handoff:
-        if _offer_elevated_install(
+        if offer_elevation and _offer_elevated_install(
             "↻ Scheduled Task install may need administrator approval on this Windows account.",
             force, start_now, start_on_login,
         ):
@@ -1083,7 +1076,7 @@ def install(
         return
 
     # Prefer a real Scheduled Task over the Startup fallback when elevation is the only blocker.
-    if _is_access_denied(detail) and not _is_running_as_admin() and _offer_elevated_install(
+    if _is_access_denied(detail) and not _is_running_as_admin() and offer_elevation and _offer_elevated_install(
         f"↻ Scheduled Task install needs administrator approval ({detail.splitlines()[0]})",
         force, start_now, start_on_login,
     ):
@@ -1416,12 +1409,10 @@ def _print_next_steps() -> None:
     print(f"  type {_hermes_home()}\\logs\\gateway.log       # View logs")
 
 
-def uninstall() -> None:
-    """Remove both the Scheduled Task and the Startup-folder fallback, if present."""
+def uninstall() -> bool:
+    """Remove the Scheduled Task and Startup-folder fallback. False: the task stays registered."""
     _assert_windows()
-    task_name = get_task_name()
-    script_path = get_task_script_path()
-
+    task_name, script_path = get_task_name(), get_task_script_path()
     scheduled_task_removed = False
     if is_task_registered():
         code, _out, err = _exec_schtasks(["/Delete", "/F", "/TN", task_name])
@@ -1438,7 +1429,7 @@ def uninstall() -> None:
                 if _launch_elevated_gateway_command("uninstall"):
                     print("✓ Launched elevated Hermes gateway uninstall prompt.")
                     print("  Approve the Windows UAC prompt, then run: hermes gateway status")
-                    return
+                    return True
                 print("⚠ Elevated uninstall prompt was unavailable or cancelled.")
             else:
                 print("  Skipped elevation. Scheduled Task was not removed.")
@@ -1459,8 +1450,10 @@ def uninstall() -> None:
     from hermes_cli.gateway_windows_legacy import remove_legacy_launchers
     remove_legacy_launchers()
 
-    if is_task_registered() and not scheduled_task_removed:
+    lingering = not scheduled_task_removed and is_task_registered()
+    if lingering:  # login start is still on: `gateway uninstall` / --decline exit 1, full uninstall goes on
         print(f"⚠ Scheduled Task still registered: {task_name}")
+    return not lingering
 
 
 # ── Status / start / stop / restart
@@ -1510,9 +1503,12 @@ def registered_task_launchers() -> list[str]:
 def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
     """Namespace-agnostic ``Task/Settings/...`` leaf-path → text map, or ``None`` for invalid XML.
     The root ``version`` attribute is exposed as ``Task@version``."""
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
+
     try:
-        root = ElementTree.fromstring(xml)
-    except ElementTree.ParseError:
+        root = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         return None
     values: dict[str, str] = {"Task@version": root.attrib.get("version", "")}
 
@@ -1591,7 +1587,12 @@ def reconcile_scheduled_task(task_name: str) -> bool:
     if not drift:
         return False
     print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
-    ok, detail = _install_scheduled_task(task_name, _write_task_script())
+    try:
+        script = task_launcher_script()
+    except AliasUnavailable as exc:
+        print(f"⚠ {exc}")
+        return False
+    ok, detail = _install_scheduled_task(task_name, script)
     print(f"{'✓' if ok else '⚠'} {detail}")
     if not ok:
         print("  Repair manually: hermes gateway install")
@@ -1755,9 +1756,11 @@ def status(deep: bool = False) -> None:
     task_installed = is_task_registered()
     startup_installed = is_startup_entry_installed()
     pids = _gateway_pids()
+    problem = autostart_problem() if task_installed or startup_installed else None
+    mark = "⚠" if problem else "✓"
 
     if task_installed:
-        print(f"✓ Scheduled Task registered: {task_name}")
+        print(f"{mark} Scheduled Task registered: {task_name}")
         info = query_task_status()
         for key in ("status", "last run time", "last run result"):
             if key in info:
@@ -1765,9 +1768,11 @@ def status(deep: bool = False) -> None:
         _print_scheduled_task_drift(task_name)
     elif startup_installed:
         entry = get_startup_entry_path()
-        print(f"✓ Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
+        print(f"{mark} Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
     else:
         print("✗ Gateway service not installed")
+    if problem:
+        print(f"✗ Auto-start at sign-in cannot start the gateway: {problem}")
     from hermes_cli.gateway_windows_legacy import warn_legacy_launchers
     warn_legacy_launchers()
 
@@ -1789,7 +1794,8 @@ def start() -> None:
     _assert_windows()
     _print_start_attestation_warning()   # once: the LAST start's ✓ turned out to be false
     running_pids = _gateway_pids()
-    if running_pids:
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
+    if running_pids and not retire_sessions_only_owner():
         _report_already_running(running_pids)
         return
 
@@ -1799,15 +1805,9 @@ def start() -> None:
         # non-TTY default (#113977). Declining still starts the gateway; the command is ``start``.
         start_on_login = _install_choice_from_env("HERMES_GATEWAY_INSTALL_START_ON_LOGIN")
         if start_on_login is None:
-            from hermes_cli.setup import is_interactive_stdin, is_noninteractive, prompt_yes_no
-
+            from hermes_cli.setup import prompt_yes_no
             print("✗ Gateway service is not installed")
-            if is_noninteractive() or not _stdout_isatty() or not _stdin_is_interactive(
-                isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok()
-            ):
-                start_on_login = False
-            else:
-                start_on_login = prompt_yes_no("  Install it now so the gateway starts on login?", True)
+            start_on_login = _console_can_answer() and prompt_yes_no("  Install it now so the gateway starts on login?", True)
         if start_on_login:
             # install() starts the gateway itself (start_now) and reports the outcome — including a UAC
             # hand-off to an elevated child — so there is nothing left to spawn or to warn about here.
@@ -1829,7 +1829,8 @@ def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
     if pid <= 0:
         return False
     try:
-        from gateway.status import write_planned_stop_marker, _pid_exists
+        from gateway.status import write_planned_stop_marker
+        from hermes_cli.gateway import _wait_for_pid_exit
     except ImportError:
         return False
 
@@ -1837,8 +1838,7 @@ def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
         write_planned_stop_marker(pid)
     except Exception:
         pass   # best-effort; caller escalates to a hard kill
-
-    return poll_until(lambda: not _pid_exists(pid), max(drain_timeout, 1.0), 0.5)
+    return _wait_for_pid_exit(pid, max(drain_timeout, 1.0))
 
 
 def _windows_stop_drain_timeout() -> float:
@@ -1997,3 +1997,491 @@ def restart() -> None:
             "Gateway restart did not produce a running gateway process. "
             "Check logs/gateway.log and run `hermes gateway status`."
         )
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def refresh_dead_launcher(home: Path, task_name: str) -> bool:
+    """Re-render ``home``'s launcher when the interpreter it runs no longer exists; True if rewritten.
+
+    A Store update replaces the versioned payload folder that interpreter lived in, and a Store
+    install has no ``hermes update`` to re-render it, so the task and the Startup entry kept running a
+    dead launcher (#150448). Only a launcher this installer wrote for ``home`` is touched, and only
+    its files: the task and the Startup entry already point at them.
+    """
+    from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text, read_definition
+
+    vbs = home / "gateway-service" / f"{_sanitize_filename(task_name)}.vbs"
+    try:
+        configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
+    except (OSError, ValueError):
+        return False
+    interpreter = Path(argv[0]) if argv else None
+    try:
+        if (interpreter is None or not interpreter.is_absolute() or interpreter.exists()
+                or os.path.normcase(str(Path(configured).resolve())) != os.path.normcase(str(home.resolve()))):
+            return False
+    except OSError:  # Path.exists() raises on access denied before Python 3.13: not provably dead
+        return False
+    rewritten = False
+    # One file at a time: the task and the Startup entry run the .vbs, so a broken .cmd helper must not
+    # hold its repair back, and no failure here may stop discovery from querying the task.
+    # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
+    for path, content, encoding in _render_launchers(_launcher_settings(Path(configured)), vbs.with_suffix(".cmd")):
+        try:
+            if not path.exists() or path.read_bytes() != content.encode(encoding):
+                _write_launcher_scripts([(path, content, encoding)])
+                rewritten = True
+        except OSError:
+            logger.warning("Could not re-render the gateway launcher %s", path, exc_info=True)
+    if rewritten:
+        logger.info("Re-rendered the gateway launcher %s: its interpreter %s no longer exists", vbs, interpreter)
+    return rewritten
+
+def _gateway_run_argv(python_exe: str, profile_arg: str) -> list[str]:
+    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer."""
+    argv = [python_exe, "-m", "hermes_cli.main"]
+    if profile_arg:
+        argv.extend(profile_arg.split())
+    argv.extend(["gateway", "run"])
+    return argv
+
+def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: str, profile_arg: str) -> str:
+    """Build the ``gateway.cmd`` wrapper (CRLF-terminated). No PATH overrides (rewriting PATH breaks
+    Homebrew/nvm-style installs), no ``start`` (extra wrapper process muddles lifecycle/status), no
+    ``--replace`` (repeated /Run calls must be idempotent, not takeover loops)."""
+    python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
+    pythonpath = ";".join([*_launcher_pythonpath_entries(extra_pythonpath), "%PYTHONPATH%"])
+    lines = [
+        "@echo off",
+        f"rem {_TASK_DESCRIPTION}",
+        f"cd /d {_quote_cmd_script_arg(working_dir)}",
+        f'set "HERMES_HOME={hermes_home}"',
+        *[f'set "{k}={v}"' for k, v in _GATEWAY_ENV],
+        # VIRTUAL_ENV lets the gateway's own python detection find the venv.
+        f'set "VIRTUAL_ENV={_preserve_hermes_home_path(venv_dir)}"',
+        f'set "PYTHONPATH={pythonpath}"',
+        " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg)),
+        "exit /b 0",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: str, profile_arg: str) -> str:
+    """Build the hidden-console ``gateway.vbs`` launcher (CRLF-terminated).
+
+    Run via ``wscript.exe``, not ``cmd.exe``: at logon Windows broadcasts CTRL_CLOSE_EVENT to console
+    groups, killing a cmd-hosted gateway with STATUS_CONTROL_C_EXIT, which Task Scheduler treats as a
+    user cancel (``RestartOnFailure`` never fires). wscript has no console; python.exe runs with window
+    style 0 so descendants inherit one hidden console instead of flashing their own (#54220/#56747).
+
+    Why: issue #45599 root cause #1.
+    ``wscript.exe`` is a GUI-subsystem executable with no console, so this launcher receives no console
+    control events. It ``Run``s the console ``python.exe`` with window style 0 (hidden): the gateway owns a
+    single hidden console — never shown, never CTRL_CLOSE'd at logon, and inherited by every
+    console-subsystem descendant (git, gh, node, …) so none of them allocate a visible flashing conhost
+    (#54220/#56747; the previous console-less pythonw.exe gateway forced exactly that per-descendant flash).
+    No cmd.exe anywhere in the chain. Mirrors ``_build_gateway_cmd_script`` (same env + argv via
+    ``_resolve_detached_python``).
+    """
+    python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
+    # list2cmdline gives CreateProcess-correct quoting for WScript.Shell.Run.
+    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg))
+    static_pythonpath = os.pathsep.join(_launcher_pythonpath_entries(extra_pythonpath))
+    q = _quote_vbs_string
+    lines = [
+        f"' {_TASK_DESCRIPTION}",
+        "Option Explicit",
+        "Dim sh, env, existing_pp, code",
+        'Set sh = CreateObject("WScript.Shell")',
+        'Set env = sh.Environment("PROCESS")',
+        f"env.Item({q('HERMES_HOME')}) = {q(hermes_home)}",
+        *[f"env.Item({q(k)}) = {q(v)}" for k, v in _GATEWAY_ENV],
+        f"env.Item({q('VIRTUAL_ENV')}) = {q(_preserve_hermes_home_path(venv_dir))}",
+        # Mirror the cmd wrapper's ``PYTHONPATH=<static>;%PYTHONPATH%`` at runtime.
+        f"existing_pp = env.Item({q('PYTHONPATH')})",
+        "If Len(existing_pp) > 0 Then",
+        f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath + os.pathsep)} & existing_pp",
+        "Else",
+        f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
+        "End If",
+        f"sh.CurrentDirectory = {q(working_dir)}",
+        # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
+        # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
+        # that returned at once ended the task "successfully" before the gateway could ever fail.
+        f"code = sh.Run({q(command_line)}, 0, True)",
+        _LAUNCHER_FATAL_CONFIG_EXIT,
+        _launcher_owned_exit_line(hermes_home),
+        "WScript.Quit code",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+def launcher_script_drift() -> list[str]:
+    """Names of the launcher scripts whose bytes differ from what this install generates."""
+    _assert_windows()
+    drift = []
+    for path, content, encoding in _launcher_scripts():
+        try:
+            current = path.read_bytes() == content.encode(encoding)
+        except OSError:
+            current = False
+        if not current:
+            drift.append(path.name)
+    return drift
+
+def reconcile_autostart_launchers() -> tuple[list[str], list[str]]:
+    """Converge gateway logon persistence to ONE mechanism; returns ``(done, warnings)`` messages.
+
+    The Scheduled Task and the Startup-folder entry are alternatives, but a successful task install
+    never removed an earlier fallback and pre-#45610 installs left a ``cmd.exe`` launcher behind, so
+    logon could fire the launcher twice (#80569). Task registered: remove the Startup entries. No
+    task but a legacy ``.cmd``: rewrite it as the console-less ``.vbs`` fallback. No task and only
+    the ``.vbs`` entry: rewrite it in place so an older UTF-8 chainer becomes UTF-16 (W13); in
+    practice only update reaches this, because doctor reconciles only when an entry is redundant.
+    File operations only (no schtasks mutation, no elevation), so install, update and doctor can
+    all run it.
+    """
+    if is_task_registered():
+        return _remove_startup_entries()
+    legacy = _legacy_startup_entry_path()
+    if legacy.exists():
+        entry = _install_startup_entry(_write_task_script())
+        if legacy.exists():  # _install_startup_entry swallows the unlink failure; both would fire at logon
+            return [], [f"Could not remove legacy Windows login item: {legacy} (locked or access denied; it still fires at logon beside {entry})"]
+        return [f"Migrated legacy Windows login item to: {entry}"], []
+    if get_startup_entry_path().exists():
+        # An entry from before the UTF-16 launchers is read in the ANSI code page at logon: rewrite it.
+        _install_startup_entry(get_task_script_path())
+    return [], []
+
+def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -> int:
+    """Launch the gateway as a fully detached background process (``script_path`` is ignored; kept
+    for API symmetry; ``home`` spawns another profile's gateway — ``--profile`` is derived from it). Spawns python.exe directly — a cmd.exe shim inherits the parent console and
+    gets reaped when the shell exits. Flags: CREATE_NEW_PROCESS_GROUP (no Ctrl+C from our group),
+    CREATE_NO_WINDOW (hidden console descendants inherit, so nothing flashes — #54220/#56747; the old
+    DETACHED_PROCESS made every descendant spawn flash), CREATE_BREAKAWAY_FROM_JOB
+    (escape a parent Job Object — some Windows Terminal versions wrap children in one).
+
+    With ``CREATE_NO_WINDOW`` the gateway gets its OWN hidden console instead of inheriting ours, so it
+    survives our shell closing, and every console-subsystem descendant it spawns inherits that hidden
+    console instead of flashing a visible one (#54220/#56747 — this is why we don't use console-less
+    pythonw.exe here). Combined with CREATE_NEW_PROCESS_GROUP + DEVNULL stdin + a fresh env, the resulting
+    process is independent of whichever shell started it.
+    """
+    _assert_windows()
+    argv, working_dir, env_overlay = _build_gateway_argv(home)
+    from tools.environments.local import gateway_child_env
+    # home=None is this process's own gateway, not a forced jump to the default root.
+    # gateway_child_env overlays that home's secrets instead of os.environ.copy().
+    target = home if home is not None else _hermes_home()
+    env = {**gateway_child_env(target), **env_overlay}
+
+    # Stray print()/native stderr goes to a sidecar log; real gateway logs still land in gateway.log
+    # via the logging FileHandler.
+    log_dir = _hermes_home() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stray_log = log_dir / "gateway-stdio.log"
+
+    def _popen(breakaway: str, flags: int):
+        with open(stray_log, "ab", buffering=0) as log_fh:
+            return subprocess.Popen(
+                argv, cwd=working_dir, env={**env, _WINDOWS_GATEWAY_BREAKAWAY_ENV: breakaway}, creationflags=flags,
+                close_fds=True, stdin=subprocess.DEVNULL, stdout=log_fh, stderr=log_fh,
+            )
+
+    try:
+        proc = _popen("1", windows_detach_flags())
+        _LAST_SPAWN_BREAKAWAY_FALLBACK["fallback"] = False
+    except OSError as exc:
+        # CREATE_BREAKAWAY_FROM_JOB fails with "access denied" when the parent's job object forbids
+        # breakaway (some Windows Terminal configs). Retry without it — the hidden-console
+        # CREATE_NO_WINDOW spawn is usually enough on its own.
+        error_code = getattr(exc, "winerror", None)
+        if error_code is None:
+            error_code = exc.errno
+        logger.warning("Gateway breakaway spawn failed (error=%s); retrying without CREATE_BREAKAWAY_FROM_JOB", error_code)
+        proc = _popen("0", windows_detach_flags_without_breakaway())
+        _LAST_SPAWN_BREAKAWAY_FALLBACK["fallback"] = True
+    return proc.pid
+
+def _start_or_report_running(running_pids: list[int] | None = None) -> None:
+    """Spawn the gateway unless one is already running for this profile."""
+    if running_pids is None:
+        running_pids = _gateway_pids()
+    if running_pids:
+        _report_already_running(running_pids)
+    else:
+        _spawn_detached()
+        _report_gateway_start("direct spawn")
+
+def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -> None:
+    """Install the Startup-folder fallback and optionally start once."""
+    print(f"↻ Scheduled Task install blocked ({detail.splitlines()[0]}) — using Startup folder fallback")
+    if is_task_registered():
+        # An earlier task survives (UAC declined, access denied on re-create) and still fires at
+        # logon; adding the fallback beside it would start the gateway twice (#80569).
+        print("⚠ Scheduled Task is still registered — skipped the Startup fallback to avoid a duplicate autostart.")
+        print("  If that task is disabled or broken, run 'hermes gateway uninstall', then install again.")
+    else:
+        entry = _install_startup_entry(script_path)
+        print(f"✓ Installed Windows login item: {entry}")
+    print(f"  Task script: {script_path}")
+
+    # Re-running install must be safe: the fallback only installs login persistence; starting is
+    # controlled by the pre-UAC start_now answer so every user decision precedes elevation.
+    running_pids = _gateway_pids()
+    if running_pids or start_now:
+        _start_or_report_running(running_pids)
+    else:
+        from hermes_cli.gateway import _profile_arg
+
+        profile_arg = _profile_arg()
+        start_cmd = f"hermes {profile_arg} gateway start" if profile_arg else "hermes gateway start"
+        print("ℹ Startup fallback installed; gateway not started now.")
+        print(f"  Start manually with: {start_cmd}")
+    _print_next_steps()
+
+def install(
+    force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
+    elevated_handoff: bool = False,
+) -> None:
+    """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
+    always reconcile; ``force`` exists for API parity with launchd/systemd."""
+    _assert_windows()
+    start_now, start_on_login = _prompt_install_choices(start_now, start_on_login)
+
+    if not start_on_login:
+        print("ℹ Skipped Windows login auto-start install.")
+        if start_now:
+            _start_or_report_running()
+        else:
+            print("ℹ Gateway not started and no auto-start service installed.")
+            print("  Run in the foreground later with: hermes gateway run")
+        return
+
+    task_name = get_task_name()
+    script_path = _write_task_script()
+    # A pre-fix install that failed its Startup-folder swap left `Hermes_Gateway.tmp` there, and the
+    # Scheduled Task path below never touches that folder — sweep it so a re-run clears the debris.
+    try:
+        _startup_staging_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+    if force:
+        # Pre-suffix strays (task ``Hermes_Gateway``, Startup ``Hermes_Gateway.vbs``) are unreachable by
+        # the current names, so a plain reconcile never heals them (#116157).
+        from hermes_cli.gateway_windows_legacy import remove_legacy_launchers
+        remove_legacy_launchers()
+
+    # On locked-down accounts schtasks can sit for the full timeout before returning Access Denied.
+    # All intent questions were asked above, so ask for UAC before touching schtasks.
+    if not _is_running_as_admin() and not elevated_handoff:
+        if _offer_elevated_install(
+            "↻ Scheduled Task install may need administrator approval on this Windows account.",
+            force, start_now, start_on_login,
+        ):
+            return
+        _install_startup_fallback(script_path, start_now, "administrator approval was not used")
+        return
+
+    ok, detail = _install_scheduled_task(task_name, script_path)
+    if ok:
+        print(f"✓ {detail}")
+        print(f"  Task script: {script_path}")
+        print("ℹ Gateway auto-start installed for Windows login.")
+        # A Startup-folder entry from an earlier fallback install would fire alongside the task (#80569).
+        done, warnings = _remove_startup_entries()
+        for message in done:
+            print(f"✓ {message}")
+        for message in warnings:
+            print(f"⚠ {message}")
+        if start_now:
+            _start_or_report_running()
+        else:
+            print("ℹ Gateway not started now.")
+            print("  Start manually with: hermes gateway start")
+        _print_next_steps()
+        return
+
+    # Prefer a real Scheduled Task over the Startup fallback when elevation is the only blocker.
+    if _is_access_denied(detail) and not _is_running_as_admin() and _offer_elevated_install(
+        f"↻ Scheduled Task install needs administrator approval ({detail.splitlines()[0]})",
+        force, start_now, start_on_login,
+    ):
+        return
+
+    if _should_fall_back(1, detail):
+        _install_startup_fallback(script_path, start_now, detail)
+        return
+
+    raise RuntimeError(f"Windows gateway install failed: {detail}")
+
+def uninstall() -> None:
+    """Remove both the Scheduled Task and the Startup-folder fallback, if present."""
+    _assert_windows()
+    task_name = get_task_name()
+    script_path = get_task_script_path()
+
+    scheduled_task_removed = False
+    if is_task_registered():
+        code, _out, err = _exec_schtasks(["/Delete", "/F", "/TN", task_name])
+        detail = err.strip()
+        if code == 0:
+            scheduled_task_removed = True
+            print(f"✓ Removed Scheduled Task {task_name!r}")
+        elif _is_access_denied(detail) and not _is_running_as_admin():
+            from hermes_cli.setup import prompt_yes_no
+
+            print(f"↻ Scheduled Task uninstall needs administrator approval ({detail or 'access denied'})")
+            print("  UAC is Windows' admin approval prompt; it is needed to remove the Scheduled Task.")
+            if prompt_yes_no("  Open the UAC prompt now?", False):
+                if _launch_elevated_gateway_command("uninstall"):
+                    print("✓ Launched elevated Hermes gateway uninstall prompt.")
+                    print("  Approve the Windows UAC prompt, then run: hermes gateway status")
+                    return
+                print("⚠ Elevated uninstall prompt was unavailable or cancelled.")
+            else:
+                print("  Skipped elevation. Scheduled Task was not removed.")
+        else:
+            print(f"⚠ schtasks /Delete returned code {code}: {detail}")
+
+    for path, label in (
+        (get_startup_entry_path(), "Windows login item"), (_legacy_startup_entry_path(), "legacy Windows login item"),
+        (_startup_staging_path(), "Windows login item staging file"),
+        (script_path, "Task script"), (script_path.with_suffix(".vbs"), "Task launcher"),
+    ):
+        try:
+            path.unlink()
+            print(f"✓ Removed {label}: {path}")
+        except FileNotFoundError:
+            pass
+
+    from hermes_cli.gateway_windows_legacy import remove_legacy_launchers
+    remove_legacy_launchers()
+
+    if is_task_registered() and not scheduled_task_removed:
+        print(f"⚠ Scheduled Task still registered: {task_name}")
+
+def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
+    """Namespace-agnostic ``Task/Settings/...`` leaf-path → text map, or ``None`` for invalid XML.
+    The root ``version`` attribute is exposed as ``Task@version``."""
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError:
+        return None
+    values: dict[str, str] = {"Task@version": root.attrib.get("version", "")}
+
+    def visit(element: ElementTree.Element, path: tuple[str, ...]) -> None:
+        current_path = (*path, element.tag.rsplit("}", 1)[-1])
+        children = list(element)
+        if not children:
+            values["/".join(current_path)] = " ".join((element.text or "").split())
+        for child in children:
+            visit(child, current_path)
+
+    visit(root, ())
+    return values
+
+def reconcile_scheduled_task(task_name: str) -> bool:
+    """Re-register the task from the current template when it drifts (#113670) — the Windows sibling
+    of ``gateway.py::refresh_systemd_unit_if_needed``. Template hardening (``RestartOnFailure``, logon
+    ``Delay``) otherwise only ever reaches fresh installs. False when aligned/unqueryable or when
+    ``schtasks`` refused (typically Access Denied — the elevating ``hermes gateway install`` is the fallback)."""
+    drift = scheduled_task_drift(task_name)
+    if not drift:
+        return False
+    print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
+    ok, detail = _install_scheduled_task(task_name, _write_task_script())
+    print(f"{'✓' if ok else '⚠'} {detail}")
+    if not ok:
+        print("  Repair manually: hermes gateway install")
+    return ok
+
+def status(deep: bool = False) -> None:
+    """Print a status report for the Windows gateway service."""
+    _assert_windows()
+    _print_start_attestation_warning()   # once: a gateway that died after a previous ✓
+    task_name = get_task_name()
+    task_installed = is_task_registered()
+    startup_installed = is_startup_entry_installed()
+    pids = _gateway_pids()
+
+    if task_installed:
+        print(f"✓ Scheduled Task registered: {task_name}")
+        info = query_task_status()
+        for key in ("status", "last run time", "last run result"):
+            if key in info:
+                print(f"  {key.title()}: {info[key]}")
+        _print_scheduled_task_drift(task_name)
+    elif startup_installed:
+        entry = get_startup_entry_path()
+        print(f"✓ Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
+    else:
+        print("✗ Gateway service not installed")
+    from hermes_cli.gateway_windows_legacy import warn_legacy_launchers
+    warn_legacy_launchers()
+
+    print(f"✓ Gateway process running (PID: {', '.join(map(str, pids))})" if pids else "✗ No gateway process detected")
+
+    if deep:
+        print()
+        print(f"  Task name:        {task_name}")
+        print(f"  Task script:      {get_task_script_path()}")
+        print(f"  Startup entry:    {get_startup_entry_path()}")
+        _print_deep_probes()
+
+    if not task_installed and not startup_installed and not pids:
+        print("\nTo install:\n  hermes gateway install")
+
+def start() -> None:
+    """Start the gateway using the canonical detached Windows launch path."""
+    _assert_windows()
+    _print_start_attestation_warning()   # once: the LAST start's ✓ turned out to be false
+    running_pids = _gateway_pids()
+    if running_pids:
+        _report_already_running(running_pids)
+        return
+
+    if not is_task_registered() and not is_startup_entry_installed():
+        # Login persistence is a lasting system change: a bare ``start`` installs it only on an explicit
+        # answer — the HERMES_GATEWAY_INSTALL_START_ON_LOGIN override or a real TTY prompt — never on a
+        # non-TTY default (#113977). Declining still starts the gateway; the command is ``start``.
+        start_on_login = _install_choice_from_env("HERMES_GATEWAY_INSTALL_START_ON_LOGIN")
+        if start_on_login is None:
+            from hermes_cli.setup import is_interactive_stdin, is_noninteractive, prompt_yes_no
+
+            print("✗ Gateway service is not installed")
+            if is_noninteractive() or not _stdout_isatty() or not _stdin_is_interactive(
+                isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok()
+            ):
+                start_on_login = False
+            else:
+                start_on_login = prompt_yes_no("  Install it now so the gateway starts on login?", True)
+        if start_on_login:
+            # install() starts the gateway itself (start_now) and reports the outcome — including a UAC
+            # hand-off to an elevated child — so there is nothing left to spawn or to warn about here.
+            install(force=False, start_now=True, start_on_login=True)
+            return
+        print("ℹ Login auto-start not installed; add it later with: hermes gateway install")
+    elif is_task_registered():
+        reconcile_scheduled_task(get_task_name())   # like systemd's regenerate-on-stale before a start
+
+    # Manual starts use the same console-less direct spawn as restart() and install --start-now;
+    # Scheduled Task / Startup entries are only login persistence.
+    _spawn_detached()
+    _report_gateway_start("direct spawn")
+
+def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
+    """Write the planned-stop marker and wait for the PID to exit. Windows can't deliver POSIX signals
+    to an asyncio loop, so the marker is the ONLY way to ask the gateway to drain and persist."""
+    if pid <= 0:
+        return False
+    try:
+        from gateway.status import write_planned_stop_marker, _pid_exists
+    except ImportError:
+        return False
+
+    try:
+        write_planned_stop_marker(pid)
+    except Exception:
+        pass   # best-effort; caller escalates to a hard kill
+
+    return poll_until(lambda: not _pid_exists(pid), max(drain_timeout, 1.0), 0.5)

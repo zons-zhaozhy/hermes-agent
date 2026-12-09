@@ -10,11 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import tools.approval_context as ac
+import approval.context as ac
 from tools import process_manage_tool as pm
-from tools import process_registry as pr
-from tools import process_registry_results as results
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends import process_registry as pr
+from terminal_backends import process_registry_results as results
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 def _session(owner_task_id="task-a", session_key="key-a", task_id="container-a", exited=True):
@@ -159,3 +159,7 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
     out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
     assert out == pr._not_found("abcd1111")
     assert seen == []
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+

@@ -19,7 +19,7 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
-from tools.shell_heredoc import strip_inert_heredoc_bodies
+from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -64,98 +64,6 @@ def _safe_command_preview(command: Any, limit: int = 200) -> str:
 def _blocked_json(error: str, status: str) -> str:
     """The guard result envelope: exit_code 1 + *error* + *status*."""
     return json.dumps({"output": "", "exit_code": 1, "error": error, "status": status}, ensure_ascii=False)
-
-
-# Commands whose arguments are data, not a command to run: a quoted push command
-# echoed for display (`echo 'git push origin --delete x'`) deletes nothing.
-_DATA_WORD_COMMANDS = frozenset({"echo", "printf"})
-
-
-def _tokens_command_deletes_remote_branch(tokens: list[str]) -> bool:
-    """Whether tokenized words include a git push that deletes remote refs.
-
-    Tokenization keeps quoted prose inert, and the scan never crosses a shell
-    operator: `-d` / a leading-colon refspec after `;`, `|`, `&&` belongs to a
-    different command (`tr -d ' '` in a later pipeline stage is not `git push
-    -d`). A conservative token match within the push's own simple command stays
-    intentional: missing a deletion can close an open PR, while a false
-    positive only asks for the guarded helper.
-    """
-    for segment in _iter_command_segments(tokens):
-        if not segment or segment[0].lower() in _DATA_WORD_COMMANDS:
-            continue
-        lowercase = [token.lower() for token in segment]
-        if "git" not in lowercase or "push" not in lowercase:
-            continue
-        push_at = lowercase.index("push")
-        if "--delete" in lowercase[push_at:] or "-d" in lowercase[push_at:]:
-            return True
-        if any(token.startswith(":") for token in segment[push_at + 1 :]):
-            return True
-    return False
-
-
-def _iter_command_segments(tokens: list[str]):
-    """Split tokenized words into simple commands at shell operators."""
-    segment: list[str] = []
-    for token in tokens:
-        if token in (";", "|", "&", "&&", "||"):
-            yield segment
-            segment = []
-        else:
-            segment.append(token)
-    yield segment
-
-
-def _command_deletes_remote_branch(command: str) -> bool:
-    try:
-        # Space-pad the shell operators so plain shlex yields them as separate
-        # tokens even when glued to a word (`main;`) — the per-command segment
-        # scan below needs a real boundary. Quoted runs stay single tokens.
-        padded = re.sub(r"([;|&])", r" \1 ", command)
-        tokens = shlex.split(padded, posix=True)
-    except ValueError:
-        # Unparsable shell cannot be proven safe; fail closed.
-        return bool(re.search(r"(?:^|\s)git\s+.*(?:^|\s)push(?:\s|$)", command, re.IGNORECASE))
-
-    if _tokens_command_deletes_remote_branch(tokens):
-        return True
-    shells = {"sh", "bash", "dash", "zsh", "ksh"}
-    for index, token in enumerate(tokens):
-        if Path(token).name.lower() not in shells:
-            continue
-        for option_at in range(index + 1, len(tokens) - 1):
-            option = tokens[option_at]
-            if not option.startswith("-"):
-                break
-            if option in ("-c", "-lc", "-rc") and _command_deletes_remote_branch(
-                tokens[option_at + 1]
-            ):
-                return True
-    return False
-
-
-def remote_branch_delete_block(command: str) -> Optional[str]:
-    """Refuse raw remote-branch deletion so open-PR heads cannot be swept away.
-
-    GitHub closes a PR when its head branch disappears. Route cleanup through
-    the bundled helper, which queries open PRs first and requires an exact
-    branch/PR confirmation before deleting a protected head.
-    """
-    if not _command_deletes_remote_branch(command):
-        return None
-    logger.warning(
-        "Blocked raw remote branch deletion (command: %s)", _safe_command_preview(command)
-    )
-    return _blocked_json(
-        "Blocked: raw remote branch deletion can close an open PR. First inspect the head with "
-        "`gh pr list --state open --head <branch>`. For batch cleanup, run "
-        "`python skills/software-development/finishing-a-development-branch/scripts/"
-        "guarded_remote_branch_delete.py --branch-remote <remote> --pr-remote <remote> "
-        "<branches...>`; it skips every open-PR head unless the user separately confirms "
-        "the exact branch and PR number.",
-        "blocked",
-    )
 
 
 _SHELL_LEVEL_BACKGROUND_RE = re.compile(
@@ -568,8 +476,8 @@ def _approval_identity(command: str) -> tuple:
     key/description (what session/permanent approvals are stored under), the sudo-stdin floor,
     runtime self-delete, the user's deny rules and the permanent allowlist."""
     from agent.runtime_self_protection import command_deletes_runtime
-    from tools.approval import _command_matches_permanent_allowlist, _match_user_deny_rule
-    from tools.approval_detection import (
+    from approval.gate import _command_matches_permanent_allowlist, _match_user_deny_rule
+    from approval.detection.patterns import (
         _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete)
     return (
         tuple(detect_hardline_command(command)),
@@ -672,6 +580,248 @@ def gateway_lifecycle_block(
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
+    from terminal_backends.hosted_scope import hosted_scope
+    from gateway.systemd_scope import _is_supervised_gateway_process
+    from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
+
+    # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the
+    # scan below would read the scripts it names on this host.
+    if hosted_scope() is not None or not _is_supervised_gateway_process():
+        return None
+    from cron.lifecycle_guard import (
+        _MAX_REFERENCED_SCRIPT_BYTES,
+        HOST_INTERPRETER_KILL_REJECTION,
+        contains_host_interpreter_kill,
+        contains_launchctl_submit_command,
+        lifecycle_scan_root_within_budget,
+        scan_gateway_lifecycle,
+    )
+    # Keep the specific launchctl diagnostic when this optional pre-scan fits the
+    # budget. The full fail-closed guard below still runs when it does not, so
+    # oversized roots never reach shlex here.
+    if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(command):
+        return _blocked_json(
+            "Blocked: launchctl submit/bootstrap is restricted inside a supervised "
+            "gateway regardless of the job label, to prevent indirect gateway "
+            "restart loops. This guard does not inspect the job's KeepAlive settings "
+            "or determine whether it is independent of Hermes. Perform authorized "
+            "LaunchAgent maintenance from a separate shell outside the gateway, "
+            "not by switching launchctl verbs to bypass this rejection.",
+            "error",
+        )
+    guard_cwd_base = get_session_cwd(session_key)
+    if guard_cwd_base is None:
+        guard_cwd_base = getattr(env, "cwd", None) or cwd
+    guard_cwd = _resolve_command_cwd(
+        workdir=workdir, default_cwd=guard_cwd_base, session_key=session_key, env_type=env_type,
+        mounted_host=getattr(env, "host_cwd", None),
+        env=env,
+    )
+    unsafe, refusal = scan_gateway_lifecycle(
+        command,
+        cwd=guard_cwd,
+        # Local backend only: the command shares this process's PID namespace, and the probe above
+        # proved this process IS the supervised gateway (#149944).
+        gateway_pid=os.getpid() if env_type == "local" else None,
+        read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+    )
+    if unsafe and refusal:
+        # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,
+        # size, device, live SQLite, cloud placeholder). Say so, or the model rewords and retries
+        # the same command in a loop (#113944).
+        return _blocked_json(
+            f"Blocked: the lifecycle guard could not scan this command or referenced script: {refusal}. "
+            "Nothing in the command is known to contain a gateway lifecycle command, but a "
+            "script the command executes must be scannable (a regular text file under 1 MiB) "
+            "before it can run inside the gateway process.",
+            "error",
+        )
+    if unsafe:
+        # Name the ownership-scoped route for image-name kills: the intent is almost always "stop
+        # MY background job", and re-rolling the same over-broad spelling is what takes the gateway down.
+        if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):
+            return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
+        return _blocked_json(
+            "Blocked: command or referenced script cannot restart, stop, or "
+            "uninstall the gateway from inside the gateway process. The gateway would "
+            "kill this command before it could complete (SIGTERM propagates "
+            "to child processes). Run `hermes gateway restart` from a "
+            "separate shell outside the running gateway.",
+            "error",
+        )
+    return None
+
+
+def self_repo_block(
+    *,
+    command: str,
+    cwd: str,
+    workdir: Optional[str],
+    session_key: str,
+) -> Optional[str]:
+    """Windows-only guard against git-mutating the checkout backing this interpreter.
+
+    NTFS locks loaded module files, so rewriting the live checkout can corrupt
+    the running process; POSIX keeps old inodes alive for open handles, so the
+    guard is off there (``guard_active``). Local backend only — remote
+    backends cannot reach that checkout. Returns the JSON error string when
+    blocked, else None.
+    """
+    from approval.detection.self_repo_guard import detect_self_repo_git_mutation, guard_active
+    from tools.terminal_tool import _resolve_command_cwd
+
+    if not guard_active():
+        return None
+    guard_cwd = _resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key)
+    hit, msg = detect_self_repo_git_mutation(command, guard_cwd)
+    if not hit:
+        return None
+    logger.warning("Blocked self-repo git mutation (command: %s)", _safe_command_preview(command))
+    return _blocked_json(msg or "Blocked self-repo git mutation.", "blocked")
+
+
+def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], session_key: str) -> Optional[str]:
+    """Refuse commands that write into a skill the user locked, change the lock record, or run
+    ``hermes curator unlock`` (see tools/skill_lock). Local backend only: a remote or container
+    backend cannot reach this profile's skills dir. Returns the JSON error string when blocked."""
+    from tools.skill_lock import command_refusal
+    from tools.terminal_tool import _resolve_command_cwd
+
+    guard_cwd = _resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key)
+    reason = command_refusal(command, guard_cwd)
+    if reason is None:
+        return None
+    logger.warning("Blocked write to a locked skill (command: %s)", _safe_command_preview(command))
+    return _blocked_json(f"Blocked: {reason}", "blocked")
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+_DATA_WORD_COMMANDS = frozenset({"echo", "printf"})
+
+def _tokens_command_deletes_remote_branch(tokens: list[str]) -> bool:
+    """Whether tokenized words include a git push that deletes remote refs.
+
+    Tokenization keeps quoted prose inert, and the scan never crosses a shell
+    operator: `-d` / a leading-colon refspec after `;`, `|`, `&&` belongs to a
+    different command (`tr -d ' '` in a later pipeline stage is not `git push
+    -d`). A conservative token match within the push's own simple command stays
+    intentional: missing a deletion can close an open PR, while a false
+    positive only asks for the guarded helper.
+    """
+    for segment in _iter_command_segments(tokens):
+        if not segment or segment[0].lower() in _DATA_WORD_COMMANDS:
+            continue
+        lowercase = [token.lower() for token in segment]
+        if "git" not in lowercase or "push" not in lowercase:
+            continue
+        push_at = lowercase.index("push")
+        if "--delete" in lowercase[push_at:] or "-d" in lowercase[push_at:]:
+            return True
+        if any(token.startswith(":") for token in segment[push_at + 1 :]):
+            return True
+    return False
+
+def _iter_command_segments(tokens: list[str]):
+    """Split tokenized words into simple commands at shell operators."""
+    segment: list[str] = []
+    for token in tokens:
+        if token in (";", "|", "&", "&&", "||"):
+            yield segment
+            segment = []
+        else:
+            segment.append(token)
+    yield segment
+
+def _command_deletes_remote_branch(command: str) -> bool:
+    try:
+        # Space-pad the shell operators so plain shlex yields them as separate
+        # tokens even when glued to a word (`main;`) — the per-command segment
+        # scan below needs a real boundary. Quoted runs stay single tokens.
+        padded = re.sub(r"([;|&])", r" \1 ", command)
+        tokens = shlex.split(padded, posix=True)
+    except ValueError:
+        # Unparsable shell cannot be proven safe; fail closed.
+        return bool(re.search(r"(?:^|\s)git\s+.*(?:^|\s)push(?:\s|$)", command, re.IGNORECASE))
+
+    if _tokens_command_deletes_remote_branch(tokens):
+        return True
+    shells = {"sh", "bash", "dash", "zsh", "ksh"}
+    for index, token in enumerate(tokens):
+        if Path(token).name.lower() not in shells:
+            continue
+        for option_at in range(index + 1, len(tokens) - 1):
+            option = tokens[option_at]
+            if not option.startswith("-"):
+                break
+            if option in ("-c", "-lc", "-rc") and _command_deletes_remote_branch(
+                tokens[option_at + 1]
+            ):
+                return True
+    return False
+
+def remote_branch_delete_block(command: str) -> Optional[str]:
+    """Refuse raw remote-branch deletion so open-PR heads cannot be swept away.
+
+    GitHub closes a PR when its head branch disappears. Route cleanup through
+    the bundled helper, which queries open PRs first and requires an exact
+    branch/PR confirmation before deleting a protected head.
+    """
+    if not _command_deletes_remote_branch(command):
+        return None
+    logger.warning(
+        "Blocked raw remote branch deletion (command: %s)", _safe_command_preview(command)
+    )
+    return _blocked_json(
+        "Blocked: raw remote branch deletion can close an open PR. First inspect the head with "
+        "`gh pr list --state open --head <branch>`. For batch cleanup, run "
+        "`python skills/software-development/finishing-a-development-branch/scripts/"
+        "guarded_remote_branch_delete.py --branch-remote <remote> --pr-remote <remote> "
+        "<branches...>`; it skips every open-PR head unless the user separately confirms "
+        "the exact branch and PR number.",
+        "blocked",
+    )
+
+def _approval_identity(command: str) -> tuple:
+    """Everything the approval path keys a decision on for *command*: hardline verdict and whether
+    that scan finished (an unfinished one asks for a one-shot approval), the dangerous pattern
+    key/description (what session/permanent approvals are stored under), the sudo-stdin floor,
+    runtime self-delete, the user's deny rules and the permanent allowlist."""
+    from agent.runtime_self_protection import command_deletes_runtime
+    from tools.approval import _command_matches_permanent_allowlist, _match_user_deny_rule
+    from tools.approval_detection import (
+        _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete)
+    return (
+        tuple(detect_hardline_command(command)),
+        hardline_scan_incomplete(command),
+        tuple(detect_dangerous_command(command)),
+        tuple(_check_sudo_stdin_guard(command)),
+        command_deletes_runtime(command),
+        _match_user_deny_rule(command),
+        bool(_command_matches_permanent_allowlist(command)),
+    )
+
+def gateway_lifecycle_block(
+    *,
+    command: str,
+    env: Any,
+    env_type: str,
+    cwd: str,
+    workdir: Optional[str],
+    session_key: str,
+) -> Optional[str]:
+    """Refuse gateway lifecycle commands issued from inside the supervised gateway.
+
+    ``systemctl``/``launchctl``/``hermes gateway restart|stop|uninstall``
+    targeting hermes-gateway would SIGTERM the gateway — and this very
+    subprocess — before completing, so the service may never come back.
+    Applies unconditionally (``force=True`` cannot bypass it). Gated on the
+    SUPERVISED-gateway probe, not the raw ``_HERMES_GATEWAY`` marker: that
+    marker leaks into every process that merely imports gateway.run (hermes
+    serve, CLI, web server), which must still be able to restart the gateway;
+    an unsupervised foreground ``hermes gateway run`` has no KeepAlive to turn
+    a self-restart into a respawn loop, so it passes too.
+    Returns the JSON error string when blocked, else None.
+    """
     from tools.environments.sandbox_scope import hosted_scope
     from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
@@ -743,7 +893,6 @@ def gateway_lifecycle_block(
         )
     return None
 
-
 def self_repo_block(
     *,
     command: str,
@@ -770,18 +919,3 @@ def self_repo_block(
         return None
     logger.warning("Blocked self-repo git mutation (command: %s)", _safe_command_preview(command))
     return _blocked_json(msg, "blocked")
-
-
-def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], session_key: str) -> Optional[str]:
-    """Refuse commands that write into a skill the user locked, change the lock record, or run
-    ``hermes curator unlock`` (see tools/skill_lock). Local backend only: a remote or container
-    backend cannot reach this profile's skills dir. Returns the JSON error string when blocked."""
-    from tools.skill_lock import command_refusal
-    from tools.terminal_tool import _resolve_command_cwd
-
-    guard_cwd = _resolve_command_cwd(workdir=workdir, default_cwd=cwd, session_key=session_key)
-    reason = command_refusal(command, guard_cwd)
-    if reason is None:
-        return None
-    logger.warning("Blocked write to a locked skill (command: %s)", _safe_command_preview(command))
-    return _blocked_json(f"Blocked: {reason}", "blocked")

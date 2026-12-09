@@ -25,6 +25,14 @@ from plugins.platforms.slack.adapter_vault_code import OPEN_ACTION, _BLOCK_ID, _
 AUTHOR, OTHER, CODE = "U_AUTHOR", "U_OTHER", "954145"
 
 
+def _ask_code(prompt):
+    """The code the card returned, or None when nobody answered (the card has no decline)."""
+    try:
+        return prompt("login.example.com", "")
+    except unlock.VaultPromptUnavailable:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _no_callbacks():
     for setter in (unlock.set_unlock_prompt_callback, unlock.set_save_login_prompt_callback,
@@ -127,11 +135,11 @@ def test_a_late_submit_after_the_turn_ends_enters_nothing(loop):
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         wait_until(lambda: client.chat_postMessage.await_count, what="vault code card")
     worker.join(5)
-    assert out["code"] == ""
+    assert out["code"] is None
     token = client.chat_postMessage.call_args.kwargs["blocks"][1]["elements"][0]["value"]
     _run(loop, adapter._handle_vault_code_open(AsyncMock(), *_click(AUTHOR, token)))
     view = client.views_open.call_args.kwargs["view"]
@@ -148,9 +156,102 @@ def test_a_tool_worker_that_outlives_its_turn_cannot_post_a_new_card(loop, monke
     adapter, client = _adapter()
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         stale_prompt = unlock.get_code_prompt_callback()
-    assert stale_prompt("login.example.com", "") == ""
+    assert _ask_code(stale_prompt) is None
     client.chat_postMessage.assert_not_awaited()
 
+
+def test_a_stop_that_races_the_submit_enters_nothing(loop, monkeypatch):
+    monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
+    from gateway.session_vault_prompt import vault_prompt_scope
+    from tools.context import propagate_context_to_thread
+    adapter, client = _adapter()
+    agent, out = SimpleNamespace(_interrupt_requested=False), {}
+    with vault_prompt_scope(_turn(loop, adapter), agent):
+        worker = threading.Thread(target=propagate_context_to_thread(
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
+        worker.start()
+        wait_until(lambda: client.chat_postMessage.await_count, what="vault code card")
+        token = client.chat_postMessage.call_args.kwargs["blocks"][1]["elements"][0]["value"]
+        agent._interrupt_requested = True  # /stop lands, then the author submits in the same tick
+        adapter._vault_code_cards()[token].submit(CODE)
+        worker.join(5)
+    assert out["code"] is None
+
+
+def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypatch):
+    """Submit lands while the card's send is still unacknowledged, then the turn ends: nothing is entered."""
+    import concurrent.futures
+    from gateway.session_vault_code_card import code_card_scope
+    from gateway.platforms.base import SendResult
+    monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
+    submitted, send_ack = threading.Event(), concurrent.futures.Future()
+
+    class _Adapter:
+        def send_vault_code_prompt(self, *_a, submit, **_kw):
+            submit(CODE)
+            submitted.set()
+
+    ctx = SimpleNamespace(_status_adapter=_Adapter(), source=SimpleNamespace(user_id=AUTHOR), _status_chat_id="C1",
+                          _status_thread_metadata={}, session_key="agent:main:slack:dm:C1")
+    turn = SimpleNamespace(_ctx=ctx, _schedule=lambda coro, _msg: send_ack)
+    out = {}
+    with code_card_scope(turn, SimpleNamespace(_interrupt_requested=False)):
+        prompt = unlock.get_code_prompt_callback()
+        worker = threading.Thread(target=lambda: out.update(code=_ask_code(prompt)), daemon=True)
+        worker.start()
+        assert submitted.wait(5)
+    send_ack.set_result(SendResult(success=True))
+    worker.join(5)
+    assert out["code"] is None
+
+
+@pytest.mark.parametrize("logger_name, marker", [
+    ("discord.gateway", "hermes_vault_code_value"),
+    ("slack_bolt.AsyncApp", "hermes_vault_code_submit"),
+])
+def test_sdk_raw_frame_debug_logs_drop_a_modal_submit(logger_name, marker, caplog):
+    """Both SDKs log every received frame at DEBUG before any handler runs (discord.py
+    ``received_message``, slack_sdk Socket Mode ``Received message``): the code must not reach agent.log."""
+    import plugins.platforms.discord.adapter_vault_code  # installs the SDK log filter
+    import plugins.platforms.slack.adapter_vault_code  # installs the SDK log filter
+    sdk_logger = logging.getLogger(logger_name)
+    sdk_logger.setLevel(logging.DEBUG)
+    caplog.set_level(logging.DEBUG)
+    sdk_logger.debug("Received message (data: %s)", json.dumps({"id": marker, "value": CODE}))
+    sdk_logger.debug("Received message (data: %s)", json.dumps({"type": "hello"}))
+    assert CODE not in caplog.text and "hello" in caplog.text
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def test_a_late_submit_after_the_turn_ends_enters_nothing(loop):
+    from gateway.session_vault_prompt import vault_prompt_scope
+    from tools.context import propagate_context_to_thread
+    adapter, client = _adapter()
+    out = {}
+    with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
+        worker = threading.Thread(target=propagate_context_to_thread(
+            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+        worker.start()
+        wait_until(lambda: client.chat_postMessage.await_count, what="vault code card")
+    worker.join(5)
+    assert out["code"] == ""
+    token = client.chat_postMessage.call_args.kwargs["blocks"][1]["elements"][0]["value"]
+    _run(loop, adapter._handle_vault_code_open(AsyncMock(), *_click(AUTHOR, token)))
+    view = client.views_open.call_args.kwargs["view"]
+    ack = AsyncMock()
+    _run(loop, adapter._handle_vault_code_submit(ack, *_submission(AUTHOR, view, CODE)))
+    assert ack.call_args.kwargs["response_action"] == "errors"
+    assert CODE not in repr(client.mock_calls)
+
+def test_a_tool_worker_that_outlives_its_turn_cannot_post_a_new_card(loop, monkeypatch):
+    """A worker keeps its copied callback after the turn ends; calling it must not ask again."""
+    monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
+    from gateway.session_vault_prompt import vault_prompt_scope
+    adapter, client = _adapter()
+    with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
+        stale_prompt = unlock.get_code_prompt_callback()
+    assert stale_prompt("login.example.com", "") == ""
+    client.chat_postMessage.assert_not_awaited()
 
 def test_a_stop_that_races_the_submit_enters_nothing(loop, monkeypatch):
     monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
@@ -168,7 +269,6 @@ def test_a_stop_that_races_the_submit_enters_nothing(loop, monkeypatch):
         adapter._vault_code_cards()[token].submit(CODE)
         worker.join(5)
     assert out["code"] == ""
-
 
 def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypatch):
     """Submit lands while the card's send is still unacknowledged, then the turn ends: nothing is entered."""
@@ -195,20 +295,3 @@ def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypat
     send_ack.set_result(SendResult(success=True))
     worker.join(5)
     assert out["code"] == ""
-
-
-@pytest.mark.parametrize("logger_name, marker", [
-    ("discord.gateway", "hermes_vault_code_value"),
-    ("slack_bolt.AsyncApp", "hermes_vault_code_submit"),
-])
-def test_sdk_raw_frame_debug_logs_drop_a_modal_submit(logger_name, marker, caplog):
-    """Both SDKs log every received frame at DEBUG before any handler runs (discord.py
-    ``received_message``, slack_sdk Socket Mode ``Received message``): the code must not reach agent.log."""
-    import plugins.platforms.discord.adapter_vault_code  # installs the SDK log filter
-    import plugins.platforms.slack.adapter_vault_code  # installs the SDK log filter
-    sdk_logger = logging.getLogger(logger_name)
-    sdk_logger.setLevel(logging.DEBUG)
-    caplog.set_level(logging.DEBUG)
-    sdk_logger.debug("Received message (data: %s)", json.dumps({"id": marker, "value": CODE}))
-    sdk_logger.debug("Received message (data: %s)", json.dumps({"type": "hello"}))
-    assert CODE not in caplog.text and "hello" in caplog.text

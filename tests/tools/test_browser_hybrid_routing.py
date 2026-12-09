@@ -15,7 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools.bot_desktop import placement
+from bots.desktop import placement
 from browser import launcher as browser_launcher
 from browser import session as bs
 from browser import session_cloud as bs_cloud
@@ -35,7 +35,7 @@ def _reset_routing_state(monkeypatch):
     # Default: no CDP override
     monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
     monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "")
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr(browser_launcher, "launch_chromium",
                         lambda key, **kw: (SimpleNamespace(cdp_url=_LOCAL_CDP, pid=4242), None))
 
@@ -183,3 +183,18 @@ class TestCleanupHybridSessions:
         lifecycle.cleanup_browser("default::local")
 
         assert reaped == ["default::local"]
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def _reset_routing_state(monkeypatch):
+    """Clear module-level caches so each test starts clean."""
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr("browser.session_lifecycle.start_cleanup_thread", lambda: None)
+    monkeypatch.setattr("browser.session_lifecycle.update_session_activity", lambda t: None)
+    monkeypatch.setattr(bs_cloud, "auto_local_for_private_urls", lambda: True)
+    # Default: no CDP override
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
+    monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "")
+    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr(browser_launcher, "launch_chromium",
+                        lambda key, **kw: (SimpleNamespace(cdp_url=_LOCAL_CDP, pid=4242), None))

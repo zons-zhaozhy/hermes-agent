@@ -476,9 +476,9 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
         (
             "matching_provider_still_honors_persisted_api_mode",
             {
-                "provider": "gemini",
+                "provider": "deepseek",
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
@@ -486,13 +486,13 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
             "no_persisted_provider_still_honors_api_mode",
             {
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
     ],
 )
-def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
+def test_resolve_runtime_provider_explicit_api_mode_provider_guard(
     monkeypatch, case_name, model_cfg, expected_api_mode
 ):
     """A persisted model.api_mode from a different provider must not leak
@@ -501,22 +501,21 @@ def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
     Only when ``model_cfg["provider"]`` matches the provider actually being
     resolved (or is unset) should the persisted api_mode be honoured.
     """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "deepseek")
     monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
 
     resolved = rp.resolve_runtime_provider(
-        requested="gemini",
-        explicit_api_key="fake-gemini-key",
-        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
+        requested="deepseek",
+        explicit_api_key="fake-deepseek-key",
+        explicit_base_url="https://fake-deepseek-endpoint.example.com/v1/",
     )
 
-    assert resolved["provider"] == "gemini", case_name
+    assert resolved["provider"] == "deepseek", case_name
     assert resolved["api_mode"] == expected_api_mode, case_name
-    assert resolved["api_key"] == "fake-gemini-key", case_name
-    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
+    assert resolved["api_key"] == "fake-deepseek-key", case_name
+    assert resolved["base_url"] == "https://fake-deepseek-endpoint.example.com/v1", case_name
     assert resolved["source"] == "explicit", case_name
 
 
@@ -2238,3 +2237,47 @@ def test_bare_custom_resolves_model_key_env_for_configured_base_url(monkeypatch)
     assert (direct["source"], direct["api_key"]) == ("direct-alias", "scw-real-key-0123456789abcdef")
     other = rp.resolve_runtime_provider(requested="custom", explicit_base_url="https://other.example.test/v1")
     assert other["api_key"] == "no-key-required"
+
+
+def test_configured_key_env_resolving_empty_is_logged(monkeypatch, caplog):
+    """#67453: a declared ``key_env`` whose variable is unset used to be laundered silently into
+    ``no-key-required`` and surface only as the provider's 403; a keyless block stays silent."""
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "custom")
+    monkeypatch.setattr(rp, "load_config", lambda: {"custom_providers": [
+        {"name": "scw", "base_url": "https://api.example.test/v1", "key_env": "UNSET_LLM_KEY", "model": "m"},
+        {"name": "local", "base_url": "http://127.0.0.1:8080/v1", "model": "m"}]})
+    monkeypatch.delenv("UNSET_LLM_KEY", raising=False)
+    with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
+        assert rp.resolve_runtime_provider(requested="custom:scw")["api_key"] == "no-key-required"
+        assert rp.resolve_runtime_provider(requested="custom:local")["api_key"] == "no-key-required"
+    hits = [r for r in caplog.records if "UNSET_LLM_KEY" in r.getMessage()]
+    assert len(hits) == 1 and "scw" in hits[0].getMessage()
+
+
+# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
+    monkeypatch, case_name, model_cfg, expected_api_mode
+):
+    """A persisted model.api_mode from a different provider must not leak
+    into an explicitly-resolved provider after a switch (issue #74318).
+
+    Only when ``model_cfg["provider"]`` matches the provider actually being
+    resolved (or is unset) should the persisted api_mode be honoured.
+    """
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
+    monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+
+    resolved = rp.resolve_runtime_provider(
+        requested="gemini",
+        explicit_api_key="fake-gemini-key",
+        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
+    )
+
+    assert resolved["provider"] == "gemini", case_name
+    assert resolved["api_mode"] == expected_api_mode, case_name
+    assert resolved["api_key"] == "fake-gemini-key", case_name
+    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
+    assert resolved["source"] == "explicit", case_name
