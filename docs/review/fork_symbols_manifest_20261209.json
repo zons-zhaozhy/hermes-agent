@@ -1,0 +1,1652 @@
+{
+ "meta": {
+  "generated": "2026-12-09",
+  "method": "fork HEAD (e1a96b4591) 与 upstream/main (d84593ea90) 的代码文件两两比对, 取 fork 版独有的顶层 def/class/全大写常量",
+  "scope": "归属审计 C 类 299 + B 类 167 中的代码文件, 共 381 个, 其中 195 个含独有符号",
+  "total_symbols": 1251,
+  "usage": "合并官方后运行: python3 scripts/check_fork_symbol_survival.py --root <合并后仓库根>; 有缺失即 exit 1"
+ },
+ "files": {
+  "agent/agent_runtime_helpers.py": [
+   "_DURATION_COMPONENT_RE",
+   "_DURATION_UNIT_SECONDS",
+   "_VENDOR_RESET_HEADERS",
+   "_duration_string_seconds",
+   "_set_reset_from_retry_after",
+   "_set_reset_from_vendor_headers"
+  ],
+  "agent/auxiliary_client.py": [
+   "_ANTHROPIC_COMPATIBLE_HOSTS",
+   "_TIMEOUT_QUARANTINE_BASE_SECONDS",
+   "_TIMEOUT_QUARANTINE_MAX_SECONDS",
+   "_TIMEOUT_STREAK_RESET_SECONDS",
+   "_acreate_with_stream",
+   "_is_anthropic_compatible_host",
+   "_transient_timeout_quarantine_ttl"
+  ],
+  "agent/coding_context.py": [
+   "_GRADLE_BUILD_FILES"
+  ],
+  "agent/context_compressor.py": [
+   "_INFLIGHT_TASK_REPLAY_HEADER",
+   "_sum_patch"
+  ],
+  "agent/conversation_compression.py": [
+   "_compaction_loss_summary"
+  ],
+  "agent/curator_backup.py": [
+   "_exclude_entry_to_prefix",
+   "_exclude_prefixes",
+   "_exclude_raw_entries",
+   "_is_carried_over",
+   "_keep_member",
+   "_matches_exclude_prefix",
+   "_rel_name",
+   "_unusable_exclude_reason"
+  ],
+  "agent/error_classifier.py": [
+   "_ZAI_TRANSIENT_429_COOLDOWN_SECONDS"
+  ],
+  "agent/interrupt_control.py": [
+   "fire_user_steer"
+  ],
+  "agent/lsp/client.py": [
+   "quiescent",
+   "rss_bytes",
+   "session"
+  ],
+  "agent/lsp/edit_check.py": [
+   "_check_holding"
+  ],
+  "agent/lsp/manager.py": [
+   "DEFAULT_MAX_RSS_MB",
+   "_open_and_wait_holding",
+   "_recycle_oversized_once"
+  ],
+  "agent/prompt_builder.py": [
+   "STEER_MARKER_CLOSE",
+   "STEER_MARKER_OPEN"
+  ],
+  "agent/redact.py": [
+   "_AUTH_GATE_RE",
+   "_AUTH_HEADER_RE",
+   "_AUTH_SCHEME_WORD",
+   "_CONNSTR_GATE",
+   "_CONNSTR_SECRET_KEY_RE",
+   "_YAML_CFG_NAMES",
+   "redact_cdp_url"
+  ],
+  "agent/retry_utils.py": [
+   "_CHINESE_RESET_PREFIX",
+   "_CHINESE_RESET_SUFFIX",
+   "_chinese_reset_at_seconds",
+   "is_zai_coding_route"
+  ],
+  "agent/system_prompt.py": [
+   "_canon_path"
+  ],
+  "agent/tool_executor.py": [
+   "_append_gate_blocked_results",
+   "_extract_block_message",
+   "_first_batch_block",
+   "_run_pre_tool_batch_hooks"
+  ],
+  "agent/tool_guardrails.py": [
+   "MUTATING_TOOL_NAMES"
+  ],
+  "agent/turn_context.py": [
+   "PRE_LLM_UNAVAILABLE_BLOCK_MESSAGE"
+  ],
+  "agent/turn_finalizer.py": [
+   "_TRANSFORM_DISPATCH_UNAVAILABLE_MARKER"
+  ],
+  "agent/turn_iteration_prep.py": [
+   "_inject_steer_after_newest_tool_result"
+  ],
+  "agent/turn_recovery.py": [
+   "_NONRETRYABLE_LABELS"
+  ],
+  "cron/scheduler.py": [
+   "ESCALATION_MARKER",
+   "_FIRST_REQUEST_MAX_WAIT_SECONDS",
+   "_FIRST_REQUEST_MIN_INTERVAL_SECONDS",
+   "_FIRST_REQUEST_STAGGER_MIN_BATCH",
+   "_abort_first_request_stagger_on_exit",
+   "await_first_request_slot",
+   "first_request_stagger_enabled"
+  ],
+  "cron/scheduler_authority.py": [
+   "cancel_requested_off_loop"
+  ],
+  "cron/scheduler_provider.py": [
+   "_staggered_fire"
+  ],
+  "evals/postmortem/review_probes/goal_scope_probe.py": [
+   "_ProbeAsyncStore",
+   "load_transcript"
+  ],
+  "gateway/config.py": [
+   "OWNER_LOOP_DB_GUARD_MODES"
+  ],
+  "gateway/run.py": [
+   "_housekeeping_paste_sweep"
+  ],
+  "gateway/run_adapters.py": [
+   "scanned"
+  ],
+  "gateway/run_api.py": [
+   "warm_gateway_ws_stack"
+  ],
+  "gateway/run_bootstrap.py": [
+   "_cron_registry_profile_count"
+  ],
+  "gateway/run_goals.py": [
+   "QUOTA_WINDOW_PAUSE_PREFIX",
+   "_QUOTA_WINDOW_MINIMUM_WAIT_S",
+   "_admit_goal_continuation",
+   "_goal_quota_resume_probe",
+   "_log_viewer_driven_goal_deferral",
+   "_pause",
+   "_pause_goal_for_quota_window",
+   "_probe_after_wait",
+   "_recheck",
+   "_resume",
+   "_schedule_goal_quota_resume_probe",
+   "_schedule_viewer_deferral_recheck",
+   "_terminal_result_for_post_turn_hooks",
+   "import_list_active_loops"
+  ],
+  "gateway/run_profile_reconcile.py": [
+   "_serve_signatures"
+  ],
+  "gateway/run_runtime_init.py": [
+   "_run_per_profile_state_db_maintenance"
+  ],
+  "gateway/run_turn.py": [
+   "_run_still_current",
+   "_run_still_current_fn",
+   "_scoped_server_names"
+  ],
+  "gateway/run_turn_prepare.py": [
+   "_run_agent_build_turn_context"
+  ],
+  "gateway/run_turn_runner.py": [
+   "_APPROVAL_OWNER_UNSET",
+   "_stamp_segment",
+   "resolve_approval_owner"
+  ],
+  "gateway/run_turn_runner_approval_settle.py": [
+   "_approval_send_outcome"
+  ],
+  "gateway/session_ancillary.py": [
+   "_store_key",
+   "find_child_locked"
+  ],
+  "gateway/session_api_turn.py": [
+   "_recover_authority_api_turns",
+   "recover_api_turns_off_loop"
+  ],
+  "gateway/session_authority.py": [
+   "_is_goal_continuation_request",
+   "cancel_goal_continuations"
+  ],
+  "gateway/session_group_controls.py": [
+   "_RUNTIME_ACTIVATING_METHODS",
+   "_activate_dormant_runtime"
+  ],
+  "gateway/session_hosted_service.py": [
+   "start_ready_hosted_services_async"
+  ],
+  "gateway/slash_commands.py": [
+   "_stage_update"
+  ],
+  "hermes_cli/auth_commands.py": [
+   "_format_model_cooldown_status",
+   "_format_wait_remaining"
+  ],
+  "hermes_cli/config_defaults.py": [
+   "DEFAULT_CONFIG"
+  ],
+  "hermes_cli/gateway.py": [
+   "_restart_argv_is_host_gateway"
+  ],
+  "hermes_cli/gateway_automation.py": [
+   "_active_status_line",
+   "_history_tail"
+  ],
+  "hermes_cli/gateway_connection.py": [
+   "_DIAL_RETRY_ATTEMPTS",
+   "_DIAL_RETRY_DELAY",
+   "_DIAL_RETRY_DELAY_CAP",
+   "_connect_error",
+   "_redial_after",
+   "_transport_failure"
+  ],
+  "hermes_cli/gateway_launchd.py": [
+   "_finish_synchronous_launchd_restart"
+  ],
+  "hermes_cli/goal_command.py": [
+   "_KEEP_BUDGET_FLAGS",
+   "_RESUME_VERBS"
+  ],
+  "hermes_cli/goals.py": [
+   "JUDGE_FAILED_EXITS_BLOCK_TEMPLATE",
+   "_JUDGE_HISTORY_MAX_CHARS",
+   "_JUDGE_HISTORY_MAX_MESSAGES",
+   "_render_failed_exits_block",
+   "_render_history_digest",
+   "gather_failed_exits"
+  ],
+  "hermes_cli/main.py": [
+   "cmd_backup"
+  ],
+  "hermes_cli/plugin_validate.py": [
+   "_MISSING"
+  ],
+  "hermes_cli/plugins.py": [
+   "gate_plane_report",
+   "pre_verify_zero_edit_requested",
+   "registered_system_prompt_section_ids"
+  ],
+  "hermes_cli/plugins_cmd.py": [
+   "_config_activation_conflict"
+  ],
+  "hermes_cli/plugins_dispatch.py": [
+   "HookFailure",
+   "_HOOK_RETRY_TIMEOUT_SECS",
+   "_HOOK_SKIPPED_UNSTARTED",
+   "_HOOK_TURN_BUDGET_FACTOR",
+   "_TRANSFORM_FAILURE_MARKER",
+   "_arun_output_transform_chain",
+   "_await_hook_callback",
+   "_finish_output_transform_chain",
+   "_forget_hook_policy",
+   "_forget_policy",
+   "_hook_backoff_scope",
+   "_hook_cooldown_remaining",
+   "_hook_error_directive",
+   "_hook_error_unknown_note",
+   "_hook_policy",
+   "_hook_timeout_block_message",
+   "_hook_timeout_directive",
+   "_hook_timeout_unknown_note",
+   "_record_gate_event",
+   "_record_hook_policy",
+   "_run_output_transform_chain",
+   "describe",
+   "get_pre_verify_continue_message"
+  ],
+  "hermes_cli/plugins_manifest.py": [
+   "_manifest_gate_audit",
+   "_manifest_gate_kind",
+   "_manifest_gate_policy",
+   "_manifest_gate_suites"
+  ],
+  "hermes_cli/runtime_provider_custom.py": [
+   "_custom_pool_candidates",
+   "_custom_pool_wait_seconds"
+  ],
+  "persistence/sqlite/_state/dbfile.py": [
+   "_iter_darwin_sidecar_holders_many",
+   "iter_deleted_sqlite_sidecar_holders_many",
+   "prescanned_deleted_wal_generations"
+  ],
+  "persistence/sqlite/conversation/_store/local.py": [
+   "CONFIG_BLOB_PREFIX",
+   "POLICY_PREFIX",
+   "_CONFIG_REF_FIELD",
+   "_config_ref",
+   "_is_config_ref",
+   "decode_local_receipt",
+   "encode_local_receipt"
+  ],
+  "persistence/sqlite/housekeeping/maintenance.py": [
+   "_CONTINUATION_EDGE_SQL",
+   "_PINNED_TAIL_SQL",
+   "_not_pinned_sql",
+   "_state_meta_chore",
+   "compact_local_config_receipts",
+   "prune_orphan_admission_results",
+   "prune_orphan_local_config_blobs"
+  ],
+  "persistence_assembly.py": [
+   "prescanned_deleted_wal_generations"
+  ],
+  "plugins/model-providers/zai/__init__.py": [
+   "_GLM_5_2_MIN",
+   "_GLM_5_3_MIN",
+   "_glm_native_reasoning_effort",
+   "_is_glm_5_2",
+   "_is_glm_5_3",
+   "_model_glm_version"
+  ],
+  "pm/package.py": [
+   "UNDATED_INDEX_REMEDY"
+  ],
+  "scripts/run_tests_parallel.py": [
+   "_RunProgress",
+   "_build_arg_parser",
+   "_current_host_warning",
+   "_current_load_1m",
+   "_parse_runner_arguments",
+   "_record_file_completion",
+   "loopback_no_proxy"
+  ],
+  "tests/agent/lsp/test_root_policy.py": [
+   "session"
+  ],
+  "tests/agent/test_auxiliary_client.py": [
+   "TestVisionAutoSkipsKimiCoding",
+   "test_kimi_coding_skipped_falls_through_to_openrouter"
+  ],
+  "tests/agent/test_credits_usage_window.py": [
+   "test_a_model_of_unknown_tier_is_never_promised_the_earlier_reset",
+   "test_top_tier_warns_only_on_a_top_tier_model"
+  ],
+  "tests/agent/test_curator_backup.py": [
+   "test_exclude_prefix_spares_same_named_dir_in_another_skill",
+   "test_exclude_prefixes_rejects_unusable_entries_with_warning",
+   "test_rollback_carries_configured_exclude_dir_over",
+   "test_snapshot_omits_configured_exclude_paths"
+  ],
+  "tests/agent/test_error_classifier.py": [
+   "test_deepseek_unknown_variant_value_rejection_is_reasoning_field_rejection",
+   "test_ordinary_403_is_untouched"
+  ],
+  "tests/agent/test_prepared_compaction.py": [
+   "test_turn_end_pass_skipped_in_a_registered_worker_process"
+  ],
+  "tests/agent/test_redact.py": [
+   "TestRedactCdpUrl",
+   "test_masks_multiple_query_credentials",
+   "test_none_returns_empty"
+  ],
+  "tests/agent/test_steer.py": [
+   "test_delivered_steer_fires_on_user_steer_hook",
+   "test_on_user_steer_hook_failure_never_blocks_delivery",
+   "test_pre_api_steer_drain_fires_on_user_steer_hook",
+   "test_requeued_steer_fires_no_hook"
+  ],
+  "tests/agent/test_subagent_lifecycle.py": [
+   "_SETTLE_SECONDS"
+  ],
+  "tests/browser/test_browser_launcher.py": [
+   "HERMES_FAKE_ZYGOTE_LOG",
+   "_FAKE_ZYGOTE_HELPER",
+   "h",
+   "helper_exited",
+   "test_fake_zygote_helper_exits_when_orphaned_before_it_starts"
+  ],
+  "tests/contracts/_reference/housekeeping/maintenance.py": [
+   "_continues",
+   "compact_local_config_receipts",
+   "prune_orphan_admission_results",
+   "prune_orphan_local_config_blobs"
+  ],
+  "tests/cron/test_cron_inactivity_timeout.py": [
+   "TestRaiseInactivityTimeoutObservedIdle",
+   "_Agent",
+   "_agent_double",
+   "_read_idle",
+   "test_falls_back_to_resample_when_no_observed_value",
+   "test_reports_judged_idle_via_trip_sample",
+   "test_reports_observed_idle_not_resampled_zero"
+  ],
+  "tests/cron/test_cron_script.py": [
+   "test_script_run_emits_rc_observability_log"
+  ],
+  "tests/gateway/test_multiplex_hot_serve.py": [
+   "_spy",
+   "test_profile_signatures_are_hashed_off_the_event_loop"
+  ],
+  "tests/gateway/test_run_runtime_hot_serve_cleanup.py": [
+   "signatures"
+  ],
+  "tests/gateway/test_session_hosted_daemon.py": [
+   "first",
+   "recovered",
+   "state",
+   "test_room_unknown_discard_releases_only_its_followers"
+  ],
+  "tests/gateway/test_watch_notification_reset_pin.py": [
+   "_notice_warnings"
+  ],
+  "tests/hermes_cli/test_auth_commands.py": [
+   "test_auth_list_shows_active_model_cooldowns"
+  ],
+  "tests/hermes_cli/test_banner.py": [
+   "git_stdout",
+   "test_git_banner_reads_both_revisions_in_one_rev_parse"
+  ],
+  "tests/hermes_cli/test_cli_modern_layout.py": [
+   "test_modern_busy_tab_is_never_a_queue_binding",
+   "test_tab_accepts_history_ghost_text"
+  ],
+  "tests/hermes_cli/test_gateway_agent.py": [
+   "test_drain_stale_dispatches_post_turn_control_updates"
+  ],
+  "tests/hermes_cli/test_goals.py": [
+   "TestJudgeHistoryDigest",
+   "_capture_llm",
+   "test_digest_char_budget_truncates_oldest_first",
+   "test_digest_injected_into_prompt",
+   "test_draft_carries_gate_command",
+   "test_no_history_keeps_prompt_unchanged",
+   "test_parse_contract_inline_gate_alias"
+  ],
+  "tests/hermes_cli/test_mac_clt_git_guard.py": [
+   "_git_binary",
+   "_make_fake_clt"
+  ],
+  "tests/hermes_cli/test_plugin_validate.py": [
+   "test_hooks_alias_counts_as_declared_hook",
+   "test_undeclared_hook_still_fails_when_alias_lists_another"
+  ],
+  "tests/hermes_cli/test_plugins.py": [
+   "test_modify_after_block_is_visible",
+   "test_multiple_blocks_aggregate",
+   "test_single_block_keeps_original_message"
+  ],
+  "tests/hermes_cli/test_plugins_cmd_activation_keys.py": [
+   "test_disabled_plugin_with_enabled_config_section_is_flagged",
+   "test_enabled_plugin_has_no_activation_conflict",
+   "test_uncatalogued_plugin_with_enabled_config_section_is_flagged"
+  ],
+  "tests/hermes_cli/test_post_update.py": [
+   "test_state_db_guard_is_bounded_above_the_ceiling"
+  ],
+  "tests/hermes_cli/test_runtime_provider_resolution.py": [
+   "test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard"
+  ],
+  "tests/hermes_cli/test_startup_fast_guards.py": [
+   "test_fast_version_leaves_update_check_explicit"
+  ],
+  "tests/pm/test_chromium.py": [
+   "test_browser_default_and_bundle_ship_full_chromium_only"
+  ],
+  "tests/pm/test_shell_discovery.py": [
+   "test_explicit_posix_bash_path_is_not_replaced_by_homebrew",
+   "test_linux_path_bash_remains_first",
+   "test_macos_system_bash_path_prefers_homebrew_candidates"
+  ],
+  "tests/tools/conftest.py": [
+   "require_pty"
+  ],
+  "tests/tools/test_browser_use_cli.py": [
+   "TestHarnessIpcTimeoutRecyclesDaemon",
+   "test_does_not_recycle_on_ordinary_failure",
+   "test_recycles_daemon_on_ipc_timeout"
+  ],
+  "tests/tools/test_connector_bridge_wiring.py": [
+   "test_missing_name_error_echoes_correct_shape",
+   "test_missing_name_error_echoes_correct_shape_plain",
+   "test_missing_name_error_rejects_nested_bridge_name",
+   "test_normalize_does_not_lift_unprefixed_name",
+   "test_normalize_lifts_nested_name"
+  ],
+  "tests/tools/test_process_registry.py": [
+   "test_checkpoint_redacts_even_when_redaction_disabled"
+  ],
+  "tests/tools/test_skill_manager_tool.py": [
+   "_named",
+   "counting_iter",
+   "test_find_skills_answers_a_batch_in_one_walk"
+  ],
+  "tests/tools/test_tool_result_storage.py": [
+   "test_turn_budget_never_spills_pinned_read_file"
+  ],
+  "tests/tui_gateway/test_multi_client_fanout.py": [
+   "test_send_deadline_and_abort_schedule_one_socket_close"
+  ],
+  "tests/tui_gateway/test_tui_gateway_server.py": [
+   "A",
+   "Agent",
+   "BRANCH_CODEX_MESSAGE_ITEMS",
+   "BRANCH_CODEX_REASONING_ITEMS",
+   "BRANCH_REASONING",
+   "BRANCH_REASONING_CONTENT",
+   "BRANCH_REASONING_DETAILS",
+   "ControlledReady",
+   "FakeAgent",
+   "Messages",
+   "ProfileDB2",
+   "ProfileMessages",
+   "ProfileSessions",
+   "TestResolveRuntimeWithFallback",
+   "W",
+   "_AliveThread",
+   "_BareAgent",
+   "_BillingHeaders",
+   "_BrokenSessions",
+   "_Capture",
+   "_ColdAgent",
+   "_Db",
+   "_FailDb",
+   "_FakeAgentForBackground",
+   "_FakeMessages",
+   "_FakeSessions",
+   "_FakeThread",
+   "_MarkerAgent",
+   "_Mgr",
+   "_Msg",
+   "_PNG_1X1_B64",
+   "_PerfAgent",
+   "_PivotAgent",
+   "_RacyAgent",
+   "_RecordingSteerAgent",
+   "_SLASH_FILLER_COUNT",
+   "_Scope",
+   "_Sessions",
+   "_SlowReady",
+   "_SlowWorker",
+   "_SnapshotInterlock",
+   "_SpyDB",
+   "_Store",
+   "_StubDb",
+   "_WeirdAgent",
+   "_apply_pending",
+   "_attach_bytes_cli",
+   "_branch_history",
+   "_branched_assistant",
+   "_branched_marker",
+   "_broken",
+   "_build_system_prompt",
+   "_capture_server_request",
+   "_clear",
+   "_compress",
+   "_emit",
+   "_exec",
+   "_failing_build",
+   "_fake_db",
+   "_fake_finalize",
+   "_fake_run_prompt_submit",
+   "_fake_tts_modules",
+   "_host_failed",
+   "_idle_evictable_session",
+   "_insert_rows",
+   "_is_marker",
+   "_join_turn_thread",
+   "_make_marker",
+   "_open_request",
+   "_periodic_trim_calls",
+   "_put",
+   "_raise",
+   "_reattach_after_scan",
+   "_reattach_oldest_after_scan",
+   "_resume_rebind",
+   "_slash_completions",
+   "_slash_skill_fixtures",
+   "_sub_rpc",
+   "_trim",
+   "_upgrade",
+   "_wake_lease_double",
+   "append",
+   "append_batch",
+   "append_messages_batch",
+   "attach",
+   "barrier_transfer",
+   "cancel_soon",
+   "deactivate_messages_by_display_kind",
+   "default_fd_listen",
+   "default_listen",
+   "discard_unadmitted",
+   "dispatcher_thread",
+   "emit",
+   "end",
+   "fake_apply",
+   "fake_listen",
+   "fake_resolve",
+   "fake_resolve_runtime_provider",
+   "fake_runtime_provider",
+   "fake_send",
+   "fake_speak_text",
+   "fake_start",
+   "fake_stream",
+   "fake_switch_model",
+   "get_ancestor_display_prefix",
+   "get_messages_as_conversation",
+   "get_resume_conversations",
+   "get_session_title",
+   "handle_for",
+   "handler",
+   "list_checkpoints",
+   "list_sessions",
+   "load_config",
+   "make_agent",
+   "next_title_in_lineage",
+   "profile_db",
+   "replace_messages",
+   "request_handoff",
+   "resolve_codex",
+   "restore",
+   "run",
+   "run_request",
+   "send_control",
+   "set",
+   "set_auto_title",
+   "steer",
+   "switch_model",
+   "test_accepted_interrupt_resumes_wake_mismatch_does_not",
+   "test_agent_build_failure_surfaces_error_and_drops_turn",
+   "test_agent_build_wait_cap_config_override",
+   "test_attach_worker_closes_orphan_when_session_already_torn_down",
+   "test_attach_worker_stores_worker_on_live_session",
+   "test_auth_error_all_fallbacks_fail_raises",
+   "test_auth_error_skips_non_dict_entries",
+   "test_auth_error_skips_provider_only_fallback",
+   "test_auth_error_tries_fallback_chain",
+   "test_background_agent_kwargs_falls_back_to_root_max_turns",
+   "test_background_agent_kwargs_handles_null_agent_config",
+   "test_background_agent_kwargs_reads_nested_max_turns",
+   "test_billing_error_serialization_preserves_server_code",
+   "test_billing_rate_limit_without_error_defaults_wire_code",
+   "test_billing_state_serializes_auto_reload_card_union",
+   "test_billing_state_serializes_server_plan_capability",
+   "test_build_persist_message_quotes_paths_containing_spaces",
+   "test_build_persist_message_with_image_refs_appends_existing_paths",
+   "test_build_persist_message_with_image_refs_skips_missing_paths",
+   "test_build_persist_message_with_image_refs_without_images_returns_text",
+   "test_build_persist_message_with_image_refs_without_text_is_refs_only",
+   "test_cancelled_turn_before_agent_ready_emits_error_event",
+   "test_clarify_callback_uses_configured_timeout",
+   "test_clarify_timeout_seconds_maps_non_positive_to_unlimited",
+   "test_clear_pending_without_sid_clears_all",
+   "test_close_session_by_id_is_idempotent_and_full",
+   "test_close_sessions_for_transport_closes_flagged_repoints_rest",
+   "test_close_sessions_for_transport_skips_session_rebound_before_claim",
+   "test_command_dispatch_exec_nonzero_surfaces_error",
+   "test_commands_catalog_filters_gateway_only_commands_and_keeps_status_visible",
+   "test_commands_catalog_has_no_duplicate_or_alias_colliding_names",
+   "test_commands_catalog_includes_desktop_meta_without_skills",
+   "test_commands_catalog_includes_plugin_commands",
+   "test_commands_catalog_ranks_skill_commands_by_recorded_usage",
+   "test_commands_catalog_surfaces_quick_commands",
+   "test_commands_catalog_survives_an_unreadable_usage_sidecar",
+   "test_complete_slash_details_args",
+   "test_complete_slash_leaves_argument_stages_alone",
+   "test_complete_slash_offers_skills_alongside_commands",
+   "test_complete_slash_prunes_unused_builtins_only_while_browsing",
+   "test_complete_slash_ranks_skills_by_recorded_usage",
+   "test_complete_slash_returns_plain_string_fields",
+   "test_compress_session_history_passes_force",
+   "test_compress_session_history_works_when_auto_compaction_disabled",
+   "test_config_get_indicator_falls_back_to_default_for_unknown",
+   "test_config_get_indicator_normalizes_casing_and_whitespace",
+   "test_config_get_reasoning_renders_dict_form_custom_tier",
+   "test_config_set_indicator_accepts_known_value",
+   "test_config_set_model_does_not_leak_inference_provider_env",
+   "test_config_set_model_explicit_provider_skips_broken_default_init",
+   "test_config_set_model_explicit_provider_surfaces_selected_provider_errors",
+   "test_config_set_model_global_persists",
+   "test_config_set_model_live_session_still_applies_switch",
+   "test_config_set_model_once_keeps_env_and_records_restore",
+   "test_config_set_model_once_requires_live_session",
+   "test_config_set_model_records_per_session_override_not_env",
+   "test_config_set_model_recovers_failed_profile_resume_after_build_completes",
+   "test_config_set_model_requires_confirmation_for_expensive_model",
+   "test_config_set_model_session_switch_clears_pending_once_restore",
+   "test_config_set_model_sessionless_rejected",
+   "test_config_set_model_switches_agent_without_touching_env",
+   "test_config_set_model_waits_for_lazy_agent_before_switch",
+   "test_config_set_personality_preserves_history_and_returns_info",
+   "test_config_set_personality_rejects_unknown_name",
+   "test_config_set_reasoning_global_scope_clears_session_override",
+   "test_config_set_reasoning_updates_live_session_and_agent",
+   "test_config_set_verbose_updates_session_mode_and_agent",
+   "test_dead_build_thread_fails_fast_not_full_cap",
+   "test_decode_attach_base64_helper",
+   "test_fallback_entry_key_env_resolves_api_key",
+   "test_fallback_session_info_always_emits_branch",
+   "test_fallback_session_info_reports_session_cwd_not_launch_dir",
+   "test_file_attach_copies_gateway_visible_file_outside_workspace",
+   "test_file_attach_errors_when_unresolvable_and_no_bytes",
+   "test_file_attach_quotes_ref_with_spaces",
+   "test_file_attach_uploads_remote_file_into_session_workspace",
+   "test_file_attach_uses_in_workspace_file_without_copying",
+   "test_file_attach_workspace_storage_falls_back_for_non_local_workspace",
+   "test_file_attach_workspace_storage_follows_the_owning_profiles_config",
+   "test_full_duplex_generation_phase_interrupts_running_turn",
+   "test_full_duplex_stop_phrase_mid_generation_ends_voice_chat",
+   "test_get_usage_clamps_post_compression_sentinel",
+   "test_get_usage_does_not_substitute_cumulative_total_for_context_used",
+   "test_get_usage_includes_active_subagents",
+   "test_get_usage_perf_readouts_guard_negative_latency",
+   "test_get_usage_perf_readouts_omitted_without_data",
+   "test_get_usage_perf_readouts_present",
+   "test_get_usage_reports_real_current_occupancy",
+   "test_get_usage_safe_when_active_count_raises",
+   "test_goal_continuation_starts_no_turn_after_stop",
+   "test_handoff_request_uses_session_profile_home",
+   "test_image_attach_accepts_unquoted_screenshot_path_with_spaces",
+   "test_image_attach_appends_local_image",
+   "test_image_attach_bytes_accepts_data_url_prefix",
+   "test_image_attach_bytes_data_alias_and_magic_sniff",
+   "test_image_attach_bytes_rejects_invalid_base64",
+   "test_image_attach_bytes_rejects_oversize",
+   "test_image_attach_bytes_rejects_unsupported_extension",
+   "test_image_attach_bytes_writes_to_gateway_dir",
+   "test_inflight_snapshot_carries_arrival_order_offsets",
+   "test_inflight_snapshot_omits_corrections_when_none_recorded",
+   "test_inflight_snapshot_omits_offsets_when_not_fully_recorded",
+   "test_input_detect_drop_path_with_spaces",
+   "test_input_detect_drop_path_with_spaces_and_remainder",
+   "test_interrupt_before_agent_ready_prevents_late_turn_start",
+   "test_interrupt_drops_queued_prompt_for_session",
+   "test_interrupt_error_after_tts_stop_still_resumes_wake",
+   "test_interrupt_only_clears_own_session_pending",
+   "test_interrupt_resumes_voice_wake_owner_not_a_foreign_lease",
+   "test_load_cfg_raw_sees_replacement_with_pinned_mtime_and_size",
+   "test_lru_reaper_revalidates_and_tries_next_candidate",
+   "test_lru_reaper_spares_active_delegation_and_evicts_idle_peer",
+   "test_make_agent_handles_null_agent_config",
+   "test_make_agent_nested_max_turns_takes_priority",
+   "test_make_agent_reads_nested_max_turns",
+   "test_make_agent_uses_fallback_on_auth_error",
+   "test_make_agent_uses_session_runtime_overrides",
+   "test_model_options_does_not_overwrite_curated_models",
+   "test_model_options_preserves_canonical_custom_row_after_agent_init",
+   "test_model_options_propagates_list_exception",
+   "test_model_save_key_reconciles_the_launch_profiles_stale_setup_record",
+   "test_model_save_key_uses_credential_lifecycle_and_picker_context",
+   "test_named_profile_without_backend_stays_local_under_ssh_launch",
+   "test_native_vision_turn_persists_a_renderable_image_ref",
+   "test_new_turn_does_not_inherit_prior_turn_corrections",
+   "test_notification_event_dedup_key_keeps_completions_one_shot",
+   "test_notification_event_dedup_key_preserves_distinct_watch_matches",
+   "test_notification_poller_delivers_completion",
+   "test_notification_poller_emits_distinct_watch_matches_once",
+   "test_notification_poller_requeues_when_busy",
+   "test_notification_poller_skips_consumed",
+   "test_notification_poller_starts_no_turn_after_stop",
+   "test_pdf_attach_rejects_non_pdf_bytes",
+   "test_pdf_attach_requires_path_or_bytes",
+   "test_pdf_attach_requires_poppler",
+   "test_periodic_trim_deferred_while_a_session_is_busy_or_attached",
+   "test_periodic_trim_runs_once_every_session_is_quiescent",
+   "test_persist_branch_seed_keeps_reasoning_fields",
+   "test_persist_live_session_system_prompt_binds_session_cwd",
+   "test_persist_live_session_system_prompt_no_profile_is_unchanged",
+   "test_persist_live_session_system_prompt_restores_pre_existing_override",
+   "test_persist_live_session_system_prompt_uses_profile_home",
+   "test_persist_user_message_mirrors_the_shape_sent_to_the_model",
+   "test_persist_user_message_stays_a_string_for_text_mode",
+   "test_personality_marker_does_not_shift_truncate_ordinal",
+   "test_plugin_slash_command_runs_under_the_session_env",
+   "test_primary_success_returns_runtime",
+   "test_prompt_submit_can_truncate_before_user_ordinal",
+   "test_prompt_submit_consecutive_rewinds_with_returned_survivor_row_ids",
+   "test_prompt_submit_expands_context_refs",
+   "test_prompt_submit_history_version_match_persists_normally",
+   "test_prompt_submit_history_version_mismatch_surfaces_warning",
+   "test_prompt_submit_merges_on_model_switch_marker",
+   "test_prompt_submit_merges_on_personality_pivot_marker",
+   "test_prompt_submit_passes_persist_user_message_to_agent",
+   "test_prompt_submit_preserves_empty_response_without_error",
+   "test_prompt_submit_rebind_map_clears_active_row_hidden_by_sequence_repair",
+   "test_prompt_submit_refuses_turn_when_truncate_persist_fails",
+   "test_prompt_submit_releases_old_history_before_heap_trim",
+   "test_prompt_submit_row_id_accepts_full_lineage_ordinal",
+   "test_prompt_submit_row_id_db_fallback_ordinal_mapping_verifies_content",
+   "test_prompt_submit_row_id_misaligned_memory_refuses_content_swap",
+   "test_prompt_submit_row_id_misaligned_memory_role_shift_targets_real_turn",
+   "test_prompt_submit_row_id_real_sessiondb_resolve_without_memory_stamps",
+   "test_prompt_submit_row_id_real_sessiondb_unknown_refuses_despite_ordinal",
+   "test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps",
+   "test_prompt_submit_sanitizes_bracketed_paste_before_agent",
+   "test_prompt_submit_sets_approval_session_key",
+   "test_prompt_submit_snapshots_history_after_pending_model_switch",
+   "test_prompt_submit_surfaces_backend_error_as_visible_text",
+   "test_prompt_submit_truncate_oor_includes_structured_user_turn_count",
+   "test_prompt_submit_truncate_ordinal_skips_display_kind_rows",
+   "test_prompt_submit_truncate_translates_display_prefix_ordinal",
+   "test_prompt_submit_truncation_archives_instead_of_deleting",
+   "test_prompt_submit_truncation_refuses_redirect_of_live_turn",
+   "test_prompt_submit_truncation_signals_busy_instead_of_queueing",
+   "test_prompt_submit_unconfirmed_truncation_refuses_before_target_resolution",
+   "test_prompt_submit_unmatched_message_id_refuses_even_with_ordinal",
+   "test_prompt_submit_unmatched_row_id_refuses_even_with_ordinal",
+   "test_prompt_submit_wires_live_title_rename_callback",
+   "test_reap_idle_sessions_closes_only_evictable",
+   "test_reap_idle_sessions_logs_trim_failure",
+   "test_reload_env_rpc_surfaces_errors",
+   "test_reset_session_agent_clears_session_overrides",
+   "test_restart_slash_worker_closes_orphan_when_session_reaped",
+   "test_restart_slash_worker_noop_without_worker",
+   "test_restart_slash_worker_stores_on_live_session",
+   "test_restore_agent_model_runtime_falls_back_to_switch_model",
+   "test_rollback_list_carries_checkpoint_reason_as_message",
+   "test_rollback_restore_preserves_composite_carrier_scaffold",
+   "test_rollback_restore_rejects_full_history_while_running",
+   "test_rollback_restore_resolves_number_and_file_path",
+   "test_rollback_restore_skips_legacy_compaction_handoff",
+   "test_rollback_restore_truncates_from_real_user_turn_not_marker",
+   "test_run_prompt_submit_registers_turn_thread_for_interrupt",
+   "test_save_cfg_keeps_unicode_personalities_readable",
+   "test_save_cfg_preserves_top_level_key_order",
+   "test_save_cfg_preserves_user_comments",
+   "test_session_activate_can_omit_duplicate_desktop_transcript",
+   "test_session_activate_returns_inflight_stream_before_completion",
+   "test_session_activate_returns_prompt_queued_during_busy_turn",
+   "test_session_activate_switches_live_session_without_closing_siblings",
+   "test_session_active_list_excludes_finalized_sessions",
+   "test_session_active_list_reports_live_sessions",
+   "test_session_branch_installs_parent_profile_secret_scope",
+   "test_session_branch_keeps_reasoning_fields",
+   "test_session_branch_stored_copies_parent_history_without_returning_transcript",
+   "test_session_branch_uses_persisted_display_history_after_compaction",
+   "test_session_branch_writes_to_parent_profile_db",
+   "test_session_compress_forwards_config_ceiling_budget_to_compute_host",
+   "test_session_compress_normalizes_messages_for_desktop_transcript",
+   "test_session_compress_preserves_compute_host_aborted_summary",
+   "test_session_compress_rejects_while_running",
+   "test_session_compress_reports_aborted_summary_without_success",
+   "test_session_compress_returns_compute_host_history",
+   "test_session_compress_sync_failure_discards_lcm_notification",
+   "test_session_compress_syncs_session_key_after_rotation",
+   "test_session_compress_uses_compress_helper",
+   "test_session_create_branch_seed_failure_does_not_break_create",
+   "test_session_create_persists_seeded_branch_child",
+   "test_session_create_records_close_on_disconnect_flag",
+   "test_session_create_records_source",
+   "test_session_create_records_ui_model_as_session_override",
+   "test_session_create_reports_requested_profile_name",
+   "test_session_create_seed_disk_full_keeps_row_for_retry",
+   "test_session_create_seed_failure_after_row_compensates",
+   "test_session_create_uses_bound_profile_backend_not_launch",
+   "test_session_create_without_parent_still_defers_row",
+   "test_session_history_ships_durable_row_ids",
+   "test_session_history_uses_session_profile_db",
+   "test_session_info_includes_session_title",
+   "test_session_info_includes_turn_started_at",
+   "test_session_info_reports_pending_model_switch",
+   "test_session_is_evictable_when_idle_dead_and_quiescent",
+   "test_session_list_honors_params_profile_opens_profile_db",
+   "test_session_most_recent_folds_db_exception_into_null_result",
+   "test_session_most_recent_handles_db_unavailable",
+   "test_session_most_recent_honors_params_profile",
+   "test_session_most_recent_returns_first_non_denied",
+   "test_session_most_recent_returns_null_when_only_tool_rows",
+   "test_session_most_recent_returns_null_when_only_unknown_rows",
+   "test_session_most_recent_skips_unknown_source_rows",
+   "test_session_not_evictable_violating_each_exemption",
+   "test_session_not_running_before_agent_ready_emits_error_event",
+   "test_session_redirect_build_window_scrubs_stale_p_when_queuing_q",
+   "test_session_redirect_calls_capable_core_agent",
+   "test_session_redirect_queues_during_agent_build_window",
+   "test_session_redirect_records_correction_without_erasing_prompt",
+   "test_session_redirect_rejects_when_idle_without_agent",
+   "test_session_redirect_rpc_drops_queued_duplicate_of_inflight_user",
+   "test_session_save_lands_in_the_sessions_own_profile_a_b_a",
+   "test_session_save_proxies_to_compute_host_history",
+   "test_session_save_writes_under_hermes_home_with_system_prompt",
+   "test_session_status_falls_back_to_agent_before_first_host_frame",
+   "test_session_status_reads_live_compute_host_metadata",
+   "test_session_status_reads_live_gateway_agent",
+   "test_session_status_uses_session_profile_db",
+   "test_session_steer_calls_agent_steer_when_agent_supports_it",
+   "test_session_steer_errors_when_agent_has_no_steer_method",
+   "test_session_steer_on_idle_session_is_rejected_not_parked",
+   "test_session_steer_rejects_empty_text",
+   "test_session_title_uses_session_profile_db_not_launch",
+   "test_session_undo_allowed_when_idle",
+   "test_session_undo_rejects_while_running",
+   "test_setup_readiness_scopes_to_requested_profile",
+   "test_setup_readiness_unknown_profile_never_answers_for_launch_profile",
+   "test_setup_runtime_check_agrees_with_session_fallback_chain",
+   "test_setup_runtime_check_allows_no_key_custom_runtime",
+   "test_setup_runtime_check_failure_names_startup_env_pin",
+   "test_setup_runtime_check_failure_names_the_configured_pin_not_the_chain_tail",
+   "test_setup_runtime_check_honors_requested_provider",
+   "test_setup_runtime_check_rejects_empty_runtime_key",
+   "test_setup_runtime_check_rejects_implicit_bedrock_when_unconfigured",
+   "test_setup_runtime_check_reports_target_model_on_credential_failure",
+   "test_setup_runtime_check_scopes_launch_profile_in_multiplex_backend",
+   "test_shutdown_sessions_closes_every_session_via_helper",
+   "test_skills_reload_runs_in_gateway_process",
+   "test_slash_exec_concurrent_first_use_spawns_single_worker",
+   "test_slash_exec_r7_read_commands_use_metadata_mirror_flag_on",
+   "test_slow_agent_build_delivers_prompt_instead_of_timing_out",
+   "test_slow_agent_build_emits_keyed_progress_notice",
+   "test_snapshot_restore_is_blocked_from_tui_worker",
+   "test_sniff_image_ext_magic_and_filename",
+   "test_speak_text_with_barge_arms_monitor_and_cuts_playback",
+   "test_speak_text_with_barge_no_monitor_when_voice_mode_off",
+   "test_ssh_named_profile_cwd_beats_launch_terminal_cwd",
+   "test_start_agent_build_passes_session_model_override",
+   "test_steer_slash_during_live_turn_still_steers",
+   "test_steer_slash_on_idle_session_sends_as_next_turn",
+   "test_subscription_change_cancellation",
+   "test_subscription_change_requires_tier_or_cancel",
+   "test_subscription_change_tier_downgrade",
+   "test_subscription_preview_requires_tier",
+   "test_subscription_preview_scope_error_maps_to_step_up",
+   "test_subscription_preview_serializes_quote",
+   "test_subscription_upgrade_echoes_status_and_idempotency",
+   "test_subscription_upgrade_requires_action_surfaces_recovery",
+   "test_teardown_ends_session_in_profile_db",
+   "test_ttl_reaper_revalidates_session_before_teardown",
+   "test_ttl_reaper_spares_session_with_active_delegation",
+   "test_tts_stream_begin_and_stop_lifecycle",
+   "test_tts_stream_begin_barges_in_on_previous_pipeline",
+   "test_tts_stream_begin_requires_voice_tts",
+   "test_tts_stream_begin_requires_working_provider",
+   "test_tts_stream_stop_after_natural_finish_does_not_latch",
+   "test_tts_stream_stop_latches_interruption_for_next_turn",
+   "test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture",
+   "test_turn_admission_carries_synthetic_display_metadata_into_inflight_snapshot",
+   "test_turn_completion_trim_skips_while_another_session_is_running",
+   "test_verification_status_outside_workspace_is_not_applicable",
+   "test_verification_status_returns_recorded_evidence",
+   "test_wait_agent_for_prompt_expires_at_cap",
+   "test_wait_agent_for_prompt_honors_cancel_mid_wait",
+   "test_workspace_move_accepts_remote_dir_for_bound_ssh_profile",
+   "test_workspace_move_rehomes_running_session",
+   "update_system_prompt",
+   "wait"
+  ],
+  "tools/approval.py": [
+   "CONSENT_ANSWERS",
+   "HERMES_INTERACTIVE",
+   "_ACTION_GATE",
+   "_CHOICE_ALIASES",
+   "_COMMAND_GATE",
+   "_CRON_CTX",
+   "_DENIAL_TALLY_MAX_SESSIONS",
+   "_EXECUTE_CODE_DESCRIPTION",
+   "_EXECUTE_CODE_GATE",
+   "_FORK_DENIED",
+   "_GateSpec",
+   "_NO_REVIEWER_BYPASS",
+   "_NO_REVIEWER_PRESENT",
+   "_SCAN_INCOMPLETE_BLOCK_MESSAGE",
+   "_SINGLE_QUERY_CTX",
+   "_STOP_ACTION",
+   "_STOP_COMMAND",
+   "_UNRECOGNIZED_ANSWER",
+   "_USER_SUMMARY_NOUNS",
+   "_USER_SUMMARY_OUTCOMES",
+   "_Unattended",
+   "_allowlisted",
+   "_approval_scope",
+   "_approved",
+   "_approved_with_provenance",
+   "_ask_human",
+   "_baseline_key",
+   "_blocked",
+   "_command_findings",
+   "_denial_breaker_addendum",
+   "_denied",
+   "_entry_for_request",
+   "_floor_block",
+   "_gateway_notify_cb",
+   "_get_denial_breaker_threshold",
+   "_human_decision",
+   "_is_local_viewer_turn",
+   "_is_permanently_approved",
+   "_pending_findings",
+   "_pending_result",
+   "_permanent_set",
+   "_persist_choice",
+   "_presence",
+   "_read_permanent_allowlist",
+   "_record_denial",
+   "_release_permission_mode_dependents",
+   "_reset_denials",
+   "_run_approval_gate",
+   "_scan_incomplete_block",
+   "_session_grant_key",
+   "_set_session_yolo",
+   "_should_skip_container_guards",
+   "_smart_gate",
+   "_sync_permanent_from_disk",
+   "_unapproved_findings",
+   "_unattended_contexts",
+   "_unattended_deny",
+   "_user_approved",
+   "_user_deny_block",
+   "_user_summary",
+   "_yolo_active",
+   "ack_gateway_approval",
+   "approve_permanent",
+   "approve_session",
+   "block",
+   "block_message",
+   "canonical_approval_choice",
+   "check_all_command_guards",
+   "check_dangerous_command",
+   "check_execute_code_guard",
+   "clear_session",
+   "deny",
+   "disable_session_yolo",
+   "enable_session_yolo",
+   "exec_tail",
+   "get_pending_gateway_approval",
+   "grant",
+   "has_blocking_approval",
+   "is_approval_bypass_active",
+   "is_approval_bypass_active_for_session",
+   "is_approved",
+   "is_current_session_yolo_enabled",
+   "is_session_yolo_enabled",
+   "list_gateway_approval_authority",
+   "list_gateway_approvals",
+   "load_permanent",
+   "load_permanent_allowlist",
+   "mode",
+   "observe_gateway_settle",
+   "pending_gateway_approval_count",
+   "register_gateway_notify",
+   "register_gateway_settle",
+   "request_tool_approval",
+   "resolve_gateway_approval",
+   "resolve_gateway_approval_card",
+   "restrict_gateway_approval_card_to_deny",
+   "save_permanent_allowlist",
+   "unregister_gateway_notify",
+   "withdraw_gateway_approval"
+  ],
+  "tools/arg_coercion.py": [
+   "_PREFERRED_TEXT_PROPS",
+   "_is_string_prop",
+   "_looks_like_id",
+   "_multiline_text_to_items",
+   "_object_from_text",
+   "_primary_text_property"
+  ],
+  "tools/browser_use_cli.py": [
+   "BROWSER_EXEC_SCHEMA",
+   "_harness_ipc_timed_out",
+   "_recycle_after_timeout",
+   "_reload_daemon"
+  ],
+  "tools/delegate_task_tool.py": [
+   "DELEGATE_TASK_SCHEMA"
+  ],
+  "tools/file_operations.py": [
+   "_WRITE_DIFF_MAX_LINES",
+   "_bounded_write_diff"
+  ],
+  "tools/file_tools.py": [
+   "PATCH_SCHEMA",
+   "_PATCH_V4A_PARAMS"
+  ],
+  "tools/mcp/handlers.py": [
+   "_NOT_CONFIGURED",
+   "_NO_TRUST_KEY",
+   "_RefusedRetry",
+   "_StdioChildExited",
+   "_TRUST_GATE_ARGUMENTS_MAX_CHARS",
+   "_TRUST_GATE_ARGUMENTS_TRUNCATION_MARKER",
+   "__init__",
+   "_ask_for_call",
+   "_attempt",
+   "_check_circuit_breaker",
+   "_configured_trust",
+   "_format_trust_gate_arguments",
+   "_is_secret_argument_name",
+   "_mask_secret_fields",
+   "_never_reached_server",
+   "_raw_server_entry_trust",
+   "_record_call_outcome",
+   "_refuse_unconsented_write",
+   "_result_is_error",
+   "_strike",
+   "_tool_is_read_only",
+   "_tool_is_sensitive",
+   "_tracked_call",
+   "_trust_approval_key",
+   "_trust_gate_check",
+   "_trust_granted",
+   "_untrusted",
+   "entry"
+  ],
+  "tools/mcp/transport.py": [
+   "MCPServerTransportMixin",
+   "_advertises_tools",
+   "_build_oauth_auth",
+   "_complete_handshake_at_offered_version",
+   "_discover_tools",
+   "_negotiate_session",
+   "_owned_client_streams",
+   "_preflight_content_type",
+   "_reconnect_or_reraise_group",
+   "_register_discovered_tools_if_needed",
+   "_run_http",
+   "_run_stdio",
+   "_sdk_unavailable_error",
+   "_serve_session",
+   "_serve_transport",
+   "_session_kwargs",
+   "_sse_client_factory",
+   "_sse_transport",
+   "_streamable_http_transport",
+   "attempt",
+   "call"
+  ],
+  "tools/process_registry.py": [
+   "COMPLETION_OUTPUT_CHARS",
+   "FINISHED_TTL_SECONDS",
+   "HEARTBEAT_MIN_SECONDS",
+   "HEARTBEAT_TICK_SECONDS",
+   "MAX_OUTPUT_CHARS",
+   "MAX_PROCESSES",
+   "ProcessRegistry",
+   "ProcessSession",
+   "WATCH_GLOBAL_COOLDOWN_SECONDS",
+   "WATCH_GLOBAL_MAX_PER_WINDOW",
+   "WATCH_GLOBAL_WINDOW_SECONDS",
+   "WATCH_LIFETIME_MAX_HITS",
+   "WATCH_MIN_INTERVAL_SECONDS",
+   "WATCH_STRIKE_LIMIT",
+   "_CHECKPOINT_DEFAULTS",
+   "_CHECKPOINT_FIELDS",
+   "_FINAL_DRAIN_MAX_CHARS",
+   "_IS_WINDOWS",
+   "_LIFECYCLE_KILL_SOURCES",
+   "_MIN_PREFIX_CHARS",
+   "_READER_FINAL_DRAIN_WAIT_SECONDS",
+   "_SHELL_NOISE_SUBSTRINGS",
+   "_WATCHER_ROUTE_KEYS",
+   "_WSL_CHAIN_NOTE",
+   "__init__",
+   "__post_init__",
+   "_any_running",
+   "_append_chunk",
+   "_append_locked",
+   "_check_watch_patterns",
+   "_checkpoint_path",
+   "_clean_shell_noise",
+   "_close_reused_detached",
+   "_completion_output",
+   "_config_seconds",
+   "_config_value",
+   "_daemon_term_grace_seconds",
+   "_detached_host_fate",
+   "_drain_should_skip",
+   "_emit_heartbeat",
+   "_emit_output",
+   "_emit_watch_disabled",
+   "_ensure_heartbeat_thread",
+   "_env_poller_loop",
+   "_env_temp_dir",
+   "_exit_fields",
+   "_exit_snapshot",
+   "_finish_exited",
+   "_finish_reader",
+   "_global_watch_admit",
+   "_global_watch_event",
+   "_heartbeat_loop",
+   "_host_pid_is_ours",
+   "_ingest_output",
+   "_is_host_pid_alive",
+   "_move_to_finished",
+   "_new_session",
+   "_not_found",
+   "_oneshot_completion_wait_seconds",
+   "_output_tail",
+   "_owns_event",
+   "_prune_if_needed",
+   "_prune_uncollected_detached",
+   "_pty_reader_loop",
+   "_publish_finished",
+   "_read_once",
+   "_reader_finalizing",
+   "_reader_loop",
+   "_reconcile_local_exit",
+   "_redact_process_result",
+   "_refresh_detached_session",
+   "_release_finished_handles",
+   "_resolve_prefix",
+   "_safe_host_start_time",
+   "_scope_argv",
+   "_signal_kill",
+   "_spawn_env",
+   "_spawn_local_pty",
+   "_status_head",
+   "_stdin_op",
+   "_stop_scope",
+   "_surface_child_process_notifications",
+   "_track_started",
+   "_uncollected_gone",
+   "_watch_event_base",
+   "adopt_local",
+   "append_output",
+   "append_output_if_running",
+   "arm_heartbeat",
+   "close_stdin",
+   "count_running",
+   "drain_notifications",
+   "format_uptime_short",
+   "get",
+   "has_active_for_session",
+   "has_active_processes",
+   "has_any_active",
+   "ingest",
+   "is_completion_consumed",
+   "is_session_waiting",
+   "kill_all",
+   "kill_process",
+   "kill_started_since",
+   "list_sessions",
+   "mark_exited",
+   "poll",
+   "read_log",
+   "request_close_terminal",
+   "restore_completions",
+   "running_owned_by",
+   "snapshot_running_ids",
+   "spawn_local",
+   "spawn_via_env",
+   "submit_stdin",
+   "transfer_ownership",
+   "transform_process_output",
+   "unread_completions_owned_by",
+   "via_pipe",
+   "via_pty",
+   "wait",
+   "wait_for_pending_completions",
+   "write_stdin"
+  ],
+  "tools/results.py": [
+   "_clamped_configured",
+   "_configured_budget_values",
+   "_configured_tool_overrides",
+   "_tool_budget_block",
+   "_values_match_defaults",
+   "_window_scaled"
+  ],
+  "tools/skill_manager_tool.py": [
+   "_find_skills"
+  ],
+  "tools/skills_tool.py": [
+   "_apply_query",
+   "_listing_payload",
+   "_matches_query",
+   "_plugin_skills"
+  ],
+  "tools/terminal_tool_guards.py": [
+   "_DATA_WORD_COMMANDS",
+   "_command_deletes_remote_branch",
+   "_iter_command_segments",
+   "_tokens_command_deletes_remote_branch",
+   "remote_branch_delete_block"
+  ],
+  "tools/todo_tool.py": [
+   "_carry_over_content",
+   "_existing_ids",
+   "_with_generated_ids"
+  ],
+  "tools/tool_labels.py": [
+   "_malformed_calls_label"
+  ],
+  "tools/tool_search_validation.py": [
+   "_ABSENT",
+   "_ECHO_ARGS_MAX_CHARS",
+   "_SCHEMA_LITERAL_KEYS",
+   "_UPPER_NUMBER_LIMITS",
+   "_handler_applies_the_limit",
+   "_missing_name_error",
+   "_schema_for_local_validation",
+   "_schema_has_external_ref",
+   "_schema_value_at",
+   "_validation_error",
+   "_validation_path",
+   "local_batch_error",
+   "normalize_tool_call_entries",
+   "not_deferrable_error",
+   "session_unavailable_error",
+   "unavailable_in_session_reason",
+   "validate_deferred_call_args"
+  ],
+  "tui_gateway/hosted_room_driver.py": [
+   "_IDLE_BACKOFF_MAX_MULTIPLIER",
+   "_idle_delay_seconds",
+   "_poll_phase_seconds",
+   "_store_key"
+  ],
+  "tui_gateway/ws.py": [
+   "_STREAMING_EVENT_TYPES",
+   "_dispatch_one",
+   "_done",
+   "_end_held",
+   "_end_reads",
+   "_error",
+   "_queue_request",
+   "_reply",
+   "_schedule_socket_close",
+   "_unless_dispatch_failed"
+  ],
+  "agent/auxiliary_reasoning_floor.py": [
+   "known_reasoning_floor_extra_body"
+  ],
+  "agent/turn_recovery_autorecover.py": [
+   "_LADDER_REASONS"
+  ],
+  "agent/turn_stop_gates.py": [
+   "_PRE_VERIFY_UNAVAILABLE_NUDGE"
+  ],
+  "agent/verification_evidence.py": [
+   "_GOALS_ANYWHERE_TOOLS",
+   "_NON_CODE_VERIFY_EXTENSIONS",
+   "_NON_CODE_VERIFY_FILENAMES",
+   "_goals_anywhere_match",
+   "_narrows_run",
+   "is_non_code_path",
+   "is_verifier_artifact_path"
+  ],
+  "browser/session_lifecycle.py": [
+   "inflight_session_scope"
+  ],
+  "cron/scheduler_tick.py": [
+   "_staggered_process"
+  ],
+  "cron/unreachable_retry.py": [
+   "_OFFLINE_SUMMARY_PHRASE",
+   "_QUOTA_RATE_LIMIT_NEEDLES",
+   "_is_provider_quota_rate_limit"
+  ],
+  "gateway/run_config_loaders.py": [
+   "_effective_busy_interrupt_overrides_subagents",
+   "_load_busy_interrupt_overrides_subagents"
+  ],
+  "gateway/run_profile_home.py": [
+   "with_home_channel_identity"
+  ],
+  "gateway/session_route_recovery.py": [
+   "mount_routed_session"
+  ],
+  "gateway/session_viewer_automation.py": [
+   "STALE_VIEWER_AUTOMATION_SECONDS"
+  ],
+  "hermes_cli/cli_loops_mixin.py": [
+   "_SYSTEM_INTERRUPT_MARKERS",
+   "_interrupt_abandons_run"
+  ],
+  "hermes_cli/cli_modern_layout.py": [
+   "user_text_span"
+  ],
+  "hermes_cli/cli_session_dock.py": [
+   "KEEPALIVE_SECONDS"
+  ],
+  "hermes_cli/desktop_update_verify.py": [
+   "_verify_resources_dir"
+  ],
+  "hermes_cli/doctor_state.py": [
+   "_state_db_auto_prune_enabled"
+  ],
+  "hermes_cli/post_update.py": [
+   "BOOT_INTEGRITY_CHECK_MAX_BYTES"
+  ],
+  "hermes_cli/stderr_timestamp.py": [
+   "_BACKUP_COUNT",
+   "_DEFAULT_MAX_BYTES",
+   "_max_log_bytes",
+   "_maybe_rotate_log"
+  ],
+  "hermes_cli/version_info.py": [
+   "_STABLE_DESCRIBE_ARGS",
+   "_parse_stable_describe"
+  ],
+  "plugins/security-guidance/patterns.py": [
+   "_CONFIG_ARTIFACT",
+   "_CONFIG_ARTIFACT_EXTS",
+   "_CONF_ONLY",
+   "_DEBUG_ENDPOINT_EXPOSURE_REMINDER",
+   "_HEALTH_TOPOLOGY_LEAK_REMINDER",
+   "_INTERNAL_ADDRESS_LEAK_REMINDER",
+   "_SECURITY_HEADER_CONFLICT_REMINDER"
+  ],
+  "pm/shell.py": [
+   "_MACOS_HOMEBREW_BASH_PATHS",
+   "_MACOS_SYSTEM_BASH_PATHS",
+   "_posix_bash_candidates"
+  ],
+  "tests/agent/test_auxiliary_error_classification.py": [
+   "test_chinese_quota_exhaustion_429_is_billing_not_a_transient_rate_limit",
+   "test_chinese_transient_rate_limit_is_not_mistaken_for_quota_exhaustion",
+   "test_zai_coding_1302_benches_only_one_key_for_the_short_cooldown",
+   "test_zai_coding_1302_uses_short_transient_cooldown",
+   "test_zai_quota_window_429_carries_reset_and_never_switches_model"
+  ],
+  "tests/agent/test_auxiliary_reasoning_floor.py": [
+   "_DEEPSEEK_ALWAYS_THINKING_400",
+   "_call_body_off",
+   "test_body_level_effort_rejection_steps_up_to_the_floor_and_remembers_the_route"
+  ],
+  "tests/agent/test_command_token_source.py": [
+   "test_blank_key_cmd_is_ignored_and_the_remote_branch_declines"
+  ],
+  "tests/agent/test_coding_context.py": [
+   "TestCodingMethod",
+   "test_brief_covers_intent_evidence_reproduction_and_acceptance",
+   "test_detect_project_facts_jvm_build_tools",
+   "test_focus_demotes_outside_workspace_on_coding_surface"
+  ],
+  "tests/agent/test_periodic_scheduler.py": [
+   "GatedThread",
+   "StalledStart",
+   "is_alive",
+   "join",
+   "test_cancel_before_dispatch_never_runs_body",
+   "test_cancel_during_dispatch_gap_skips_body",
+   "test_cancel_is_not_blocked_by_a_stalled_dispatch"
+  ],
+  "tests/agent/test_pre_llm_block_hook.py": [
+   "test_pre_llm_dispatch_failure_blocks_before_inference"
+  ],
+  "tests/agent/test_retry_delay_parsers_shared.py": [
+   "test_chinese_absolute_reset_time_is_shared"
+  ],
+  "tests/agent/test_skill_utils.py": [
+   "test_iter_skill_index_files_prunes_runtime_artifact_dirs"
+  ],
+  "tests/agent/test_subdirectory_hints.py": [
+   "test_relative_cd_does_not_relocate_other_paths",
+   "test_relative_path_follows_a_leading_absolute_cd"
+  ],
+  "tests/agent/test_turn_recovery_autorecover.py": [
+   "test_rate_limit_exhaustion_without_fallback_enters_ladder_instead_of_ending_the_turn"
+  ],
+  "tests/agent/test_verification_evidence.py": [
+   "_maven_project",
+   "test_ad_hoc_script_and_scratch_writes_do_not_stale_evidence",
+   "test_masked_ad_hoc_run_is_remembered_for_the_nudge",
+   "test_maven_test_run_is_verification_evidence"
+  ],
+  "tests/agent/test_verification_stop.py": [
+   "test_nudge_explains_masked_ad_hoc_run",
+   "test_nudge_for_maven_project_names_mvn_test",
+   "test_nudge_leaves_out_ad_hoc_script_and_scratch_paths"
+  ],
+  "tests/ci/workflow_steps.py": [
+   "_BASH3_MAPFILE"
+  ],
+  "tests/contracts/housekeeping/test_session_retention.py": [
+   "_STATE_META_CHORES"
+  ],
+  "tests/cron/test_cron_recover_pause.py": [
+   "fake_save",
+   "test_recovery_tail_installs_secret_scope_under_multiplex"
+  ],
+  "tests/cron/test_unreachable_retry.py": [
+   "_Agent",
+   "test_offline_summary_phrase_and_quota_429_re_enter_the_ladder"
+  ],
+  "tests/gateway/test_bootstrap_deferred_integrity_scan.py": [
+   "publish_ready"
+  ],
+  "tests/gateway/test_goal_continuation_drain.py": [
+   "test_goal_judge_receives_session_transcript_digest"
+  ],
+  "tests/gateway/test_session_authority_adopted_stop.py": [
+   "ClearRecordingAgent",
+   "__init__",
+   "clear_interrupt",
+   "test_adopt_with_no_delivered_stop_still_clears_a_lingering_thread_interrupt"
+  ],
+  "tests/gateway/test_session_viewer_automation.py": [
+   "test_automation_traffic_refreshes_the_liveness_stamp",
+   "test_stale_viewer_registration_is_reclaimed"
+  ],
+  "tests/gateway/test_startup_recovery_parks_profile.py": [
+   "recover_webhook"
+  ],
+  "tests/gateway/test_status.py": [
+   "test_plist_exit_timeout_covers_ninety_second_drain"
+  ],
+  "tests/hermes_cli/test_cli_goal_interrupt.py": [
+   "TestInterruptSource",
+   "TestMirrorResyncOnExternalWrite",
+   "TestPostTurnHookFailureIsVisible",
+   "_cli_whose_goal_hook_raises",
+   "_noop",
+   "broken_hook",
+   "test_a_healthy_hook_prints_no_failure",
+   "test_background_review_supersede_is_judged_not_paused",
+   "test_bare_ctrl_c_without_message_still_pauses",
+   "test_cleared_by_another_writer_stops_judging_and_repaints",
+   "test_done_by_another_writer_stops_judging",
+   "test_error_log_and_screen_line",
+   "test_resumed_by_another_writer_reactivates_mirror",
+   "test_user_interrupt_still_pauses",
+   "test_user_message_handover_is_judged_not_paused"
+  ],
+  "tests/hermes_cli/test_cli_goal_parked_resume.py": [
+   "_Conn",
+   "call",
+   "test_idle_hook_refreshes_a_goal_parked_by_the_gateway"
+  ],
+  "tests/hermes_cli/test_cli_status_bar_goal.py": [
+   "test_goal_segment_shows_waiting_while_parked"
+  ],
+  "tests/hermes_cli/test_cli_user_message_preview.py": [
+   "TestUserMessageHighlight",
+   "test_highlight_background_uses_on_marker",
+   "test_highlight_color_marks_echoed_text_with_accent_fg",
+   "test_highlight_none_keeps_plain_bold"
+  ],
+  "tests/hermes_cli/test_doctor_journal_modes.py": [
+   "_holder_only"
+  ],
+  "tests/hermes_cli/test_doctor_wal_checkpoint_guard.py": [
+   "_SelfOnly",
+   "process_iter"
+  ],
+  "tests/hermes_cli/test_gateway_automation.py": [
+   "_turn_ended",
+   "judge",
+   "test_goal_status_line_renders_a_remote_session_barrier_parked",
+   "test_history_tail_is_json_shaped_for_the_judge",
+   "test_mirror_resyncs_when_another_surface_clears",
+   "test_mirror_resyncs_when_another_surface_resumes",
+   "test_post_turn_hook_judges_through_the_gateway",
+   "test_post_turn_hook_sends_only_the_judges_history_window"
+  ],
+  "tests/hermes_cli/test_gateway_connection_reconnect.py": [
+   "test_a_refused_resume_fails_the_reconnect_and_the_next_call_retries",
+   "test_a_resume_that_times_out_on_reconnect_is_redialled_in_the_same_call"
+  ],
+  "tests/hermes_cli/test_gateway_disconnect_outcome.py": [
+   "SendDied",
+   "send",
+   "test_send_side_death_is_the_same_honest_unknown_not_a_raw_transport_error"
+  ],
+  "tests/hermes_cli/test_goal_dispatch.py": [
+   "test_resume_keep_budget_flag_preserves_turn_counter"
+  ],
+  "tests/hermes_cli/test_plugin_config_state_bridge.py": [
+   "_manual_guard_manifest",
+   "test_manual_gate_audit_receipt_reaches_profile_gate_report",
+   "test_manual_gate_audit_rejects_invalid_payloads",
+   "test_unreadable_manual_gate_state_degrades_instead_of_crashing",
+   "test_wrong_subject_manual_gate_receipt_stays_unknown"
+  ],
+  "tests/hermes_cli/test_plugin_manifest_v2.py": [
+   "test_gate_kind_infers_from_legacy_guard_hooks"
+  ],
+  "tests/hermes_cli/test_plugin_prompt_sections.py": [
+   "Manager",
+   "test_registered_section_ids_are_sorted_and_include_only_live_registrations"
+  ],
+  "tests/hermes_cli/test_runtime_provider_missing_profile_key.py": [
+   "test_pool_cooldown_is_reported_as_a_bounded_wait_not_a_missing_key"
+  ],
+  "tests/hermes_cli/test_session_dock.py": [
+   "_remote_goal_manager",
+   "test_sync_automation_keepalive_refreshes_active_remote_managers",
+   "test_sync_automation_stale_path_unchanged_local_managers_still_refresh"
+  ],
+  "tests/hermes_cli/test_sessions_held_store_gate.py": [
+   "_filtered_iter"
+  ],
+  "tests/hermes_cli/test_stderr_timestamp.py": [
+   "test_maybe_rotate_log_disabled_with_zero",
+   "test_maybe_rotate_log_noop_under_limit",
+   "test_maybe_rotate_log_truncates_and_chains_backups"
+  ],
+  "tests/hermes_cli/test_subagent_monitor_gateway.py": [
+   "test_tick_survives_a_transport_death_and_recovers"
+  ],
+  "tests/hermes_cli/test_update_fleet_restart_pending.py": [
+   "_custody_fake"
+  ],
+  "tests/hermes_cli/test_version_command.py": [
+   "test_cli_version_does_not_pay_for_an_implicit_update_check"
+  ],
+  "tests/hermes_cli/test_version_info.py": [
+   "fake_run_git",
+   "fake_subprocess_run",
+   "test_git_version_info_reads_git_provenance_in_four_subprocesses"
+  ],
+  "tests/home_io_guard.py": [
+   "_caller_is_foreign_probe",
+   "_psutil_probe_frames"
+  ],
+  "tests/install/e2e-assets/drive-dmg-install.sh": [
+   "APPLICATIONS_DIR"
+  ],
+  "tests/plugins/test_a2a_plugin.py": [
+   "_no_proxy_opener"
+  ],
+  "tests/plugins/test_security_guidance_plugin.py": [
+   "test_health_topology_leak_warns",
+   "test_internal_address_in_shipped_js_warns",
+   "test_internal_address_not_flagged_in_plain_python",
+   "test_prefix_proxy_conf_warns",
+   "test_private_range_and_localhost_warn",
+   "test_security_header_in_conf_warns"
+  ],
+  "tests/pm/test_extras.py": [
+   "test_dingtalk_lazy_extra_has_its_anchor_and_is_in_the_lock"
+  ],
+  "tests/persistence_sqlite/core/test_guest_durability_barriers.py": [
+   "test_guest_barriers_enforce_darwin_full_floor_when_unset"
+  ],
+  "tests/tools/test_budget_config.py": [
+   "TestToolBudgetConfigKeys",
+   "test_above_default_clamps_to_default_and_warns",
+   "test_below_floor_clamps_and_warns",
+   "test_configured_value_also_caps_window_scaling",
+   "test_defaults_written_explicitly_keep_singleton",
+   "test_result_and_turn_keys_tighten",
+   "test_tightened_generic_caps_mcp_threshold",
+   "test_tool_overrides_drop_invalid_entries",
+   "test_tool_overrides_keep_patch_diff_inline"
+  ],
+  "tests/tools/test_skills_tool.py": [
+   "TestSkillsListQuery",
+   "_listing",
+   "_skill",
+   "test_omitting_query_lists_everything",
+   "test_query_miss_is_loud_not_an_empty_library",
+   "test_query_narrows_by_situation_words",
+   "test_query_terms_are_anded"
+  ],
+  "tests/tui_gateway/test_backend_heartbeat.py": [
+   "heartbeat_start",
+   "start_and_drain",
+   "sweep_start",
+   "test_ws_liveness_starters_run_off_loop"
+  ]
+ }
+}
