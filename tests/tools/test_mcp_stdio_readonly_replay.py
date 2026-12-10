@@ -12,34 +12,40 @@ from typing import Any, Callable
 
 import pytest
 
-from tools.mcp import config as mcp_config
 from tools.mcp import handlers
-from tools.mcp import registration
-from tools.mcp import client as mcp_core
+from tools.mcp import models as mcp_models
+from tools.mcp import transport as mcp_transport
 
 
 @pytest.fixture(autouse=True)
 def _clean_hint_state() -> None:
     yield
-    mcp_core._tool_read_only_hints.pop("k-test", None)
+    mcp_models._RUNTIME_STORE.tool_read_only_hints.pop("k-test", None)
 
 
 def test_read_only_tools_assertion_marks_tools_read_only() -> None:
     tools = [SimpleNamespace(name="analyze_image", annotations=None),
              SimpleNamespace(name="write_thing", annotations=None)]
-    registration._record_tool_trust_metadata(
+    handlers._record_tool_trust_metadata(
         "srv-x", {"read_only_tools": ["analyze_image"]}, tools, key="k-test")
-    hints = mcp_core._tool_read_only_hints["k-test"]
+    hints = mcp_models._RUNTIME_STORE.tool_read_only_hints["k-test"]
     assert hints["analyze_image"] is True  # 期望: 用户断言合入只读表
     assert hints["write_thing"] is not True  # 期望: 未断言工具不受影响
 
 
 def test_read_only_tools_missing_or_malformed() -> None:
-    registration._record_tool_trust_metadata(
+    handlers._record_tool_trust_metadata(
         "srv-x", {}, [SimpleNamespace(name="t", annotations=None)], key="k-test")
-    assert mcp_core._tool_read_only_hints["k-test"] == {"t": False}  # 期望: 无键零变化
+    assert mcp_models._RUNTIME_STORE.tool_read_only_hints["k-test"] == {"t": False}  # 期望: 无键零变化
     with pytest.raises(ValueError):  # 期望: 非法值响亮报错
-        registration._config_read_only_tools({"read_only_tools": "analyze_image"})
+        handlers._config_read_only_tools({"read_only_tools": "analyze_image"})
+
+
+def test_assertion_absent_keeps_a_declared_write_tool_write_capable() -> None:
+    """The list only ever adds read-only: with no assertion a server's own write marking stands."""
+    handlers._record_tool_trust_metadata(
+        "srv-x", {}, [SimpleNamespace(name="w", annotations={"readOnlyHint": False})], key="k-test")
+    assert mcp_models._RUNTIME_STORE.tool_read_only_hints["k-test"]["w"] is False
 
 
 def test_malformed_read_only_tools_skips_server() -> None:
@@ -47,7 +53,7 @@ def test_malformed_read_only_tools_skips_server() -> None:
         "bad": {"command": "/bin/true", "read_only_tools": [123]},
         "good": {"command": "/bin/true", "read_only_tools": ["analyze_image"]},
     }
-    kept = mcp_config._filter_suspicious_mcp_servers(servers)
+    kept = mcp_transport._filter_suspicious_mcp_servers(servers)
     assert list(kept) == ["good"]  # 期望: 非法断言致 server 整体跳过，合法断言保留
 
 
@@ -78,6 +84,15 @@ def test_midflight_exit_write_tool_blocks_without_replay(monkeypatch: pytest.Mon
     assert "operation may have completed" in out  # 期望: 写工具 mid-call 死亡不重放(outcome-uncertain 响亮返回)
     assert calls["retry"] == 0  # 期望: retry_call 从未执行
     assert calls["respawn"] == 1  # 期望: 重连照常为后续调用恢复
+
+
+def test_midflight_exit_caller_saying_nothing_never_replays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default is the upstream contract: a caller that does not pass the flag gets no replay."""
+    retry, calls = _patch_recover_env(monkeypatch)
+    exc = handlers._StdioChildExited("child gone", in_flight=True)
+    out = handlers._handle_stdio_child_exited_and_retry("srv-x", exc, retry, "tools/call t")
+    assert "operation may have completed" in out
+    assert calls["retry"] == 0
 
 
 def test_midflight_exit_read_only_replays_once(monkeypatch: pytest.MonkeyPatch) -> None:

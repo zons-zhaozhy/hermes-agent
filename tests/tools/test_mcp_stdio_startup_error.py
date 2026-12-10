@@ -1,14 +1,11 @@
 """Deterministic stdio MCP startup failures must park instead of retrying."""
 
-import pytest
 from contextlib import asynccontextmanager
 
-from tools.mcp.client import MCPServerTask
-from tools.mcp.errors import _classify_mcp_failure
-from tools.mcp_tool_stdio_startup import (
-    StdioStartupFileMissingError,
-    stdio_startup_error,
-)
+import pytest
+
+from tools.mcp import connection
+from tools.mcp.errors import StdioStartupFileMissingError, _classify_mcp_failure, stdio_startup_error
 
 
 def test_missing_child_entrypoint_is_extracted_and_permanent():
@@ -53,15 +50,18 @@ async def test_stdio_transport_promotes_missing_entrypoint_from_child_stderr(mon
     async def preflight(_name, command, args):
         return command, args
 
-    monkeypatch.setattr("tools.mcp.client._ensure_mcp_sdk", lambda: True)
-    monkeypatch.setattr("tools.mcp.client.StdioServerParameters", lambda **_kwargs: object())
-    monkeypatch.setattr("tools.mcp.client.stdio_client", failing_stdio_client)
-    monkeypatch.setattr("tools.mcp.transport._connect_inputs", lambda _name, _config: ([[], set(), None], set()))
-    monkeypatch.setattr("tools.mcp.registration._identity_digest", lambda _inputs: "identity")
-    monkeypatch.setattr("tools.mcp.client._preflight_stdio_command", preflight)
-    monkeypatch.setattr("tools.mcp.lifecycle._kill_orphaned_mcp_children", lambda: None)
-    monkeypatch.setattr("tools.mcp.config._write_stderr_log_header", lambda _name: None)
-    monkeypatch.setattr("tools.mcp.config._StderrTee", CapturedStderr)
+    monkeypatch.setattr("tools.context.require_host_feature", lambda *_a, **_k: None)
+    monkeypatch.setattr(connection, "_ensure_mcp_sdk", lambda: True)
+    monkeypatch.setattr(connection, "StdioServerParameters", lambda **_kwargs: object())
+    monkeypatch.setattr(connection, "stdio_client", failing_stdio_client)
+    monkeypatch.setattr(connection, "_connect_inputs", lambda _name, _config: (["python", set(), None], set()))
+    monkeypatch.setattr(connection, "_preflight_stdio_command", preflight)
+    monkeypatch.setattr(connection, "_write_stderr_log_header", lambda _name: None)
+    monkeypatch.setattr(connection, "_StderrTee", CapturedStderr)
+    monkeypatch.setattr("tools.mcp.runtime._snapshot_child_pids", set)
+    monkeypatch.setattr("tools.mcp.runtime._filter_mcp_children", lambda pids: set())
+    monkeypatch.setattr("tools.mcp.runtime._kill_orphaned_mcp_children", lambda: None)
 
     with pytest.raises(StdioStartupFileMissingError, match="/repo/missing/server.py"):
-        await MCPServerTask("srv")._run_stdio({"command": "python", "args": ["/repo/missing/server.py"]})
+        await connection.MCPServerTask("srv")._run_stdio(
+            {"command": "python", "args": ["/repo/missing/server.py"]})

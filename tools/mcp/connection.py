@@ -43,6 +43,7 @@ from tools.mcp.errors import (
     _unwrap_exception_group,
     liveness_for,
     node_abi_error,
+    stdio_startup_error,
 )
 from tools.mcp.models import (
     _DEFAULT_CONNECT_TIMEOUT,
@@ -1270,9 +1271,13 @@ class MCPServerTask:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:
-            abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
+            stderr_text = await asyncio.to_thread(stderr.close)
+            abi_error = node_abi_error(self.name, stderr_text)
             if abi_error is not None:
                 raise abi_error from exc
+            startup_error = stdio_startup_error(stderr_text)
+            if startup_error is not None:
+                raise startup_error from exc
             raise
         finally:
             stderr.close(timeout=0)
