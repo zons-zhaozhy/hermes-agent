@@ -293,7 +293,3 @@ class TestInternalDynamicSecrets:
         with patch.dict(os.environ, {**_SAFE_SAMPLE, "OSC7577_TOKEN": "dummy-token-replace-me"}, clear=True):
             assert "OSC7577_TOKEN" not in build_subprocess_env(scrub_secrets=True)
             assert "OSC7577_TOKEN" not in hermes_subprocess_env(inherit_credentials=True)
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

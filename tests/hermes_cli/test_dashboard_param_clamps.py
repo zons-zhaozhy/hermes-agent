@@ -68,21 +68,3 @@ class TestAnalyticsDaysClamps:
     def test_in_range_days_accepted(self, client):
         r = client.get("/api/analytics/usage", params={"days": 30})
         assert r.status_code == 200
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "clamp-test-token")
-    from hermes_cli import web_server
-    from persistence_assembly import open_persistence, profile_scope
-    from tests.fixtures.storage_seed import seed_session
-
-    # The owner initializes storage, not GET requests or an unrelated lifespan.
-    with open_persistence(profile_scope()) as store:
-        seed_session(store, "clamp-session", "cli")
-
-    with closing(TestClient(web_server.app, raise_server_exceptions=False)) as c:
-        c.headers["Authorization"] = "Bearer clamp-test-token"
-        yield c

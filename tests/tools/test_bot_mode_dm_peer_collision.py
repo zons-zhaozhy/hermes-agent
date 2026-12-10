@@ -42,7 +42,3 @@ def test_bare_peer_send_reads_local_aliases_once(tmp_path, monkeypatch):
 
     assert result["status"] == "queued"
     assert len(reads) == 1
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

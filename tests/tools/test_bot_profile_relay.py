@@ -28,7 +28,3 @@ def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
     assert bot_relay.claim_pending_envelopes(root) == []
     section = bot_mode_probe.get_bot_mode_protocol_section(sender, force_refresh=True)
     assert 'Owned remote' in section and 'Foreign remote' not in section
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

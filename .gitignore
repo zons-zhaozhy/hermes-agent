@@ -361,3 +361,11 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# 应用服务器运行产物（授权文件、加密密钥材料），不入库
+plugins/finish_guard/appserver/
+work/*.sqlite
+
+# 需求文档原件不入库，仓库里只留转写稿
+work/**/*.pdf
+work/**/*.docx

@@ -54,13 +54,7 @@ def _connect_error(exc):
     """The dial's failure, tagged ``dial_transient`` when another dial may answer differently: a
     refused or timed-out handshake is an owner mid-restart or a host too loaded to finish the
     upgrade, while a verdict *about* the gateway (:class:`GatewayUnavailableError`: it could not
-    start, an update holds the install) is the same on every attempt.
-
-    Contract:
-      Preconditions: ``exc`` is the exception that ended one dial attempt.
-      Postconditions: returns a ``GatewayClientError`` whose ``dial_transient`` flag is false for
-        gateway verdicts and true only for transport failures.
-    """
+    start, an update holds the install) is the same on every attempt."""
     error = exc if isinstance(exc, GatewayClientError) else GatewayClientError(
         f"Gateway connection failed; no local fallback ({type(exc).__name__})")
     error.dial_transient = False if isinstance(exc, GatewayUnavailableError) else _transport_failure(exc)
@@ -70,13 +64,7 @@ def _connect_error(exc):
 def _transport_failure(exc) -> bool:
     """Whether ``exc``, or anything it was raised from, is a transport failure (a timeout or an OS
     error: refused, reset, unreachable). ``connect_gateway`` wraps them without keeping the cause a
-    caller can see, and the wrapper is the only thing left by the time the dial reports.
-
-    Contract:
-      Preconditions: ``exc`` is an arbitrary dial failure.
-      Postconditions: returns true exactly when the exception chain, or the known wrapper message,
-        proves a transport failure; inspection does not mutate ``exc``.
-    """
+    caller can see, and the wrapper is the only thing left by the time the dial reports."""
     seen = exc
     while seen is not None:
         if isinstance(seen, (TimeoutError, OSError)):
@@ -85,8 +73,6 @@ def _transport_failure(exc) -> bool:
     # A ``connect_gateway`` wrapper that names its cause in the message still IS one, whatever
     # ``(TypeName)`` suffix it carries.
     return str(exc).startswith("Gateway connection failed; no local fallback")
-
-
 _WAITS_LOCK = threading.Lock()
 
 
@@ -560,13 +546,7 @@ class GatewayConnection:
     def reply(self, request_id, result=None, *, error=None):
         """Answer one of the gateway's server→client requests (the ``sudo`` prompt): a JSON-RPC
         response frame with the request's own id, carrying ``error`` (the request went unanswered)
-        instead of ``result`` when given.
-
-        Contract:
-          Preconditions: the connection may be live or already closed.
-          Postconditions: returns true only after the frame is sent; never raises, and a lost reply
-            remains bounded by the gateway-side timeout.
-        """
+        instead of ``result`` when given. Never raises; a lost reply times out gateway-side."""
         import json
         client, loop = self.client, self.loop
         if client is None or loop is None:

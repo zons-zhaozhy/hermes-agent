@@ -653,21 +653,3 @@ def test_sequential_guard_runner_enforces_timeout_and_restores_gc(tmp_path, monk
         assert gc.isenabled() == gc_before
     finally:
         release.set()
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-_GUARD_SCRIPTS = (
-    "scripts/check-windows-footguns.py", "scripts/check_bash_shebangs.py",
-    "scripts/check_no_tmp_literals.py", "scripts/check_detached_spawns.py",
-    "scripts/check_tool_classification.py", "scripts/install_root_lint.py",
-    "scripts/check_config_yaml_writers.py", "scripts/check_config_yaml_readers.py",
-    "scripts/ci/check_owner_loop_io.py",
-    "scripts/check_profile_create_entry.py", "scripts/ci/check_os_marker_fakes.py", "scripts/check-case-collisions.py",
-    "scripts/ci/check_lazy_deps_imports.py", "scripts/ci/check_profile_archive_boundary.py",
-    "scripts/ci/check_agents_md_size.py", "scripts/ci/check_blob_size.py", "scripts/ci/check_line_endings.py",
-    "scripts/ci/check_dockerfile_downloads.py", "scripts/check_tool_discovery.py",
-    "scripts/check_packaged_imports.py", "scripts/ci/check_backend_imports.py",
-)
-
-_SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
-            *_GUARD_SCRIPTS)

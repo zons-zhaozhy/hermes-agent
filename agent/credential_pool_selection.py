@@ -140,7 +140,7 @@ class CredentialPoolSelectionMixin:
         if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
             return True
         root = borrowed_pool_root(self.provider)
-        singleton = _singleton_target_for_entry(self, entry)
+        singleton = _singleton_target_for_entry(self, entry)  # ty: ignore[invalid-argument-type] -- mixin is only mixed into CredentialPool
         if singleton is None and self.provider == "anthropic" and entry.source == "hermes_pkce":
             from agent.anthropic_credentials import _get_hermes_oauth_file
             singleton = _get_hermes_oauth_file()  # where _write_hermes_oauth_credentials writes with no target

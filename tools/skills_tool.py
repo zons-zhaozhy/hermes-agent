@@ -386,6 +386,67 @@ def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(skills, key=lambda s: (s.get("category") or "", s["name"]))
 
 
+def _matches_query(skill: dict[str, Any], terms: list[str]) -> bool:
+    """True when every whitespace-separated *term* appears in the skill's searchable text.
+
+    Searchable text = name + description + category + declared trigger words. Most descriptions in
+    this library already carry a ``触发:…`` prefix, so situation words land on the right skill. Terms
+    are ANDed and matched case-insensitively as substrings — no regex, no index on disk.
+    """
+    haystack = " ".join(
+        str(skill.get(key) or "") for key in ("name", "description", "category", "trigger")
+    ).lower()
+    return all(term in haystack for term in terms)
+
+
+def _apply_query(skills: list[dict[str, Any]], query: str | None) -> tuple[list[dict[str, Any]], str | None]:
+    """Narrow *skills* by situation words.
+
+    Returns ``(skills, note)`` where *note* is a loud hint when the query matched nothing — an empty
+    list must never be mistaken for an empty library.
+    """
+    if not query or not query.strip():
+        return skills, None
+    terms = [term for term in query.lower().split() if term]
+    matched = [skill for skill in skills if _matches_query(skill, terms)]
+    if matched:
+        return matched, None
+    return matched, f"No skill matches query {query!r}; call skills_list without query to list every skill."
+
+
+def _plugin_skills() -> list[dict[str, Any]]:
+    """Plugin-provided skills usable on this platform (empty when plugin discovery is down)."""
+    try:
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
+        discover_plugins()
+    except Exception as exc:
+        logger.warning("Plugin discovery failed; plugin skills are missing from this listing: %s",
+                       exc, exc_info=True)
+        return []
+    collected: list[dict[str, Any]] = []
+    for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
+        frontmatter = plugin_skill.pop("frontmatter", {})
+        if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
+            continue
+        collected.append(plugin_skill)
+    return collected
+
+
+def _listing_payload(skills: list[dict[str, Any]], query: str | None, note: str | None) -> dict[str, Any]:
+    """Response body for ``skills_list``: sorted skills, categories, count, and the query echo."""
+    ordered = sort_skills(skills)
+    payload: dict[str, Any] = {
+        "success": True, "skills": ordered,
+        "categories": sorted({s.get("category") for s in ordered if s.get("category")}),
+        "count": len(ordered),
+        "hint": "Use skill_view(name) to see full content, tags, and linked files"}
+    if query and query.strip():
+        payload["query"] = query
+    if note:
+        payload["message"] = note
+    return payload
+
+
 def _host_skills(fn):
     """*fn* reads this host's skill files: when skills are off (a hosted scope) it answers with the
     refusal instead, for direct callers too, not only registry dispatch."""
@@ -401,33 +462,28 @@ def _host_skills(fn):
 
 
 @_host_skills
-def skills_list(category: str | None = None, task_id: str | None = None) -> str:
-    """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
+def skills_list(category: str | None = None, query: str | None = None, task_id: str | None = None) -> str:
+    """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity.
+
+    ``query`` narrows by situation words (every whitespace-separated term must appear in a skill's
+    name, description, category or declared trigger words) so a large library stays reachable without
+    a second, drift-prone index on disk.
+    """
     try:
         _skills_dir().mkdir(parents=True, exist_ok=True)
-        all_skills = find_all_skills()
-        try:
-            from hermes_cli.plugins import discover_plugins, get_plugin_manager
-            discover_plugins()
-            for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
-                frontmatter = plugin_skill.pop("frontmatter", {})
-                if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
-                    continue
-                all_skills.append(plugin_skill)
-        except Exception:
-            logger.debug("Plugin skill listing failed", exc_info=True)
+        # Fork structure (plugin skills via _plugin_skills(), which already applies
+        # upstream's platform/disabled filtering); upstream's evolved catalog reader
+        # (skip_disabled-aware) stays the public find_all_skills().
+        all_skills = [*find_all_skills(), *_plugin_skills()]
         if not all_skills:
             return _json({"success": True, "skills": [], "categories": [],
                           "message": "No skills found in skills/ directory."})
         if category:
             all_skills = [s for s in all_skills if s.get("category") == category]
-        all_skills = sort_skills(all_skills)
-        categories = sorted({str(c) for s in all_skills if (c := s.get("category"))})
-        return _json({
-            "success": True, "skills": all_skills, "categories": categories,
-            "count": len(all_skills),
-            "hint": "Use skill_view(name) to see full content, tags, and linked files"})
+        all_skills, note = _apply_query(all_skills, query)
+        return _json(_listing_payload(all_skills, query, note))
     except Exception as e:
+        logger.warning("skills_list failed: %s", e, exc_info=True)
         return tool_error(str(e), success=False)
 
 
@@ -846,7 +902,13 @@ SKILLS_LIST_SCHEMA = {
             "category": {
                 "type": "string",
                 "description": "Optional category filter to narrow results",
-            }
+            },
+            "query": {
+                "type": "string",
+                "description": ("Optional situation words to find a skill by what you are trying to do, e.g. "
+                                "'翻页丢状态' or '对账 迁移'. Every whitespace-separated term must appear in a "
+                                "skill's name, description, category or trigger words; omit it to list everything."),
+            },
         },
         "required": [],
     },
@@ -873,7 +935,8 @@ SKILL_VIEW_SCHEMA = {
 
 registry.register(
     name="skills_list", toolset="skills", schema=SKILLS_LIST_SCHEMA,
-    handler=lambda args, **kw: skills_list(category=args.get("category"), task_id=kw.get("task_id")),
+    handler=lambda args, **kw: skills_list(category=args.get("category"), query=args.get("query"),
+                                           task_id=kw.get("task_id")),
     check_fn=check_skills_requirements, emoji="📚")
 
 
@@ -906,284 +969,3 @@ def _skill_view_with_bump(args, **kw):
 registry.register(
     name="skill_view", toolset="skills", schema=SKILL_VIEW_SCHEMA, handler=_skill_view_with_bump,
     check_fn=check_skills_requirements, emoji="📚")
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _matches_query(skill: dict[str, Any], terms: list[str]) -> bool:
-    """True when every whitespace-separated *term* appears in the skill's searchable text.
-
-    Searchable text = name + description + category + declared trigger words. Most descriptions in
-    this library already carry a ``触发:…`` prefix, so situation words land on the right skill. Terms
-    are ANDed and matched case-insensitively as substrings — no regex, no index on disk.
-    """
-    haystack = " ".join(
-        str(skill.get(key) or "") for key in ("name", "description", "category", "trigger")
-    ).lower()
-    return all(term in haystack for term in terms)
-
-def _apply_query(skills: list[dict[str, Any]], query: str | None) -> tuple[list[dict[str, Any]], str | None]:
-    """Narrow *skills* by situation words.
-
-    Returns ``(skills, note)`` where *note* is a loud hint when the query matched nothing — an empty
-    list must never be mistaken for an empty library.
-    """
-    if not query or not query.strip():
-        return skills, None
-    terms = [term for term in query.lower().split() if term]
-    matched = [skill for skill in skills if _matches_query(skill, terms)]
-    if matched:
-        return matched, None
-    return matched, f"No skill matches query {query!r}; call skills_list without query to list every skill."
-
-def _plugin_skills() -> list[dict[str, Any]]:
-    """Plugin-provided skills usable on this platform (empty when plugin discovery is down)."""
-    try:
-        from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        discover_plugins()
-    except Exception as exc:
-        logger.warning("Plugin discovery failed; plugin skills are missing from this listing: %s",
-                       exc, exc_info=True)
-        return []
-    collected: list[dict[str, Any]] = []
-    for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
-        frontmatter = plugin_skill.pop("frontmatter", {})
-        if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
-            continue
-        collected.append(plugin_skill)
-    return collected
-
-def _listing_payload(skills: list[dict[str, Any]], query: str | None, note: str | None) -> dict[str, Any]:
-    """Response body for ``skills_list``: sorted skills, categories, count, and the query echo."""
-    ordered = sort_skills(skills)
-    payload: dict[str, Any] = {
-        "success": True, "skills": ordered,
-        "categories": sorted({s.get("category") for s in ordered if s.get("category")}),
-        "count": len(ordered),
-        "hint": "Use skill_view(name) to see full content, tags, and linked files"}
-    if query and query.strip():
-        payload["query"] = query
-    if note:
-        payload["message"] = note
-    return payload
-
-def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
-    """Append ``(dir, mtime_ns, child dir names)`` for *root* and the dirs below it the catalog walks
-    (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill), depth-bounded. The child
-    names, not only mtimes: an install and an uninstall inside one coarse mtime tick (1-2 s on some
-    filesystems) leave every mtime equal, and the change must still show. ~1 ms for 170 dirs."""
-    from agent.skill_utils import EXCLUDED_SKILL_DIRS, SKILL_SUPPORT_DIRS
-    try:
-        mtime = os.stat(root).st_mtime_ns
-        with os.scandir(root) as it:
-            entries = list(it)
-    except OSError:
-        return
-    names, is_skill = [], False
-    for entry in entries:
-        with suppress(OSError):
-            if entry.is_dir():
-                names.append(entry.name)
-            elif entry.name == "SKILL.md":
-                is_skill = True
-    names.sort()
-    sig.append((str(root), mtime, tuple(names)))
-    if depth <= 0:
-        return
-    for name in names:
-        if name not in EXCLUDED_SKILL_DIRS and not (is_skill and name in SKILL_SUPPORT_DIRS):
-            _dir_tree_signature(os.path.join(root, name), sig, depth - 1)
-
-def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
-    """Stat-based change signature over every directory the catalog walks; platform is read via
-    ``agent.skill_utils.sys`` so test patches are honored."""
-    from agent import skill_utils as _skill_utils
-    platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
-    sig: list = []
-    for d in dirs_to_scan:
-        _dir_tree_signature(str(d), sig)
-    return (tuple(sig), frozenset(disabled), platform)
-
-def skill_lookup_path_error(name: str) -> Optional[str]:
-    """Error if lookup *name* could escape the search roots it is joined onto. Windows drive
-    paths are rejected too: their ``:`` would be misread as a plugin namespace separator."""
-    from tools.path_security import has_traversal_component
-    if not isinstance(name, str):
-        return "Skill name must be a string."
-    win = PureWindowsPath(candidate := name.strip())
-    if PurePosixPath(candidate).is_absolute() or win.is_absolute() or win.drive:
-        return "Skill name must be a relative path within the skills directory."
-    if has_traversal_component(candidate):
-        return "Skill name cannot contain '..' path traversal components."
-    return None
-
-@_host_skills
-def skills_list(category: str | None = None, query: str | None = None, task_id: str | None = None) -> str:
-    """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity.
-
-    ``query`` narrows by situation words (every whitespace-separated term must appear in a skill's
-    name, description, category or declared trigger words) so a large library stays reachable without
-    a second, drift-prone index on disk.
-    """
-    try:
-        _skills_dir().mkdir(parents=True, exist_ok=True)
-        # Fork structure (plugin skills via _plugin_skills(), which already applies
-        # upstream's platform/disabled filtering); upstream's evolved catalog reader
-        # (skip_disabled-aware) stays the public find_all_skills().
-        all_skills = [*find_all_skills(), *_plugin_skills()]
-        if not all_skills:
-            return _json({"success": True, "skills": [], "categories": [],
-                          "message": "No skills found in skills/ directory."})
-        if category:
-            all_skills = [s for s in all_skills if s.get("category") == category]
-        all_skills, note = _apply_query(all_skills, query)
-        return _json(_listing_payload(all_skills, query, note))
-    except Exception as e:
-        logger.warning("skills_list failed: %s", e, exc_info=True)
-        return tool_error(str(e), success=False)
-
-def _resolve_plugin_skill(name, file_path, task_id, preprocess):
-    """``plugin:skill`` dispatch: ``(result_json, None)`` when answered, else ``(None,
-    local_category_name)`` to fall through to the flat-tree scan — categorized local skills also use
-    ``category:skill`` in config/gateway prompts, so the on-disk ``category/skill`` form returns."""
-    from agent.skill_utils import is_valid_namespace, parse_qualified_name
-    from hermes_cli.plugins import discover_plugins, get_plugin_manager
-    namespace, bare = parse_qualified_name(name)
-    if namespace == "plugin" and ":" in bare:
-        # The skills index lists plugin skills under a "plugin" heading, and models write that
-        # heading as a prefix ("plugin:agent-plugin-blender-5a80e4ba:blender"). A bare skill name
-        # never holds a colon, so the remainder is the real qualified name.
-        name = bare
-        namespace, bare = parse_qualified_name(name)
-    if not is_valid_namespace(namespace):
-        return _fail(f"Invalid namespace '{namespace}' in '{name}'. Namespaces must match [a-zA-Z0-9_-]+."), None
-    discover_plugins()  # idempotent
-    pm = get_plugin_manager()
-    if legacy := _legacy_portable_skill_name(pm, namespace, bare):
-        name = legacy
-        namespace = legacy.partition(":")[0]
-    active_memory_provider = None
-    try:
-        from plugins.memory import _get_active_memory_provider, _prune_inactive_memory_provider_skills
-        active_memory_provider = _get_active_memory_provider()
-        _prune_inactive_memory_provider_skills(active_memory_provider)
-    except Exception as exc:
-        logger.debug("Failed pruning inactive memory-provider skills: %s", exc)
-    plugin_skill_md = pm.find_plugin_skill(name)
-    # Memory providers load through plugins.memory, not the general PluginManager: load the
-    # namespaced provider once so its collector can forward its skills into the registry.
-    if plugin_skill_md is None and namespace == active_memory_provider:
-        try:
-            from plugins.memory import load_memory_provider
-            load_memory_provider(namespace)
-            plugin_skill_md = pm.find_plugin_skill(name)
-        except Exception as exc:
-            logger.debug("Failed lazy memory-provider skill load for %s: %s", namespace, exc)
-    if plugin_skill_md is not None and not plugin_skill_md.exists():
-        pm.remove_plugin_skill(name)  # stale registry entry — file deleted out of band
-        return _fail(
-            f"Skill '{name}' file no longer exists at {plugin_skill_md}. The registry entry "
-            f"has been cleaned up — try again after the plugin is reloaded."), None
-    if plugin_skill_md is not None:
-        return _serve_plugin_skill(
-            plugin_skill_md, namespace, bare, file_path=file_path, preprocess=preprocess, session_id=task_id), None
-    if available := pm.list_plugin_skills(namespace):  # plugin exists but this specific skill is missing
-        return _fail(
-            f"Skill '{bare}' not found in plugin '{namespace}'.",
-            available_skills=[f"{namespace}:{s}" for s in available],
-            hint=f"The '{namespace}' plugin provides {len(available)} skill(s)."), None
-    return None, (f"{namespace}/{bare}" if bare else None)  # plugin not found → local scan
-
-def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
-    """references/templates/assets/scripts of a directory skill (empty groups dropped)."""
-    files: dict = {}
-    for sub, globs, recursive, files_only in _LINKED_FILE_SPECS if skill_dir else ():
-        base = skill_dir / sub
-        found = [
-            f.relative_to(skill_dir).as_posix() for g in globs if base.exists()
-            for f in (base.rglob(g) if recursive else base.glob(g))
-            if not files_only or f.is_file()]
-        if found:
-            files[sub] = found
-    return files
-
-def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict, dict]:
-    """Resolve required env vars / credential files (prompting for secrets where the surface
-    allows) and register what's available for sandboxes. Returns ``(fields, extras)``: fields go
-    before the readiness extras in the skill_view result — key order is tool output."""
-    required_env_vars = _get_required_environment_variables(frontmatter)
-    from tools.terminal_scope import terminal_env
-    backend = str(terminal_env("TERMINAL_ENV", "local")).strip().lower() or "local"
-    env_snapshot = load_env()
-    missing_required_env_vars = [
-        e for e in required_env_vars
-        if not e.get("optional") and not _is_env_var_persisted(e["name"], env_snapshot)]
-    capture_result = _capture_required_environment_variables(skill_name, missing_required_env_vars)
-    if missing_required_env_vars:  # re-read: a successful capture persisted into .env
-        env_snapshot = load_env()
-    still_missing = set(capture_result["missing_names"])
-    remaining = [
-        e["name"] for e in required_env_vars if not e.get("optional")
-        and (e["name"] in still_missing or not _is_env_var_persisted(e["name"], env_snapshot))]
-    setup_needed = bool(remaining)
-    # Only vars actually set pass through to sandboxed execution (execute_code, terminal).
-    refused: list[str] = []
-    if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
-        try:
-            from tools.env_passthrough import register_env_passthrough
-            refused = register_env_passthrough(available_env_names)
-        except Exception:
-            logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
-    # Credential files for remote sandboxes: existing host files are registered,
-    # missing ones flag setup_needed.
-    required_cred_files_raw = frontmatter.get("required_credential_files", [])
-    missing_cred_files: list = []
-    if isinstance(required_cred_files_raw, list) and required_cred_files_raw:
-        try:
-            from tools.credential_files import register_credential_files
-            missing_cred_files = register_credential_files(required_cred_files_raw)
-            setup_needed = setup_needed or bool(missing_cred_files)
-        except Exception:
-            logger.debug("Could not register credential files for skill %s", skill_name, exc_info=True)
-    status = SkillReadinessStatus.SETUP_NEEDED if setup_needed else SkillReadinessStatus.AVAILABLE
-    fields = {
-        "required_environment_variables": required_env_vars, "required_commands": [],
-        "missing_required_environment_variables": remaining,
-        "missing_credential_files": missing_cred_files, "missing_required_commands": [],
-        "setup_needed": setup_needed, "setup_skipped": capture_result["setup_skipped"],
-        "readiness_status": status.value}
-    extras: dict = {}
-    if setup_help := next((e["help"] for e in required_env_vars if e.get("help")), None):
-        extras["setup_help"] = setup_help
-    if capture_result["gateway_setup_hint"]:
-        extras["gateway_setup_hint"] = capture_result["gateway_setup_hint"]
-    if refused:  # otherwise the skill's commands fail auth with no hint why
-        extras["env_passthrough_refused"] = (
-            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
-            "terminal or execute_code; commands in this skill that need it will not see it.")
-    missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
-    if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
-        if _is_remote_env_backend(backend):
-            setup_note = f"{setup_note} {backend.upper()}-backed skills need these requirements available inside the remote environment as well."
-        extras["setup_note"] = setup_note
-    return fields, extras
-
-SKILLS_LIST_SCHEMA = {
-    "name": "skills_list",
-    "description": "List available skills (name + description). Use skill_view(name) to load full content.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "category": {
-                "type": "string",
-                "description": "Optional category filter to narrow results",
-            },
-            "query": {
-                "type": "string",
-                "description": ("Optional situation words to find a skill by what you are trying to do, e.g. "
-                                "'翻页丢状态' or '对账 迁移'. Every whitespace-separated term must appear in a "
-                                "skill's name, description, category or trigger words; omit it to list everything."),
-            },
-        },
-        "required": [],
-    },
-}

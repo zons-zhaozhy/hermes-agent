@@ -159,7 +159,3 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
     out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
     assert out == pr._not_found("abcd1111")
     assert seen == []
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

@@ -71,7 +71,3 @@ def test_remote_default_is_never_offered_as_a_bare_form_a_local_profile_answers_
     assert offered != "default" and ack["status"] == "queued", (offered, ack)
     assert authority.calls == []
     assert [(e["target_connection"], e["target_profile"]) for e in bot_relay.claim_pending_envelopes(sender)] == [("box", "default")]
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

@@ -258,6 +258,71 @@ def test_nudge_for_file_a_root_suite_does_not_cover_says_so(tmp_path, monkeypatc
     assert "最多提示" in nudge and "次" in nudge
 
 
+def _maven_root_with_nested_python_project(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """``(repo, nested cwd, its test file)``: ``pom.xml`` at the root, a Python project below it."""
+    repo = tmp_path / "repo"
+    (repo / "engine" / "tests").mkdir(parents=True)
+    (repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=False)
+    test_file = repo / "engine" / "tests" / "test_hook.py"
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    return repo, repo / "engine", test_file
+
+
+def test_passing_pytest_of_a_nested_project_satisfies_a_maven_rooted_stop_loop(tmp_path, monkeypatch):
+    """``pom.xml`` at the root registers ``mvn test``; a nested project in another language never
+    runs under it, so its own passing run is the only verification it can get. A pytest run
+    that names one of its test files and passes is evidence: the stop loop ends."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    repo, cwd, _ = _maven_root_with_nested_python_project(tmp_path)
+    changed = repo / "engine" / "atomatch" / "db" / "connection.py"
+    mark_workspace_edited(session_id="s1", cwd=cwd, paths=[changed])
+
+    record_terminal_result(
+        command=".venv/bin/python -m pytest tests/test_hook.py -q -p no:cacheprovider",
+        cwd=cwd, session_id="s1", exit_code=0, output="1 passed",
+    )
+    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is None
+
+
+def test_bare_pytest_never_stands_in_for_a_nested_project(tmp_path, monkeypatch):
+    """``pytest`` with no target collects whatever the working directory holds: unreadable as
+    evidence that the edited project's tests ran."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    repo, cwd, _ = _maven_root_with_nested_python_project(tmp_path)
+    changed = repo / "engine" / "atomatch" / "db" / "connection.py"
+    mark_workspace_edited(session_id="s1", cwd=cwd, paths=[changed])
+
+    record_terminal_result(command="python -m pytest -q", cwd=cwd, session_id="s1", exit_code=0, output="")
+    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is not None
+
+
+def test_pytest_on_a_file_outside_the_workspace_is_not_evidence(tmp_path, monkeypatch):
+    """A test file that is not part of the workspace proves nothing about it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    repo, cwd, _ = _maven_root_with_nested_python_project(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    stray = elsewhere / "test_stray.py"
+    stray.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    changed = repo / "engine" / "atomatch" / "db" / "connection.py"
+    mark_workspace_edited(session_id="s1", cwd=cwd, paths=[changed])
+
+    record_terminal_result(command=f"python -m pytest {stray} -q", cwd=cwd, session_id="s1", exit_code=0, output="")
+    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is not None
+
+
+def test_failing_pytest_of_a_nested_project_does_not_satisfy_the_stop_loop(tmp_path, monkeypatch):
+    """Only a pass counts; a failing run leaves the loop open."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    repo, cwd, _ = _maven_root_with_nested_python_project(tmp_path)
+    changed = repo / "engine" / "atomatch" / "db" / "connection.py"
+    mark_workspace_edited(session_id="s1", cwd=cwd, paths=[changed])
+
+    record_terminal_result(command="python -m pytest tests/test_hook.py -q", cwd=cwd, session_id="s1", exit_code=1, output="1 failed")
+    assert build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed]) is not None
+
+
 def test_nudge_leaves_out_ad_hoc_script_and_scratch_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     _node_project(tmp_path)

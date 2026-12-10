@@ -1,4 +1,5 @@
 """Process startup phases; diagnostics remain in the gateway facade."""
+# console-ok-file: startup diagnostics are printed to the user's terminal.
 from __future__ import annotations
 
 import importlib
@@ -922,6 +923,15 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
+async def _await_readiness_probe(probe: Any) -> None:
+    """Await an optional readiness probe.
+
+    Contract: ``None`` is a no-op; an awaitable is fully awaited before returning.
+    """
+    if probe is not None:
+        await probe
+
+
 async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
                                  verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
                                  sessions_only: bool = False) -> bool:
@@ -1095,7 +1105,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         try:
             await await_session_socket_preload(ws_preload)
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
-            publish_gateway_runtime_ready(runner)
+            # The hosted-services readiness probe runs in a worker: wait for it, never read on this loop.
+            await _await_readiness_probe(publish_gateway_runtime_ready(runner))
             runner._start_systemd_watchdog()
             if idle_exit:
                 from gateway.run_idle_exit import arm_unmanaged_idle_exit

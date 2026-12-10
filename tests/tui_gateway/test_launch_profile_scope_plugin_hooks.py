@@ -137,7 +137,3 @@ def test_single_profile_launch_scope_binds_no_override(two_homes):
         server._release_profile_runtime_scope_tokens(scopes)
     assert seen == [{"home": "hermes_home", "x": "alpha", "bound": False}]
     assert Path(get_hermes_home()) == launch
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

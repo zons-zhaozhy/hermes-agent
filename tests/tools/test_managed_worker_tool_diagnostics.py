@@ -57,20 +57,3 @@ def test_a_deferred_tool_absent_from_the_session_is_not_sent_to_tool_search(monk
         "tool_describe", {"names": ["delegate_task"]}, enabled_toolsets=["file"]))
     for message in (_bridge("delegate_task", ["file"]), described["errors"]["delegate_task"]):
         assert "not available in this execution context" in message and "tool_search" not in message, message
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _bridge(name: str, toolsets: list[str]) -> str:
-    result = model_tools.handle_function_call(
-        "tool_call", {"calls": [{"name": name, "arguments": {}}]}, enabled_toolsets=toolsets)
-    return json.loads(result).get("error", "")
-
-def test_a_deferred_tool_absent_from_the_session_is_not_sent_to_tool_search(monkeypatch):
-    """Deferral is a property of the tool, availability one of the session (``defer: [delegate_task]``)."""
-    monkeypatch.setattr(runtime_session_store, "_worker_process", False)
-    deferred = ToolSearchConfig.from_raw({"defer": ["delegate_task"]})
-    monkeypatch.setattr(tool_search, "load_config_readonly", lambda: deferred)
-    described = json.loads(model_tools.handle_function_call(
-        "tool_describe", {"names": ["delegate_task"]}, enabled_toolsets=["file"]))
-    for message in (_bridge("delegate_task", ["file"]), described["errors"]["delegate_task"]):
-        assert "not available in this execution context" in message and "tool_search" not in message, message

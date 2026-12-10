@@ -15,8 +15,8 @@ process that already imported it mount it before the listener starts, exactly as
 
 import asyncio
 from dataclasses import dataclass
-import errno
 import importlib
+import errno
 import logging
 import os
 import socket
@@ -367,6 +367,26 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     )
 
 
+def warm_gateway_ws_stack() -> None:
+    """Import the native session WebSocket stack ahead of the first upgrade. Call it on an executor.
+
+    ``GatewayRuntimeAPI._serve`` imports ``tui_gateway.ws`` lazily when an upgrade arrives, so the
+    first dashboard/Desktop client used to pay that whole chain on the owner loop — hundreds of
+    modules read inline, measured at 7.4 s on a loaded host, freezing every platform heartbeat and
+    losing the ``ready`` frame to its own send timeout. Boot warm-up (``_warm_turn_prerequisites``)
+    runs this off the loop so the lazy import is a cache hit by the time a client connects.
+
+    Contract: imports the WebSocket stack and restores the caller's stdout before returning.
+    """
+    stream_before_warm = sys.stdout
+    importlib.import_module('tui_gateway.ws')  # the import is the warm-up
+    if sys.stdout is not stream_before_warm:
+        # Importing the stack runs tui_gateway.server, which at module level reserves stdout for
+        # its own JSON-RPC transport. The gateway daemon never speaks JSON-RPC on stdout, so it
+        # keeps the real stream — stop-path boot tests and any stdout-parsing wrapper rely on it.
+        sys.stdout = stream_before_warm
+
+
 def warm_gateway_dashboard(runner) -> None:
     """Mount the dashboard in the background once the gateway is READY (supervised gateways, whose
     clients — Desktop, the dashboard SPA — call its routes right away). Never raises."""
@@ -678,21 +698,3 @@ class GatewayRuntimeAPI:
                                                   **({'relayed_login': True}
                                                      if grant.get('via') == DASHBOARD_LOGIN else {})},
                                 subprotocol=CANONICAL_GATEWAY_PROTOCOL, operator=operator)
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def warm_gateway_ws_stack() -> None:
-    """Import the native session WebSocket stack ahead of the first upgrade. Call it on an executor.
-
-    ``GatewayRuntimeAPI._serve`` imports ``tui_gateway.ws`` lazily when an upgrade arrives, so the
-    first dashboard/Desktop client used to pay that whole chain on the owner loop — hundreds of
-    modules read inline, measured at 7.4 s on a loaded host, freezing every platform heartbeat and
-    losing the ``ready`` frame to its own send timeout. Boot warm-up (``_warm_turn_prerequisites``)
-    runs this off the loop so the lazy import is a cache hit by the time a client connects."""
-    stream_before_warm = sys.stdout
-    importlib.import_module('tui_gateway.ws')  # the import is the warm-up
-    if sys.stdout is not stream_before_warm:
-        # Importing the stack runs tui_gateway.server, which at module level reserves stdout for
-        # its own JSON-RPC transport. The gateway daemon never speaks JSON-RPC on stdout, so it
-        # keeps the real stream — stop-path boot tests and any stdout-parsing wrapper rely on it.
-        sys.stdout = stream_before_warm

@@ -29,7 +29,7 @@ from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
-    TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
+    TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_SIZE, stamped_reasoning_tokens,
     data_use_requirement,
 )
 from agent.model_metadata import (
@@ -1567,7 +1567,7 @@ def build_api_messages(
             api_msg.pop(key, None)
         # display_metadata just went; keep its replay price for the request estimate (popped after it).
         if isinstance(api_msg, dict) and (_replay_tokens := stamped_reasoning_tokens(msg)):
-            api_msg[REQUEST_REASONING_TOKENS] = _replay_tokens
+            api_msg[REQUEST_REASONING_SIZE] = _replay_tokens
 
         # Inject ephemeral context (memory prefetch + pre_llm_call user hooks)
         # at API time only; `messages` is untouched beyond the api_content stamp.

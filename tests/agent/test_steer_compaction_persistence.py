@@ -139,7 +139,3 @@ def test_compact_result_skips_steer_when_reanchoring_turn_suffix():
     exact_msgs = [{"role": "user", "content": prompt}, tool_call, tool_out, exact_steer]
     assert reanchor_current_turn_user_idx(exact_msgs, prompt) == 0
     assert results_reanchor(exact_msgs, prompt) == 0
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-

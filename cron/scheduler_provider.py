@@ -427,15 +427,42 @@ def fire_overdue_jobs(
             overdue_seconds / 60,
         )
         try:
-            # Claim synchronously (CAS loss = external retry beat us), run off-thread: never block.
-            claimed = provider.claim_fire(job_id)
-            if claimed is None:
-                continue
-            threading.Thread(
-                target=provider.fire_claimed, args=(claimed,),
-                kwargs={"adapters": adapters, "loop": loop}, daemon=True,
-                name=f"cron-misfire-{job_id[:12]}",
-            ).start()
+            # Dispatch through the unified parallel pool (single source of truth:
+            # the same _resolve_max_parallel_workers + _get_parallel_pool as the
+            # tick path); a bare-thread volley once bypassed the cap and fired
+            # same-second (account-level rate limit, code 1302).
+            import cron.scheduler as _sched
+            _max_workers = _sched._resolve_max_parallel_workers()
+            _pool = _sched._get_parallel_pool(_max_workers)
+            # First-request density control INSIDE the worker, BEFORE the claim:
+            # the pool caps concurrent runs, not first-request density — a recovery
+            # batch (2026-10-13 06:18: 6 jobs / ~55s) still hit code 1302. Waiting
+            # before claim_fire keeps claim-when-running (the CAS stamp dates the
+            # actual start, so a claim never ages inside a wait) and a shutdown-
+            # aborted wait abandons the fire without ever touching the store.
+            # Small batches (first _FIRST_REQUEST_STAGGER_MIN_BATCH-1 dispatches)
+            # and single-worker pools skip the slot entirely.
+            _take_slot = _sched.first_request_stagger_enabled(fired, _max_workers)
+
+            def _staggered_fire(job_id: str, take_slot: bool) -> None:
+                """Fire one claimed job after the optional first-request stagger.
+
+                Contract: claims only after the slot wait; an aborted wait or lost claim returns
+                without firing and leaves the job for the next scan.
+                """
+                if take_slot and not _sched.await_first_request_slot():
+                    logger.info(
+                        "Misfire catch-up: shutdown aborted the stagger wait for "
+                        "job %s before its claim — leaving it for the next scan.",
+                        job_id,
+                    )
+                    return
+                claimed = provider.claim_fire(job_id)
+                if claimed is None:
+                    return
+                provider.fire_claimed(claimed, adapters=adapters, loop=loop)
+
+            _pool.submit(_staggered_fire, job_id, _take_slot)
             fired += 1
         except Exception as exc:
             logger.warning(

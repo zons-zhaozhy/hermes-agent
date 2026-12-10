@@ -3,6 +3,7 @@
 Import-safe, stdlib-only — importable from anywhere without circular-import risk.
 """
 
+# console-ok-file: display helpers print caller-provided diagnostics to the terminal.
 import contextlib
 import contextvars
 import errno
@@ -624,6 +625,11 @@ def _packaged_dir(env_var: str, default: Path | None, subdir: str) -> Path:
 def get_optional_skills_dir(default: Path | None = None) -> Path:
     """Return the optional-skills directory, honoring package-manager wrappers."""
     return _packaged_dir("HERMES_OPTIONAL_SKILLS", default, "optional-skills")
+
+
+def get_optional_mcps_dir(default: Path | None = None) -> Path:
+    """Return the optional-mcps directory, honoring package-manager wrappers (``HERMES_OPTIONAL_MCPS``)."""
+    return _packaged_dir("HERMES_OPTIONAL_MCPS", default, "optional-mcps")
 
 
 def get_bundled_skills_dir(default: Path | None = None) -> Path:
@@ -1746,162 +1752,3 @@ def normalize_scope(scope: str | Path | None) -> str | None:
     normcase on Windows) so writes and reads agree on the key.
     """
     return hermes_home_key(scope) if scope is not None else None
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def get_optional_mcps_dir(default: Path | None = None) -> Path:
-    """Return the optional-mcps directory, honoring package-manager wrappers (``HERMES_OPTIONAL_MCPS``)."""
-    return _packaged_dir("HERMES_OPTIONAL_MCPS", default, "optional-mcps")
-
-_scratch_pruned_once = False
-
-def pin_process_hermes_home(path: str | Path | None) -> None:
-    """Pin the home this process serves as its own profile, for "is this task routed?" decisions.
-
-    An embedding host that serves several profiles and mirrors the active turn's profile into
-    ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
-    profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
-    False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``tools.environments.local._is_routed_home``,
-    ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
-
-    Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
-    folded into :func:`get_process_hermes_home`: :func:`get_hermes_home` falls back to that for
-    tasks carrying no override, and the host's mirror exists precisely so those readers see the
-    served profile. Hosts that never mutate ``HERMES_HOME`` need not call this (no-op).
-    """
-    global _PINNED_PROCESS_HERMES_HOME
-    _PINNED_PROCESS_HERMES_HOME = None if path is None else str(path)
-
-def _bound_terminal_home_mode() -> str | None:
-    """The bound profile's ``TERMINAL_HOME_MODE``, or ``None`` with no terminal scope bound or a policy
-    without the key: a session policy frozen before ``home_mode`` was projected keeps the process value
-    it ran with, not ``auto``. A served profile's turn must not read the LAUNCH profile's bridged value
-    from ``os.environ`` (#146103). Read through ``sys.modules`` for the same boot-path reason as
-    ``get_hermes_home_override``: no scope can be bound before ``tools.terminal_scope`` is imported."""
-    get_terminal_scope = getattr(sys.modules.get("tools.terminal_scope"), "get_terminal_scope", None)
-    policy = get_terminal_scope() if get_terminal_scope is not None else None
-    mode = None if policy is None else policy.get("TERMINAL_HOME_MODE")
-    return None if mode is None else str(mode).strip() or "auto"
-
-def apply_secure_dir_policy(path, *, home: str | Path | None = None) -> None:
-    """Apply the canonical Hermes home-directory permission policy to *path*.
-
-    Owner-only ``0700`` by default, but the operator's explicit and managed sharing choices
-    win (#117347): managed installs are left exactly as the package manager / activation
-    script set them (#77579); in a container only an explicit ``HERMES_HOME_MODE`` is applied
-    (a bind-mounted data dir is often shared with sibling containers, #10757); elsewhere
-    ``HERMES_HOME_MODE`` (e.g. ``0701``, ``2770``) is passed to the host's ``chmod``. Special
-    bits may be cleared by the host filesystem (macOS commonly clears setgid on directories
-    whose group the caller does not belong to). ``HERMES_UID`` / ``HERMES_GID`` ownership is
-    applied when those env vars are set (#34107).
-
-    ``home`` (keyword-only: both arguments are path-likes) names the home whose managed-mode
-    marker is read, for callers that already resolved it; without it the effective home is
-    consulted.
-
-    Import-safe twin of ``hermes_cli.config._secure_dir`` (which delegates here), so callers
-    outside the CLI package — like :func:`get_scratch_dir` — share one policy implementation.
-    """
-    if get_managed_system(home) is not None:
-        return
-    explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
-    if _container_or_chmod_skipped() and not explicit_mode:
-        _chown_to_hermes_uid(path)
-        return
-    try:
-        mode = int(explicit_mode or "700", 8)
-    except ValueError:
-        mode = 0o700
-    try:
-        os.chmod(path, mode)
-    except (OSError, NotImplementedError):
-        pass
-    _chown_to_hermes_uid(path)
-
-def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Path:
-    """``<home>/cache/scratch`` (created, owner-only); *home* defaults to the active Hermes home.
-
-    Every Hermes process and child gets ``TMPDIR``/``TMP``/``TEMP`` pointed here at boot (see
-    :func:`export_scratch_tmp_env`), so ``tempfile`` defaults land here without call sites
-    knowing. Entries idle for ``SCRATCH_MAX_IDLE_HOURS`` are pruned at most once per process
-    and once per hour across processes (stamp file), so a fan-out of children stays cheap.
-    The pass itself runs in a detached child process (``hermes_constants_scratch_detach``): the
-    directory is created and permissioned before this returns, no caller (the boot hook
-    included) waits on the idle scan or the ``rmtree`` of a multi-GB entry, and the pass still
-    finishes when the caller is a ``hermes`` command that exits a moment later.
-
-    Permissions follow :func:`apply_secure_dir_policy`, so an explicit ``HERMES_HOME_MODE`` or
-    a managed/shared home is honored instead of a blanket ``0700`` (#117347).
-    """
-    base = Path(home) if home is not None else get_hermes_home()
-    scratch = base / "cache" / "scratch"
-    try:
-        scratch.mkdir(parents=True, exist_ok=True)
-        if sys.platform != "win32":
-            # The caller's home decides the policy: re-reading the effective home here would
-            # warn about a profile the CLI has not switched to yet (boot scratch setup).
-            apply_secure_dir_policy(scratch, home=base)
-    except OSError:
-        pass
-    if prune:
-        _prune_scratch_dir_once(scratch)
-    return scratch
-
-def _prune_scratch_dir_once(scratch: Path) -> None:
-    global _scratch_pruned_once
-    if _scratch_pruned_once:
-        return
-    _scratch_pruned_once = True
-    import time
-    stamp = scratch / _SCRATCH_PRUNE_STAMP
-    try:
-        if time.time() - stamp.stat().st_mtime < _SCRATCH_PRUNE_INTERVAL_SECONDS:
-            return
-    except OSError:
-        pass
-    with contextlib.suppress(Exception):
-        stamp.touch()
-        from hermes_constants_scratch_detach import spawn_prune
-
-        spawn_prune(scratch)
-
-def export_scratch_tmp_env() -> bool:
-    """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
-    cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
-    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden."""
-    changed = apply_scratch_tmp_env(os.environ)
-    if changed:
-        import tempfile
-        tempfile.tempdir = None
-    return changed
-
-def apply_ipv4_preference(force: bool = False) -> None:
-    """Monkey-patch ``socket.getaddrinfo`` to prefer IPv4 when *force* is True.
-
-    Broken-IPv6 hosts hang on AAAA for the full TCP timeout; ``AF_UNSPEC`` resolves as ``AF_INET``,
-    falling back to full resolution when no A record exists (pure-IPv6 hosts still work).
-    """
-    if not force:
-        return
-
-    import socket
-
-    if getattr(socket.getaddrinfo, "_hermes_ipv4_patched", False):
-        return
-    _original_getaddrinfo = socket.getaddrinfo
-
-    def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-        if family == 0:  # AF_UNSPEC — caller didn't request a specific family
-            try:
-                return _original_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
-            except socket.gaierror:  # no A record — pure-IPv6 host
-                return _original_getaddrinfo(host, port, family, type, proto, flags)
-        return _original_getaddrinfo(host, port, family, type, proto, flags)
-    _ipv4_getaddrinfo._hermes_ipv4_patched = True  # type: ignore[attr-defined]
-    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
-
-FIRST_PARTY_MODULE_ROOTS = frozenset({
-    "agent", "acp_adapter", "cli", "cron", "gateway", "model_tools", "plugins",
-    "providers", "tools", "browser", "speech", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
-})

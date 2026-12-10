@@ -8,6 +8,7 @@ from pm.packages import Chromium
 from pm.defaults import default_package_names
 from pm.paths import lockfile_path
 from pm.registry import walk
+from pm.store import current_target
 from scripts.bundles.native import _bundle_package_names
 
 
@@ -15,7 +16,9 @@ def test_browser_default_ships_full_chromium_and_bundles_defer_it():
     closure = {package.name for package in walk(["chromium"])}
     bundled = set(_bundle_package_names())
     assert "chromium" in set(default_package_names())
-    assert "chromium" not in bundled
+    # macOS leaves the browser out of the bundle on purpose (first use installs it).
+    on_macos = current_target().startswith("darwin-")
+    assert ("chromium" in bundled) is not on_macos
     assert "chromium-headless-shell" not in closure | bundled
 
 
@@ -63,16 +66,3 @@ def test_locked_chromium_is_patched_chrome_for_testing():
         url = lock.artifacts(package.name, target)[0]["url"]
         assert url == package.fetch_url(version, target)
         assert "/builds/cft/" in url
-
-
-# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-def test_browser_default_and_bundle_ship_full_chromium_only():
-    closure = {package.name for package in walk(["chromium"])}
-    bundled = set(_bundle_package_names())
-    assert "chromium" in set(default_package_names())
-    # macOS leaves the browser out of the bundle on purpose (first use installs it).
-    on_macos = current_target().startswith("darwin-")
-    assert ("chromium" in bundled) is not on_macos
-    assert "chromium-headless-shell" not in closure | bundled
-
-

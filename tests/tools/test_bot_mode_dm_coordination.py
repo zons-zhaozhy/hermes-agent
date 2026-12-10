@@ -188,18 +188,3 @@ def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     # 'mini' goes to the peer (dispatch checks peers first); 'qa' is the local bot named Mini.
     assert coordination.split_targets("mini, qa", sender) == ["mini", "qa"]
     assert coordination.split_targets("qa, Mini, mini/default", sender) == ["qa", "Mini", "mini/default"]
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
-    from types import SimpleNamespace
-
-    from tools import bot_mode_probe as probe
-
-    home = _managed_home(tmp_path, teammates=("qa",), peers=("mini",))
-    (home / "profiles" / "qa" / "profile.yaml").write_text("display_name: Mini\n", encoding="utf-8")
-    sender = SimpleNamespace(root=home, roster_homes=dict(probe._roster(home)), peers=probe._peers(home))
-
-    # 'mini' goes to the peer (dispatch checks peers first); 'qa' is the local bot named Mini.
-    assert coordination.split_targets("mini, qa", sender) == ["mini", "qa"]
-    assert coordination.split_targets("qa, Mini, mini/default", sender) == ["qa", "Mini", "mini/default"]

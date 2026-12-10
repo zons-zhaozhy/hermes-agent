@@ -584,6 +584,48 @@ def _find_ad_hoc_match(
     return None
 
 
+def _uncovered_pytest_match(
+    command: str, facts: dict[str, Any], *, cwd: str | Path | None, exit_code: int,
+    pipeline_status: Optional[list[int]] = None,
+) -> Optional[tuple[str, list[str], Optional[int]]]:
+    """A passing-status pytest run on a test file of this workspace, when no registered verify
+    command is a Python suite.
+
+    The registered commands come from the manifests at the workspace root (``pom.xml`` ->
+    ``mvn test``). A project nested in another language never runs under them, however often
+    its own tests pass, and a stop loop that only reads the registered commands sends the
+    agent to rerun a suite that cannot cover its edit. Such a run counts, narrowly: a pytest
+    spelling whose own status is readable, and at least one trailing argument naming an
+    existing ``.py`` file inside the workspace root. A bare ``pytest`` (collects whatever the
+    working directory holds) and a file outside the workspace do not.
+
+    Contract:
+      Preconditions: ``facts`` is the workspace's project facts; ``cwd`` is where the command ran.
+      Postconditions: ``None`` when a registered command mentions pytest (the canonical match
+      owns it), when the command is not pytest with a readable status, or when no trailing
+      argument is an existing ``.py`` file under the root; otherwise
+      ``("pytest", trailing_args, status)``.
+    """
+    if any("pytest" in str(cmd).split() for cmd in facts.get("verifyCommands") or []):
+        return None
+    match = _find_canonical_match(command, ["pytest"], int(exit_code), pipeline_status)
+    if match is None or match[2] is None:
+        return None
+    root = facts.get("root")
+    base = Path(cwd) if cwd else Path(root or ".")
+    for arg in match[1]:
+        if arg.startswith("-"):
+            continue
+        try:
+            candidate = Path(arg).expanduser()
+            resolved = (candidate if candidate.is_absolute() else base / candidate).resolve()
+        except OSError:
+            continue
+        if resolved.suffix == ".py" and resolved.is_file() and _is_under(str(resolved), root):
+            return "pytest", match[1], match[2]
+    return None
+
+
 def _summarize_output(output: str) -> str:
     text = (output or "").strip()
     if len(text) <= _MAX_OUTPUT_SUMMARY_CHARS:
@@ -688,10 +730,21 @@ def _classify_in_workspace(
             canonical, trailing_args
         ) else "full"
     else:
-        if verify_commands or _find_ad_hoc_match(command, facts.get("root"), int(exit_code)) is None:
-            return None
-        canonical, kind, scope = "ad-hoc verification script", "ad_hoc", "targeted"
-        status = int(exit_code)
+        if verify_commands:
+            uncovered = _uncovered_pytest_match(
+                command, facts, cwd=cwd, exit_code=int(exit_code), pipeline_status=pipeline_status,
+            )
+            if uncovered is None:
+                return None
+            # A suite the registered commands cannot reach: evidence for the files it names, never
+            # a statement about the workspace as a whole.
+            canonical, _, status = uncovered
+            kind, scope = "test", "targeted"
+        else:
+            if _find_ad_hoc_match(command, facts.get("root"), int(exit_code)) is None:
+                return None
+            canonical, kind, scope = "ad-hoc verification script", "ad_hoc", "targeted"
+            status = int(exit_code)
     return VerificationEvidence(
         command=command, canonical_command=canonical, kind=kind, scope=scope,
         status="passed" if int(status) == 0 else "failed", exit_code=int(exit_code),

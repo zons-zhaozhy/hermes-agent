@@ -27,6 +27,11 @@ _PENDING: dict[tuple[str, str], deque[str]] = {}
 _MAX_PENDING = 64
 _MAX_NOTES_PER_CALL = 8
 _FINGERPRINT_CHARS = 4096
+# 同一段提醒贴到每次写操作的结果后面，只会刷屏，不带来新信息：整段送达一次，之后只在每第 N 次留一行刻度。
+_REPEAT_EVERY = 5
+_MAX_SEEN = 256
+_TICK_LABEL_CHARS = 48
+_SEEN: dict[tuple[str, str], int] = {}
 _HEAD = "\n\n[提醒 · 下面的检查本来会拦下这次操作，现在只提醒、不拦截。操作已经照常执行。]\n"
 _TAIL = "\n（这些提醒不影响刚才的执行。说的属实，下一步就改正；不属实可以忽略。）"
 _BROADCAST = "session:"
@@ -74,6 +79,59 @@ def _key(tool_name: Any, args: Any, call_id: Any = None, session_id: Any = None)
         logger.warning("advisory: args of %s not serialisable, fingerprinting repr: %s", tool_name, exc)
         fp = repr(args)
     return str(tool_name or ""), fp[:_FINGERPRINT_CHARS]
+
+
+def _fold_digits(text: str) -> str:
+    """``第 2/6 轮`` and ``第 5/6 轮`` are one reminder at different counts, not two reminders.
+
+    Contract: Postconditions: every run of digits in ``text`` becomes one ``#``; all other
+    characters are unchanged.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i].isdigit():
+            out.append("#")
+            i += 1
+            while i < len(text) and text[i].isdigit():
+                i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _tick_label(note: str) -> str:
+    """Contract: Postconditions: the first non-blank line of ``note``, cut to _TICK_LABEL_CHARS
+    characters with an ellipsis; ``""`` for a blank note."""
+    first = note.strip().split("\n", 1)[0].strip()
+    if len(first) <= _TICK_LABEL_CHARS:
+        return first
+    return first[:_TICK_LABEL_CHARS] + "…"
+
+
+def _count_notes(notes: list[str], session_id: str) -> list[str]:
+    """Record one more occurrence of every note and return those worth reading now.
+
+    Contract:
+      Preconditions: notes are the advisory texts about to be delivered, duplicates removed.
+      Postconditions: every note's per-session counter is raised by one (the table never exceeds
+      _MAX_SEEN keys, oldest evicted first); returned are the notes whose counter reads 1, in
+      full, and those whose counter is a multiple of _REPEAT_EVERY, as a one-line tick.
+    """
+    session = str(session_id or "")
+    while len(_SEEN) >= _MAX_SEEN:
+        _SEEN.pop(next(iter(_SEEN)))
+    chosen: list[str] = []
+    for note in notes:
+        key = (session, _fold_digits(note))
+        count = _SEEN.get(key, 0) + 1
+        _SEEN[key] = count
+        if count == 1:
+            chosen.append(note)
+        elif count % _REPEAT_EVERY == 0:
+            chosen.append(f"（同一条提醒第 {count} 次，内容同前，不再整段重复：{_tick_label(note)}）")
+    return chosen
 
 
 def pending_count() -> int:
@@ -201,7 +259,8 @@ def append_notes(tool_name: str = "", args: Any = None, result: Any = None,
       Preconditions: result is the tool result string after every post_tool_call observer ran.
       Postconditions: None when there is no note for this call or the result is an error (the
       note stays parked); a JSON object result keeps its shape (the note joins its ``output``
-      text); a plain string gets the note appended. Notes consumed on delivery.
+      text); a plain string gets the note appended. Notes consumed on delivery. A note this
+      session has already read is folded away by :func:`_count_notes`.
     """
     if not isinstance(result, str) or not result:
         return None
@@ -218,13 +277,18 @@ def append_notes(tool_name: str = "", args: Any = None, result: Any = None,
         _PENDING[(_BROADCAST + str(session_id or ""), "")] = broadcast
     if not queue:
         return None
-    note = _HEAD + "\n\n".join(dict.fromkeys(_as_advisory(item) for item in queue)) + _TAIL
     payload = _object_payload(result)
     if payload is not None:
         # The terminal result always carries an ``error`` key (null on success): judge by value.
         if payload.get("error") or not isinstance(payload.get("output"), str):
             _PENDING[_key(tool_name, args)] = queue
             return None
+    # Only a note that is about to reach the model counts as read; one re-parked above does not.
+    chosen = _count_notes(list(dict.fromkeys(_as_advisory(item) for item in queue)), session_id)
+    if not chosen:
+        return None
+    note = _HEAD + "\n\n".join(chosen) + _TAIL
+    if payload is not None:
         payload["output"] = payload["output"] + note
         return json.dumps(payload, ensure_ascii=False)
     return result + note

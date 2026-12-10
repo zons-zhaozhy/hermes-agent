@@ -88,6 +88,28 @@ _LEDGER_PASSTHROUGH_KEYS = (
 _FAILURE_DESCRIPTOR_KEYS = (
     "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
     "usage_window_message", "primary_auth_failure")
+_APPROVAL_OWNER_UNSET = object()
+
+
+def resolve_approval_owner(runner: GatewayRunner, ctx: TurnContext) -> object:
+    """Resolve an approval owner and generation; the SessionDB read is blocking."""
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if authority is None:
+        return None
+    source = getattr(ctx, "source", None)
+    owner_id = (source.chat_id if getattr(source, "platform", None) == Platform.LOCAL
+                else authority.logical_owner(ctx.session_id))
+    if owner_id not in authority.sessions:
+        return None
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import StoreUnavailable
+    if (store := authority_persistence(authority)) is None:
+        raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+    # A live session without its row fails the turn with the error reading the absent row raises.
+    if (row := store.sessions.get(owner_id)) is None:
+        raise TypeError("'NoneType' object is not subscriptable")
+    return authority, owner_id, row.runtime_generation
 
 
 def _finite_viewer_turn() -> bool:
@@ -288,9 +310,6 @@ def _observed_turn_persist_message(run_message, override, live_text):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
 
-_APPROVAL_OWNER_UNSET = object()
-
-
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -305,9 +324,25 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     ) -> None:
         self._runner = runner
         self._ctx = ctx
-        if approval_owner is _APPROVAL_OWNER_UNSET:
-            approval_owner = resolve_approval_owner(runner, ctx)
-        self._approval_owner = approval_owner
+        if approval_owner is not _APPROVAL_OWNER_UNSET:
+            self._approval_owner = approval_owner
+            return
+        from gateway.session_authorities import active_authority
+        authority = active_authority(runner)
+        if authority is not None:
+            source = getattr(ctx, 'source', None)
+            owner_id = (source.chat_id if source is not None and getattr(source, 'platform', None) == Platform.LOCAL
+                        else authority.logical_owner(ctx.session_id))
+            if owner_id in authority.sessions:
+                from gateway.session_persistence import authority_persistence
+                from persistence.core.errors import StoreUnavailable
+                if (store := authority_persistence(authority)) is None:
+                    raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+                # A live session without its row fails the turn with the error reading the absent row raises.
+                if (row := store.sessions.get(owner_id)) is None:
+                    raise TypeError("'NoneType' object is not subscriptable")
+                generation = row.runtime_generation
+                self._approval_owner = (authority, owner_id, generation)
 
 
     def _publish_execution(self, event_type, payload):
@@ -708,8 +743,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if self._approval_owner is not None and result.success:
             authority, session_id, generation = self._approval_owner
             from gateway import local_viewer_events
-            authority.register_clarify(session_id, generation, entry,
-                                       timeout_s=local_viewer_events.prompt_timeout_s(self, "clarify"))
+            await asyncio.to_thread(
+                authority.register_clarify,
+                session_id,
+                generation,
+                entry,
+                timeout_s=local_viewer_events.prompt_timeout_s(self, "clarify"),
+            )
         return result
 
     def _clarify_callback_sync(self, questions) -> dict:
@@ -1662,28 +1702,3 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # actually holds a session DB handle.
             "agent_persisted": _agent_persisted_flag(result, agent),
         }
-
-
-# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-
-def resolve_approval_owner(runner: GatewayRunner, ctx: TurnContext) -> object:
-    """Resolve an approval owner and generation; the SessionDB read is blocking."""
-    from gateway.session_authorities import active_authority
-    authority = active_authority(runner)
-    if authority is None:
-        return None
-    source = getattr(ctx, "source", None)
-    owner_id = (source.chat_id if getattr(source, "platform", None) == Platform.LOCAL
-                else authority.logical_owner(ctx.session_id))
-    if owner_id not in authority.sessions:
-        return None
-    from gateway.session_persistence import authority_persistence
-    from persistence.core.errors import StoreUnavailable
-    if (store := authority_persistence(authority)) is None:
-        raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
-    # A live session without its row fails the turn with the error reading the absent row raises.
-    if (row := store.sessions.get(owner_id)) is None:
-        raise TypeError("'NoneType' object is not subscriptable")
-    return authority, owner_id, row.runtime_generation
-
-

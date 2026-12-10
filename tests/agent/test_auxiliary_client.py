@@ -1641,7 +1641,10 @@ class TestStaleFallbackCandidateSkip:
         assert result.choices[0].message.content == "openrouter-serves"
         # The chain was walked a second time after the stale candidate was quarantined.
         assert mock_fb.call_count == 2
-        assert mock_mark.call_count == 1
+        # 期望: 两次隔离——主端点超时先被短TTL隔离(慢端点不重打全额超时预算),
+        # stale 凭据检疫后再隔离一次; 末次隔离指向 stale 的 anthropic。
+        assert mock_mark.call_count == 2
+        assert mock_mark.call_args_list[0].kwargs["reason"] == "request timed out (transient slow endpoint)"
         assert mock_mark.call_args.args[0] == "anthropic"
         assert mock_mark.call_args.kwargs["base_url"] == "https://api.anthropic.com"
         assert mock_mark.call_args.kwargs["reason"] == "stale fallback credential"
@@ -4332,6 +4335,14 @@ class TestAuxUnhealthyCache:
         ), patch(
             "agent.auxiliary_client._resolve_fallback_entry",
             return_value=(local_client, "local-model"),
+        ), patch(
+            # The fallback walk's context gate (unified-gateway-runtime) screens unknown models at
+            # the 4096 conservative default, which would reject "local-model" for the compression
+            # task minimum (64000) before the billing semantics this test asserts are ever reached.
+            # Patch the production read site (same idiom as
+            # TestAuxiliaryFallbackChain.test_context_gate) so the local endpoint stays eligible.
+            "agent.auxiliary_client.get_model_context_length",
+            return_value=1_000_000,
         ):
             response = call_llm(
                 task="compression",
@@ -5468,53 +5479,3 @@ class TestPreserveNamedCustomProviderWithBaseUrl:
             )
 
         assert resolved_provider == "xai-oauth"
-
-
-# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-class TestVisionAutoSkipsKimiCoding:
-    """_resolve_auto_route vision branch skips providers that have no vision on
-    their main endpoint (e.g. Kimi Coding Plan /coding) and falls through
-    to the aggregator chain instead of handing back a client that will 404
-    on every request (#17076).
-    """
-
-    def test_kimi_coding_skipped_falls_through_to_openrouter(self, monkeypatch):
-        """kimi-coding as main + vision auto → OpenRouter (not kimi)."""
-        fake_or_client = MagicMock(name="openrouter_client")
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_provider", lambda: "kimi-coding",
-        )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_model", lambda: "kimi-code",
-        )
-        # Guard: if the skip doesn't fire, _resolve_strict_vision_backend
-        # and resolve_provider_client both would try kimi-coding — detect
-        # either via the main-provider call and fail loud.
-        rpc_mock = MagicMock(side_effect=AssertionError(
-            "resolve_provider_client should NOT be called for kimi-coding "
-            "on the vision auto path"))
-        monkeypatch.setattr(
-            "agent.auxiliary_client.resolve_provider_client", rpc_mock,
-        )
-
-        def fake_strict(provider, model=None):
-            if provider == "openrouter":
-                return fake_or_client, "google/gemini-3-flash-preview"
-            if provider == "nous":
-                return None, None
-            raise AssertionError(
-                f"strict vision backend should not be called for {provider!r} "
-                "when main provider is kimi-coding"
-            )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._resolve_strict_vision_backend",
-            fake_strict,
-        )
-
-        provider, client, model = resolve_vision_provider_client()
-        assert provider == "openrouter"
-        assert client is fake_or_client
-        assert model == "google/gemini-3-flash-preview"
-
-
