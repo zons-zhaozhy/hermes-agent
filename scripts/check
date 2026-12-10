@@ -240,7 +240,10 @@ def _run_all(args: argparse.Namespace) -> dict[str, tuple[int, str]]:
         head = gitio.resolve_rev(REPO, args.commit)
         tree = gitio.resolve_tree(REPO, head)
     with _tree_snapshot(tree) as (root, env):
-        return _run_jobs(_jobs(args.only, args.base, head, root, env))
+        # A staged check judges the next delta against its own HEAD. Without an explicit base,
+        # the ratchet would fall back to origin/main and rescan every local-only commit.
+        staged_base = args.base or ("HEAD" if args.staged else None)
+        return _run_jobs(_jobs(args.only, staged_base, head, root, env))
 
 
 def _hooks_dir() -> Path:

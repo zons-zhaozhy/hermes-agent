@@ -500,7 +500,7 @@ def _resolve_owner(task_id: str) -> str:
     except Exception:
         session_key = ""
     owner = session_key or (task_id or "")
-    from terminal_backends.hosted_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     if sandbox := current_sandbox_key():
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
@@ -526,7 +526,7 @@ def session_close_owner(owner: str) -> str:
     key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
     another agent's identically-keyed session. Locally there is no sandbox key and the bare
     session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
-    from terminal_backends.hosted_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     if sandbox := current_sandbox_key():
         owner = f"{sandbox}:{owner}"
     return owner
@@ -1276,7 +1276,7 @@ def _resolve_owner(task_id: str) -> str:
     except Exception:
         session_key = ""
     owner = session_key or (task_id or "")
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     if sandbox := current_sandbox_key():
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
@@ -1296,7 +1296,7 @@ def session_close_owner(owner: str) -> str:
     key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
     another agent's identically-keyed session. Locally there is no sandbox key and the bare
     session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     if sandbox := current_sandbox_key():
         owner = f"{sandbox}:{owner}"
     return owner
@@ -1421,6 +1421,7 @@ def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
+    missing_cwd: str = "",
 ) -> str:
     """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
@@ -1432,7 +1433,8 @@ def execute_in_session_kernel(
         return _run_cell(kernel, key, code, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                          sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
                          is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
-                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id)
+                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                         missing_cwd=missing_cwd)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -1447,7 +1449,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
               is_interrupted, exec_start: float, state_reset: bool,
               session_id: str | None = None, turn_id: str | None = None,
-              conversation_id: str | None = None) -> str:
+              conversation_id: str | None = None, missing_cwd: str = "") -> str:
     reused = kernel.proc is not None
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
@@ -1458,6 +1460,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 _spawn(kernel, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                        sandbox_tools=sandbox_tools, max_tool_calls=max_tool_calls)
             assert kernel.proc is not None and kernel.proc.stdin is not None
+            staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
             # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.
             kernel.tool_call_counter[0] = 0
             kernel.cell_log_start = len(kernel.tool_call_log)
@@ -1471,6 +1474,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,
                 state_reset=state_reset, exec_start=exec_start,
             )
+            result.update(_cwd_fallback_fields(missing_cwd, payload.get("cwd"), child_cwd, staging_dir))
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # pragma: no cover - defensive parity with per-call
             from tools.code_execution_tool import _error_result

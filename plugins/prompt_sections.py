@@ -140,13 +140,13 @@ def fingerprint(section_ids: Iterable[str] | None = None) -> str:
         if not selected:
             return ""
         material = "".join(f"{section_id}\\0{text}\\0" for section_id, text in selected.items())
-        return hashlib.sha1(material.encode("utf-8")).hexdigest()[:8]
+        return hashlib.sha1(material.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     try:
         raw = _LIBRARY.read_bytes()
     except OSError as exc:
         logger.warning("prompt_sections: 指纹计算失败 %s: %s", _LIBRARY, exc, exc_info=True)
         return ""
-    return hashlib.sha1(raw).hexdigest()[:8]
+    return hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:8]
 
 
 def render_all(max_chars: int, section_ids: Iterable[str] | None = None) -> str:

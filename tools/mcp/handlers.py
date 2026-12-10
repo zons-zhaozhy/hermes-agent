@@ -1721,7 +1721,7 @@ def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
     """True only when discovery captured ``readOnlyHint=True`` for the tool. Missing or malformed
     metadata fails safe to False (treated as write-capable). readOnlyHint is a property of the
     connection's tools, so it lives under the connection key."""
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.models import _resolve_server_key
     return _core._tool_read_only_hints.get(_resolve_server_key(server_name), {}).get(tool_name) is True
 
 
@@ -1731,7 +1731,7 @@ def _tool_is_sensitive(server_name: str, tool_name: str) -> bool:
     the approval gate even when read-only (what a tool reads matters, not just whether it writes).
     Operator-side config recorded at discovery; missing metadata fails safe to False because an
     absent declaration simply means "not declared sensitive" (same grain as read_only_tools)."""
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.models import _resolve_server_key
     return tool_name in _core._tool_sensitive_sets.get(_resolve_server_key(server_name), set())
 
 
@@ -1747,7 +1747,7 @@ def _trust_approval_key(server_name: str, tool_name: str) -> str:
 def _trust_granted(server_name: str, tool_name: str) -> bool:
     """A remembered Session/Always answer, or YOLO / ``approvals.mode: off`` for the calling session.
     Covers only the trust prompt: the spend limit is a budget, not an approval, and still asks."""
-    from tools.approval import is_approval_bypass_active, is_approved
+    from approval.gate import is_approval_bypass_active, is_approved
     from tools.approval_context import get_current_session_key
     return is_approval_bypass_active() or is_approved(get_current_session_key(),
                                                       _trust_approval_key(server_name, tool_name))
@@ -1848,7 +1848,7 @@ def _configured_trust(server_name: str, key) -> str:
     from pathlib import Path
     from hermes_constants import get_hermes_home
     from tools.mcp.registration import _normalize_server_trust
-    from tools.mcp.scope import _key_scope
+    from tools.mcp.models import _key_scope
     scope = _key_scope(key)
     # A profile scope is that profile's home key; the HERMES_HOME override can name another profile.
     home = Path(scope) if scope and Path(scope).is_absolute() else get_hermes_home()
@@ -1876,7 +1876,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     limit on any server. None to proceed, else a ``tool_error``. Fail-closed: approval-system errors
     block. An admitted costed call is charged to the chat's tally and appended to *booked* so the
     caller can refund it when the call never reaches the server."""
-    from tools.mcp.scope import _server_key
+    from tools.mcp.models import _server_key
     from tools.mcp import costs as _costs
     # Trust and costs are the calling profile's own policy (an adopter of a shared connection keeps its own).
     key = _server_key(server_name)
@@ -1908,7 +1908,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
 
 def _untrusted(server_name: str) -> bool:
     """The calling profile's tier, resolved as ``_trust_gate_check`` does: a missing record fails closed."""
-    from tools.mcp.scope import _server_key
+    from tools.mcp.models import _server_key
     key = _server_key(server_name)
     trust = _core._server_trust_levels.get(key)
     return (trust if trust is not None else _configured_trust(server_name, key)) == _core._TRUST_UNTRUSTED
@@ -1994,7 +1994,7 @@ def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[lis
 def _check_circuit_breaker(server_name: str) -> Optional[str]:
     """Open-breaker error, or None when calls may proceed. After the cooldown the breaker is
     half-open: the next call probes; success resets, failure re-bumps and re-arms the cooldown."""
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.models import _resolve_server_key
     key = _resolve_server_key(server_name)
     failures = _core._server_error_counts.get(key, 0)
     age = time.monotonic() - _core._server_breaker_opened_at.get(key, 0.0)

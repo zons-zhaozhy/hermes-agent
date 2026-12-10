@@ -1457,7 +1457,7 @@ def gather_failed_exits(
             registry error (loop degrades to the pre-feature prompt).
     """
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         sessions = process_registry.list_sessions() or []
     except Exception as exc:

@@ -155,7 +155,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
-    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     hosted = hosted_scope() is not None
     if not _file_ops_uses_host_paths(file_ops) and not hosted:
         return patch
@@ -183,7 +183,7 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
     """
-    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     expanded = _expand_tilde(filepath)
     if base_dir is not None and not os.path.isabs(expanded):
         expanded = os.path.join(os.fspath(base_dir), expanded)
@@ -268,7 +268,7 @@ _file_ops_cache: dict = {}
 def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     """Build the terminal environment for *task_id* via the shared ``_create_configured_env``,
     so a file tool that runs before any terminal command still gets the configured backend."""
-    from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd
+    from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
         _resolve_task_host_cwd, _select_image, resolve_task_overrides, tool_session_cwd)
@@ -317,7 +317,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     with a registered env override keep their isolation. In a hosted scope every
     task id resolves to the agent's sandbox, so these operations run there.
     """
-    from terminal_backends.hosted_scope import admit_env
+    from terminal_backends.hosted_scope import admit_env  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _start_cleanup_thread,
         _creation_locks, _creation_locks_lock, _resolve_container_task_id,
@@ -436,7 +436,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
-    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.read_extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
@@ -644,7 +644,7 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
     try:
         return (None if Path(path).expanduser().is_absolute() else _resolve_base_dir(task_id)), False
     except ValueError:
-        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
         if hosted_scope() is None:
             raise
         return None, True
@@ -1561,7 +1561,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     hosted = hosted_scope() is not None
     if not _file_ops_uses_host_paths(file_ops) and not hosted:
         return patch
@@ -1588,7 +1588,7 @@ def _is_blocked_device(filepath: str, base_dir: str | Path | None = None) -> boo
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     expanded = _expand_tilde(filepath)
     if base_dir is not None and not os.path.isabs(expanded):
         expanded = os.path.join(os.fspath(base_dir), expanded)
@@ -1624,7 +1624,7 @@ def _is_blocked_device(filepath: str, base_dir: str | Path | None = None) -> boo
 def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     """Build the terminal environment for *task_id* via the shared ``_create_configured_env``,
     so a file tool that runs before any terminal command still gets the configured backend."""
-    from tools.terminal_tool_config import _is_container_backend, coerce_ssh_remote_cwd
+    from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
         _resolve_task_host_cwd, _select_image, get_session_cwd, resolve_task_overrides)
@@ -1672,7 +1672,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     with a registered env override keep their isolation. In a hosted scope every
     task id resolves to the agent's sandbox, so these operations run there.
     """
-    from tools.environments.sandbox_scope import admit_env
+    from terminal_backends.hosted_scope import admit_env  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _start_cleanup_thread,
         _creation_locks, _creation_locks_lock, _resolve_container_task_id,
@@ -1737,7 +1737,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from tools.read_extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
@@ -1870,7 +1870,7 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
     try:
         return (None if Path(path).expanduser().is_absolute() else _resolve_base_dir(task_id)), False
     except ValueError:
-        from tools.environments.sandbox_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
         if hosted_scope() is None:
             raise
         return None, True

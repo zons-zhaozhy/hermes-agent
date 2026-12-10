@@ -1458,8 +1458,16 @@ def auth_logout_command(args) -> None:
         raise SystemExit(moved)
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
 
-def _pick_provider(prompt: str = "Provider") -> str:
-    """Prompt for a provider name with auto-complete hints."""
+def _pick_provider(prompt: str = "Provider", *, prefer_stored_pool: bool = False) -> str:
+    """Prompt for a provider name with auto-complete hints.
+
+    Contract:
+      Preconditions: ``prompt`` is a human-readable label or empty, and
+        ``prefer_stored_pool`` selects credential-pool ids over provider ids.
+      Postconditions: returns the normalized provider id after printing the
+        known and custom providers; EOF raises ``SystemExit`` and no
+        credentials are changed.
+    """
     from providers import unlisted_provider_names
     known = sorted(({pid for pid, _ in canonical_registry_rows()} - unlisted_provider_names()) | {"openrouter"})
     custom_display = [entry["name"] for entry in _get_custom_provider_entries()]
@@ -1469,7 +1477,7 @@ def _pick_provider(prompt: str = "Provider") -> str:
     raw = _ask(f"{prompt}: ", line_input)
     if raw is None:
         raise SystemExit()
-    return _normalize_provider(raw)
+    return _resolve_listed_pool(raw) if prefer_stored_pool else _normalize_provider(raw)
 
 def _interactive_remove() -> None:
     provider = _pick_provider("Provider to remove credential from")

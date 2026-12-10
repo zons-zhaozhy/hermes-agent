@@ -74,6 +74,7 @@ ROOT_SKIP_DIRS = {".github"}
 # English source; the docs app's Next export/cache dirs only exist after a
 # local build ("build"/"dist" names are pruned above already).
 SKIP_REL_DIRS = {
+    Path("work"),  # local checkpoints, diagnostics, and scratch evidence are not shipped prompts
     Path("apps/docs/content/zh-Hans"),
     Path("apps/docs/out"),
     Path("apps/docs/.next"),

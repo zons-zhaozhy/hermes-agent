@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- v1.0.0 merge repair; splitting this god file is a separate refactor
 """Hermes Agent — Web UI server: FastAPI app assembly, auth/host middleware, ``start_server``.
 
 Route handlers live in ``web_routers/``; their helpers live in the sibling
@@ -1898,7 +1899,7 @@ def _configure_auth_gate(
             ", ".join(p.name for p in list_providers()),
         )
 
-def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
+def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):
     """Build the uvicorn ``Config`` + ``Server`` for this bind (reads ``app.state.auth_required``).
 
     uvicorn.Server is driven directly (not uvicorn.run) so startup is split from
@@ -1906,6 +1907,13 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
     OS-assigned port can be read with no pre-bind-then-close TOCTOU. Explicit
     taken ports are caught by the #93608 preflight probe; uvicorn's own bind
     error stays the fallback for races.
+
+    Contract:
+      Preconditions: ``host`` is an allowed dashboard bind host and ``port`` is
+        a valid TCP port.
+      Postconditions: returns ``(config, server)`` configured for the selected
+        loopback, SSH-tunnel, or external-supervisor lifecycle without binding
+        the socket; ``app.state`` remains the authentication authority.
     """
     import uvicorn
 
@@ -1916,32 +1924,36 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
     # dead client sends a real FIN/RST -> WebSocketDisconnect. So: no ping on
     # loopback; non-loopback sits behind a Cloudflare Tunnel (~100s idle) and
     # keeps a config-driven cadence (dashboard.ws_ping_interval/_timeout,
-    # #79635) defaulting to 20/20.
+    # #79635) defaulting to 20/20, failed only after two consecutive missed
+    # pongs while that detection still lands under the tunnel idle cap
+    # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
+    # (#88617). Both rules live in web_server_keepalive, shared with
+    # web_server_lifecycle.build_listener_server.
+    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
         _dash_cfg = load_config().get("dashboard") or {}
     except Exception:
         _dash_cfg = {}
 
-    def _ws_ping_setting(key: str, default: float = 20.0) -> float:
-        try:
-            return float(_dash_cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
-
     # A Desktop-owned SSH-isolated backend is loopback on the SERVER, but the client sits at the far
     # end of a tunnel: the local socket stays healthy while the laptop sleeps, so only a slow WS ping
     # notices the half-open tunnel (#101626). Its client count is tracked at the ASGI boundary so
     # the idle watchdog can retire the backend once nothing is connected.
     served_app = app
-    ping_interval, ping_timeout = (None, None) if _is_loopback else (
-        _ws_ping_setting("ws_ping_interval"), _ws_ping_setting("ws_ping_timeout"))
+    ping_interval, ping_timeout = listener_ws_ping(host, _dash_cfg)
     if ssh_isolated:
         from hermes_cli.web_server_idle_exit import (
             TUNNEL_WS_PING_INTERVAL_S, TUNNEL_WS_PING_TIMEOUT_S, IdleClientTracker, wrap_asgi_with_ws_tracking)
         app.state.ssh_isolated_clients = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(app, app.state.ssh_isolated_clients)
         ping_interval, ping_timeout = TUNNEL_WS_PING_INTERVAL_S, TUNNEL_WS_PING_TIMEOUT_S
+    if external_supervisor:
+        # The dependency-generation watchdog never retires the dashboard under an open connection.
+        from hermes_cli.web_server_idle_exit import IdleClientTracker, wrap_asgi_with_ws_tracking
+        app.state.live_sockets = IdleClientTracker()
+        served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
 
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
@@ -1953,6 +1965,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False):
         # Loopback-only unless the operator trusts a bounded upstream proxy, so
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
+        # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; "auto"
+        # otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its budget).
+        ws=strike_keepalive_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer
@@ -1978,6 +1994,7 @@ def _on_server_started(
     initial_profile: str,
     start_mcp_discovery_after_bind: bool,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ) -> None:
     """Post-bind arming on the serving loop right after ``server.startup()``.
 
@@ -2032,6 +2049,12 @@ def _on_server_started(
         from hermes_cli.web_server_owner_exit import start_owner_watchdog
 
         start_owner_watchdog(server, lock_path=ssh_lock_path, nonce=_SSH_OWNER_NONCE)
+    if external_supervisor:
+        # s6 restarts the container dashboard on exit: retire (between sessions) once it pins a
+        # dependency generation the install has replaced, so the restart boots the selected one.
+        from hermes_cli.web_server_generation_exit import start_generation_watchdog
+
+        start_generation_watchdog(server, project_root=PROJECT_ROOT)
 
     actual_port = _read_bound_port(server, fallback=port)
     app.state.bound_port = actual_port
@@ -2081,6 +2104,8 @@ def _on_server_started(
         from hermes_cli.url_utils import format_url_host
 
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
+    from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
+    print_deprecation_notice(headless=headless, isolated=isolated)
     _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
@@ -2136,6 +2161,7 @@ def _start_server_runtime(
     ssh_owner_nonce: Optional[str] = None,
     start_mcp_discovery_after_bind: bool = False,
     ssh_lock_path: Optional[Path] = None,
+    external_supervisor: bool = False,
 ):
     """Start the web UI server.
 
@@ -2147,6 +2173,8 @@ def _start_server_runtime(
     ``ssh_session_token``/``ssh_owner_nonce`` are process-local Desktop SSH
     bootstrap state, never persisted or exported to children; ``ssh_lock_path`` is the
     Desktop's ``backend.lock.json`` for that ownership slot (supersession watchdog).
+    ``external_supervisor`` (``--external-supervisor``): a supervisor restarts this process when
+    it exits, so it may retire itself to release a superseded dependency generation.
     ``start_mcp_discovery_after_bind`` (Desktop ``serve``) defers MCP discovery
     until the ready sentinel is written so its SDK import can't hold the GIL
     against the pre-bind path.
@@ -2185,7 +2213,8 @@ def _start_server_runtime(
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())
 
-    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token))
+    config, server = _build_uvicorn_server(host, port, ssh_isolated=bool(ssh_session_token),
+                                           external_supervisor=external_supervisor)
 
     # Flush-on-kill guard (#94724): chaining SIGTERM/SIGINT handlers persist
     # in-memory transcripts to state.db before shutdown. Installed BEFORE
@@ -2241,6 +2270,7 @@ def _start_server_runtime(
                 initial_profile=initial_profile,
                 start_mcp_discovery_after_bind=start_mcp_discovery_after_bind,
                 ssh_lock_path=ssh_lock_path,
+                external_supervisor=external_supervisor,
             )
             if headless:
                 from hermes_cli.observability.shared_metrics_startup import record_process_ready

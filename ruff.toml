@@ -23,6 +23,7 @@ line-ending = "auto"
 # Preview is on only for the preview rules this file selects by exact code (PLW1514 below).
 preview = true
 explicit-preview-rules = true
+external = ["R1", "D5"]
 exclude = [
     ".bzr",
     ".git",

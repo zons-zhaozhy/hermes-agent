@@ -32,7 +32,7 @@ _LOCK = threading.Lock()
 
 
 def _key(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
-    digest = hashlib.sha1()
+    digest = hashlib.sha1(usedforsecurity=False)
     digest.update(f"{getattr(fn, '__module__', '')}.{getattr(fn, '__name__', fn)!r}".encode())
     for arg in args:
         digest.update(b"\x00")

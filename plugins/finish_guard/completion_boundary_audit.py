@@ -313,7 +313,7 @@ def register(ctx) -> None:
                 return None
             if int(st.get("judge_calls", 0)) >= _MAX_JUDGE_CALLS:
                 return None
-            h = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+            h = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
             seen = st.get("seen")
             if not isinstance(seen, set):
                 seen = set()

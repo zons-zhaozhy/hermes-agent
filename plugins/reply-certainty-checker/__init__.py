@@ -93,7 +93,7 @@ def judge_reply_side(text: str) -> dict[str, Optional[bool]]:
     import hashlib
 
     assert text, "text must be non-empty"
-    h = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     cached = _REPLY_SIDE_CACHE.get(h)
     if cached is not None:
         return cached

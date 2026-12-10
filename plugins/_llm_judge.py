@@ -257,7 +257,7 @@ def _verdict_cache_key(task: str, system: str, text: str,
         Postconditions: 返回可直接做 dict 键的元组；同一输入恒定，文本/系统提示
                         任何变化都换键（判定依据变了就不是同一个判定）
     """
-    digest = hashlib.sha1()
+    digest = hashlib.sha1(usedforsecurity=False)
     digest.update(system.encode("utf-8"))
     digest.update(b"\x00")
     digest.update(text[:4000].encode("utf-8"))

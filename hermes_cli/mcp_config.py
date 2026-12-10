@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- v1.0.0 merge repair; splitting this god file is a separate refactor
 """MCP Server Management CLI — ``hermes mcp`` subcommand."""
 
 import asyncio
@@ -1727,7 +1728,7 @@ def _probe_single_server(
     from tools.mcp.loop import _ensure_mcp_loop, _run_on_mcp_loop
     from tools.mcp.discovery import _connect_server
     from tools.mcp.lifecycle import _stop_mcp_loop_if_idle
-    from tools.mcp.common import _parse_boolish
+    from tools.mcp.models import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
@@ -2147,24 +2148,47 @@ def cmd_mcp_test(args):
     print()
     return 0
 
-def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = None) -> bool:
+def _reauth_oauth_server(
+    name: str,
+    server_config: dict,
+    *,
+    flow: str | None = None,
+    persist_config: bool = True,
+) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
     Browser login clears cached state and re-probes. Device login replaces state only after
     approval. Both verify a token landed. Shared by ``login`` and ``reauth``.
+
+    Contract:
+      Preconditions: ``name`` identifies one MCP server and ``server_config``
+        describes its transport and optional OAuth settings.
+      Postconditions: returns ``True`` only after a fresh OAuth token is
+        verified; rejects non-OAuth or invalid-flow configurations with a
+        user-facing error and ``False``, and does not persist credentials on
+        device-flow failure.
     """
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
-        _error(elsewhere.message())  # before the stored tokens are dropped or the entry's server is called
+        _error(elsewhere.message())
         return False
     url = server_config.get("url")
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")
         return False
+    adopt_oauth = False
     if server_config.get("auth") != "oauth":
-        _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
-        _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
-        return False
+        if server_config.get("headers") or server_config.get("auth"):
+            _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
+            _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
+            return False
+        if _app_published_token(name):
+            _error(f"Server '{name}' gets its access token from its app at connect time — not an OAuth server")
+            _info("Restart the app (or reconnect it in Hermes) to refresh that token.")
+            return False
+        adopt_oauth = True
+        server_config = {**server_config, "auth": "oauth"}
+        _info(f"Server '{name}' has no auth configured — setting up OAuth for it.")
 
     oauth_cfg = server_config.get("oauth") or {}
     selected_flow = flow or oauth_cfg.get("flow", "browser")
@@ -2172,13 +2196,13 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
         _error("oauth.flow must be browser or device")
         return False
     try:
-        from tools.mcp.oauth_manager import get_manager
+        from tools.mcp.auth.coordinator import get_manager
         if selected_flow == "browser":
             # Tokens, client registration and the CIMD refusal go; the cached authorization-server
             # metadata stays. A fresh discovery still overwrites it, but when the metadata document
             # cannot be re-fetched (WAF-fronted split-host servers) it is the only thing that keeps
             # the announced authorize URL off the SDK's `{mcp-origin}/authorize` guess (#115329).
-            from tools.mcp.oauth import HermesTokenStorage
+            from tools.mcp.auth import HermesTokenStorage
             get_manager().evict(name)
             HermesTokenStorage(name).remove(keep_metadata=True)
     except Exception as exc:
@@ -2187,26 +2211,18 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     print()
     _info(f"Starting OAuth flow for '{name}'...")
 
-    # The probe triggers the OAuth flow (browser redirect + callback capture). Its bound must outlast
-    # the oauth.timeout callback window (plus headroom for the token exchange), or a user who raised
-    # oauth.timeout still gets cut off at the old fixed floor — matching the GUI re-auth path in
-    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py. force_interactive_oauth: `hermes mcp
-    # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
-    # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
-        from tools.mcp.oauth import force_interactive_oauth, login_connect_timeout
+        from tools.mcp.auth import login_connect_timeout
+        from tools.mcp.auth.coordinator import interactive_login
 
         if selected_flow == "device":
-            from tools.mcp.oauth_device import login_device
+            from tools.mcp.auth.flows import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with force_interactive_oauth():
+        with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
-        # A clean probe is NOT proof of authentication: some servers (e.g. Google Drive) serve
-        # initialize + tools/list without auth, so the flow may have failed (e.g. DCR 400 for
-        # providers without RFC 7591) while the probe still lists tools. Verify a token landed.
         if not _oauth_tokens_present(name):
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
@@ -2229,10 +2245,12 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")
+        if adopt_oauth and persist_config and _save_mcp_server(name, server_config):
+            _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
     except Exception as exc:
         try:
-            from tools.mcp.oauth import humanize_oauth_registration_error
+            from tools.mcp.auth import humanize_oauth_registration_error
             humanized = humanize_oauth_registration_error(name, exc, server_url=url)
         except Exception:
             humanized = None

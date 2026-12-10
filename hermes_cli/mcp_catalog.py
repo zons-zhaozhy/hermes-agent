@@ -400,7 +400,7 @@ def is_installed(name: str) -> bool:
 
 def server_enabled(cfg: dict) -> bool:
     """Whether the server block is on: the same reader the MCP client uses."""
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
 
     return mcp_server_enabled(cfg)
 
@@ -432,7 +432,7 @@ def _run_bootstrap(cwd: Path, commands: list[str]) -> None:
     """Execute bootstrap commands in *cwd*. Raise CatalogError on first failure."""
     for cmd in commands:
         _say(f"  $ {cmd}", Colors.DIM)
-        rc = subprocess.run(cmd, cwd=str(cwd), shell=True, check=False).returncode
+        rc = subprocess.run(cmd, cwd=str(cwd), shell=True, check=False).returncode  # noqa: S602
         if rc != 0:
             raise CatalogError(f"bootstrap step failed (exit {rc}): {cmd}", failure_class="bootstrap_failed")
 

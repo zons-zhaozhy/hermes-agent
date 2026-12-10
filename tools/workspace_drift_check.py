@@ -32,7 +32,9 @@ import shutil
 import sys
 from pathlib import Path
 
-FORK_ROOT = Path(__file__).resolve().parents[1]
+from hermes_cli._startup_fast import project_root_str
+
+FORK_ROOT = Path(project_root_str())
 DEFAULT_PATHS = ("hermes_cli", "plugins")
 INSTALLS_ROOT = Path.home() / ".hermes" / "installs"
 SKIP_DIRS = {"__pycache__", "node_modules", ".git", ".ruff_cache"}
@@ -40,7 +42,7 @@ SKIP_DIRS = {"__pycache__", "node_modules", ".git", ".ruff_cache"}
 
 def md5_of(path: Path) -> str:
     """文件 MD5（小文件全量读）。"""
-    return hashlib.md5(path.read_bytes()).hexdigest()
+    return hashlib.md5(path.read_bytes()).hexdigest()  # noqa: S324
 
 
 def iter_pair_files(fork_sub: Path, ws_sub: Path) -> list[tuple[Path, Path]]:

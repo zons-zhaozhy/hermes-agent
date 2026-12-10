@@ -2386,7 +2386,7 @@ class FeishuAdapter(FeishuWebhookSecurityMixin, FeishuChoiceCardsMixin, FeishuSy
         if not state:
             return
         try:
-            from tools.approval import resolve_gateway_approval_card
+            from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(state["session_key"], choice, state.get("request_id"),
                                                   actor_id=user_id or open_id, extra=self.config.extra)
             logger.info(
@@ -2432,8 +2432,8 @@ class FeishuAdapter(FeishuWebhookSecurityMixin, FeishuChoiceCardsMixin, FeishuSy
         now = time.time()
         # Prune expired tokens lazily each call.
         expired = [t for t, ts in self._card_action_tokens.items() if now - ts > _FEISHU_CARD_ACTION_DEDUP_TTL_SECONDS]
-        for t in expired:
-            del self._card_action_tokens[t]
+        for token_key in expired:
+            del self._card_action_tokens[token_key]
         if token in self._card_action_tokens:
             return True
         self._card_action_tokens[token] = now
@@ -4058,9 +4058,9 @@ def _poll_registration(*, device_code: str, interval: int, expire_in: int, domai
 
         poll_count += 1
         if poll_count == 1:
-            print("  Fetching configuration results...", end="", flush=True)
+            print("  Fetching configuration results...", end="", flush=True)  # console-ok: QR login progress
         elif poll_count % 6 == 0:
-            print(".", end="", flush=True)
+            print(".", end="", flush=True)  # console-ok: QR login progress
 
         # Domain auto-detection; fall through — this same response may carry credentials.
         user_info = res.get("user_info") or {}
@@ -4069,7 +4069,7 @@ def _poll_registration(*, device_code: str, interval: int, expire_in: int, domai
             domain_switched = True
         if res.get("client_id") and res.get("client_secret"):
             if poll_count > 0:
-                print()  # newline after "Fetching configuration results..." dots
+                print()  # console-ok: QR login progress newline
             return {
                 "app_id": res["client_id"], "app_secret": res["client_secret"], "domain": current_domain,
                 "open_id": user_info.get("open_id"),
@@ -4078,13 +4078,13 @@ def _poll_registration(*, device_code: str, interval: int, expire_in: int, domai
         error = res.get("error", "")
         if error in {"access_denied", "expired_token"}:
             if poll_count > 0:
-                print()
+                print()  # console-ok: QR login result newline
             logger.warning("[Feishu onboard] Registration %s", error)
             return None
         time.sleep(interval)  # authorization_pending or unknown — keep polling
 
     if poll_count > 0:
-        print()
+        print()  # console-ok: QR login timeout newline
     logger.warning("[Feishu onboard] Poll timed out after %ds", expire_in)
     return None
 
@@ -4184,20 +4184,20 @@ def qr_register(*, initial_domain: str = "feishu", timeout_seconds: int = 600) -
 
 def _qr_register_inner(*, initial_domain: str, timeout_seconds: int) -> Optional[dict]:
     """Run init → begin → poll → probe. Raises on network/protocol errors."""
-    print("  Connecting to Feishu / Lark...", end="", flush=True)
+    print("  Connecting to Feishu / Lark...", end="", flush=True)  # console-ok: QR login progress
     _init_registration(initial_domain)
     begin = _begin_registration(initial_domain)
-    print(" done.")
-    print()
+    print(" done.")  # console-ok: QR login progress
+    print()  # console-ok: QR login layout
     qr_url = begin["qr_url"]
     if _render_qr(qr_url):
-        print(f"\n  Scan the QR code above, or open this URL directly:\n  {qr_url}")
+        print(f"\n  Scan the QR code above, or open this URL directly:\n  {qr_url}")  # console-ok: QR login output
     else:
-        print(f"  Open this URL in Feishu / Lark on your phone:\n\n  {qr_url}\n")
-        print("  Tip: from the Hermes environment, run: "
+        print(f"  Open this URL in Feishu / Lark on your phone:\n\n  {qr_url}\n")  # console-ok: QR login output
+        print("  Tip: from the Hermes environment, run: "  # console-ok: QR login output
               f"{install_hint('messaging')} "
               "to display a scannable QR code here next time")
-    print()
+    print()  # console-ok: QR login layout
     result = _poll_registration(
         device_code=begin["device_code"], interval=begin["interval"],
         expire_in=min(begin["expire_in"], timeout_seconds), domain=initial_domain,

@@ -34,7 +34,9 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
+from ..conversation._store.sql_common import (
+    _CONTINUATION_EDGE_SQL, _non_continuation_child_sql, _not_pinned_sql,
+)
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
@@ -45,7 +47,7 @@ __all__ = ["SQLiteSessionMaintenance"]
 
 # The prune and archive selection SQL.
 _LAST_ACTIVE_SQL = _sql_session_last_active("s")
-_TOKENS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
+_USAGE_TOTALS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
 _COST_SQL = "COALESCE(s.actual_cost_usd, s.estimated_cost_usd, 0)"
 
 # Ids per ``IN (?,...)`` list: SQLite caps bound parameters at SQLITE_MAX_VARIABLE_NUMBER (999 on builds
@@ -228,8 +230,8 @@ _PRUNE_FILTERS = (
     ("chat_id", "truthy", _one("s.chat_id = ?")),
     ("chat_type", "truthy", _one("s.chat_type = ?")),
     ("branch_like", "truthy", _one("LOWER(COALESCE(s.git_branch, '')) LIKE ? ESCAPE '\\'", _like)),
-    ("min_tokens", "notnone", _one(_TOKENS_SQL + " >= ?")),
-    ("max_tokens", "notnone", _one(_TOKENS_SQL + " <= ?")),
+    ("min_tokens", "notnone", _one(_USAGE_TOTALS_SQL + " >= ?")),
+    ("max_tokens", "notnone", _one(_USAGE_TOTALS_SQL + " <= ?")),
     ("min_cost", "notnone", _one(_COST_SQL + " >= ?")),
     ("max_cost", "notnone", _one(_COST_SQL + " <= ?")),
     ("min_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) >= ?")),
@@ -341,7 +343,7 @@ _SERVED_TREE_SQL = (
     "AND (json_valid(m.value)=0 OR COALESCE(json_extract(m.value,'$.status'),'active')='active'))) LIMIT 1")
 
 
-class SQLiteSessionMaintenance(SessionPortability):
+class SQLiteSessionMaintenance(SessionPortability):  # health: allow F811 -- fork override intentionally replaces the earlier definition
     """Maintenance verbs on the bound profile's ``state.db``."""
 
     def __init__(self, store: SQLiteStore) -> None:
@@ -772,9 +774,6 @@ class SQLiteSessionMaintenance(SessionPortability):
         return TreeServeFacts(served=False, chat_ids=frozenset(chats))
 
 
-register_repository("maintenance", SQLiteSessionMaintenance)
-
-
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 _CONTINUATION_EDGE_SQL = "p.end_reason = 'compression'\n" + _non_continuation_child_sql("c.", "p.id")
 
@@ -790,7 +789,7 @@ def _not_pinned_sql(alias: str = "s") -> str:
     """Predicate sparing pinned rows and the unpinned continuations a pinned segment covers."""
     return f"COALESCE({alias}.pinned, 0) = 0 AND {alias}.id NOT IN ({_PINNED_TAIL_SQL})"
 
-class SQLiteSessionMaintenance(SessionPortability):
+class SQLiteSessionMaintenance(SessionPortability):  # health: allow F811 -- fork override intentionally replaces the earlier definition
     """Maintenance verbs on the bound profile's ``state.db``."""
 
     def __init__(self, store: SQLiteStore) -> None:
@@ -1164,3 +1163,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             finally:
                 conn.create_function("hermes_inside_tree", 1, None)
         return TreeServeFacts(served=False, chat_ids=frozenset(chats))
+
+
+# The fork override block redefines the class; register only after the override so repository
+# creation gets every override-only maintenance verb.
+register_repository("maintenance", SQLiteSessionMaintenance)

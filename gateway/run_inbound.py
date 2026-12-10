@@ -2180,7 +2180,7 @@ class GatewayInboundMixin(
             from tools import slash_confirm as _estop_confirm_mod
             if _estop_confirm_mod.get_pending(_estop_key):
                 return True
-            from tools.approval import has_blocking_approval as _estop_has_approval
+            from approval.gate import has_blocking_approval as _estop_has_approval
             if _estop_has_approval(_estop_key):
                 return True
         return False
@@ -2444,7 +2444,7 @@ class GatewayInboundMixin(
         if not _pending_confirm:
             return None
         with suppress(Exception):
-            from tools.approval import has_blocking_approval
+            from approval.gate import has_blocking_approval
             if has_blocking_approval(_quick_key):
                 return None
         # Accept bang-prefixed replies (`!always`, `!cancel`) verbatim: Slack/Matrix show the `!`

@@ -619,7 +619,9 @@ def _ensure_compressed_keeps_last_assistant_reply(
     compressed.insert(index, anchor)
     return anchor
 
-def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: frozenset = frozenset()) -> Optional[int]:
+def _reply_insertion_index(
+    followers: list, compressed: list, *, reused_ids: frozenset = frozenset(), min_pos: int = 0,
+) -> Optional[int]:
     """Chronologically correct slot for the dropped reply inside ``compressed``.
 
     ``followers`` are the ORIGINAL rows after the reply (the next user turn, its
@@ -642,26 +644,51 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     reply mid-chain. Such followers are passed over in favour of the remaining
     real followers; when none locates the slot and a reused-id round survives in
     ``compressed``, the placement is unknown and ``None`` is returned (skip).
+
+    Contract:
+      Preconditions: ``followers`` and ``compressed`` contain message mappings;
+        ``reused_ids`` is the set of row ids whose positions are ambiguous; and
+        ``0 <= min_pos <= len(compressed)``.
+      Postconditions: returns an insertion index in
+        ``[min_pos, len(compressed)]`` for the dropped reply, or ``None`` when a
+        reused row id leaves the chronological position ambiguous. The input
+        lists are not mutated.
     """
     from agent.conversation_compression import _is_real_user_message, _message_text
-
-    def _row_ids(message: dict) -> frozenset:
-        return _tool_call_ids(message) | frozenset(filter(None, (_tool_result_id(message),)))
 
     followers = [f for f in followers if isinstance(f, dict)]
     ambiguous = False
     for follower in followers:
         follower_role, follower_text = follower.get("role"), _message_text(follower).strip()
+        follower_rid = _durable_row_id(follower)
         follower_call_ids = _tool_call_ids(follower)
         if _row_ids(follower) & reused_ids:
             ambiguous = ambiguous or any(
-                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
+                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed[min_pos:]
             )
             continue
-        for pos in range(len(compressed) - 1, -1, -1):
+        if follower_rid is not None:
+            for pos in range(len(compressed) - 1, min_pos - 1, -1):
+                message = compressed[pos]
+                if (
+                    isinstance(message, dict)
+                    and message.get("role") == follower_role
+                    and _durable_row_id(message) == follower_rid
+                    and (is_compaction_summary_message(follower) or _strip_context_summary_handoff_message(message) is not None)
+                ):
+                    return pos
+        for pos in range(len(compressed) - 1, min_pos - 1, -1):
             message = compressed[pos]
             if not isinstance(message, dict) or message.get("role") != follower_role:
                 continue
+            message_rid = _durable_row_id(message)
+            if follower_rid is not None and message_rid is not None and message_rid != follower_rid:
+                continue
+            if not is_compaction_summary_message(follower):
+                unwrapped = _strip_context_summary_handoff_message(message)
+                if unwrapped is None:
+                    continue
+                message = unwrapped
             # Tool rounds carry no visible text: a tool-call assistant has ``content None``
             # and tool results repeat ("ok", "{}"), so content equality binds to whichever
             # such row sits LAST (mid-turn compaction keeps the whole current tool chain).
@@ -682,7 +709,7 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     if (
         followers
         and any(_is_real_user_message(f) for f in followers)
-        and compressed
+        and len(compressed) > min_pos
         and _is_real_user_message(compressed[-1])
     ):
         return len(compressed) - 1

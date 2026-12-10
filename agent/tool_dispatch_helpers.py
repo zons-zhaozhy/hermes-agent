@@ -49,7 +49,7 @@ _PARALLEL_SAFE_TOOLS = frozenset({
 # Filesystem tools admitted by path overlap: readers may share a subtree, a writer conflicts
 # with ANY overlapping reservation (so a batched read never observes pre-mutation state).
 _PATH_SCOPED_READERS = frozenset({"read_file", "search_files"})
-_PATH_SCOPED_WRITERS = frozenset({"write_file", "patch"})
+_PATH_SCOPED_WRITERS = frozenset({"write_file", "patch"})  # tools-ok: dispatch needs the path-overlap subset
 _PATH_SCOPED_TOOLS = _PATH_SCOPED_READERS | _PATH_SCOPED_WRITERS
 
 # Terminal commands that may modify/delete files.

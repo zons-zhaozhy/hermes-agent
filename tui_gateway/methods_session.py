@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- v1.0.0 merge repair; splitting this god file is a separate refactor
 """Session / delegation / spawn-tree / billing / pet JSON-RPC handlers.
 
 Bodies are rebound onto server.py's globals at install time (method_ctx.py), so they use server
@@ -2152,6 +2153,7 @@ def _(rid, params: dict) -> dict:
 
 @method("spawn_tree.load")
 def _(rid, params: dict) -> dict:
+    """Load one spawn-tree snapshot from inside the spawn-trees root."""
     if not (raw_path := _str_param(params, "path")):
         return _err(rid, 4000, "path required")
     try:
@@ -2193,8 +2195,17 @@ def _(rid, params: dict) -> dict:
 
 @method("session.events.stats")
 def _(rid, params: dict) -> dict:
-    """Replay-buffer telemetry (ops/debug)."""
+    """Return replay-buffer telemetry for operations and debugging.
+
+    Contract:
+      Preconditions: ``rid`` identifies the JSON-RPC request; ``params`` may be
+        empty because the handler reads no request fields.
+      Postconditions: returns a JSON-RPC success response containing the current
+        event-replay counters and does not mutate session title or persistence
+        state.
+    """
     from tui_gateway import event_replay
+
     return _ok(rid, event_replay.replay_stats())
 
 

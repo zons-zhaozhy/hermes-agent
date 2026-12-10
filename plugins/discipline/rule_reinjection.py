@@ -131,7 +131,7 @@ def _on_pre_llm_call(**kwargs) -> dict[str, Any]:
 
     session_id = str(kwargs.get("session_id") or "")
     state = _session_state.setdefault(session_id, {"version": ""})
-    version = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+    version = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 
     first = state["version"] == ""
     changed = version != state["version"]

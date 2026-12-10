@@ -487,7 +487,7 @@ def on_pre_llm_call(**kwargs) -> Optional[dict[str, Any]]:
             if st.get("armed") and _user_declared_waive(text):
                 st["waived"] = True
             return None
-        h = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+        h = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         if h in _seen_hash(sid):
             return None
         _seen_hash(sid).add(h)

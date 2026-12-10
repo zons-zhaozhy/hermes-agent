@@ -292,7 +292,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             added = [n for n in live if n not in known and n != active and (retry_parked or n not in parked)]
             removed = [n for n in known if n not in live and n != active]
             rescannable = [n for n in live if n in known and n != active and n not in added]
-            now = await self._serve_signatures({n: live[n] for n in rescannable})
+            await self._serve_signatures({n: live[n] for n in rescannable})
             unreadable = getattr(self, "_unreadable_signatures", None) or {}
             # Signatures hash each served profile's ``config.yaml``/``.env`` (``always_digest``), so
             # they are read in a worker thread: this runs on the loop every cycle, and a slow read
@@ -345,7 +345,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         claimed = self._live_resource_claims(active)
         transient_failed = set()
         config_parked = set()
-        scan_signatures = await self._serve_signatures({n: current[n] for n in added + changed})
+        await self._serve_signatures({n: current[n] for n in added + changed})
         for name in added + changed:
             # Only acknowledge the configuration observed before connecting;
             # a setup save during an awaited handshake needs another scan.

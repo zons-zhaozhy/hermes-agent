@@ -77,7 +77,7 @@ def _on_pre_llm_call(**kwargs: Any) -> dict[str, Any]:
     if "guards_preflight" not in selected:
         dyn = ""
     session_id = str(kwargs.get("session_id") or "")
-    version = f"{base}|dyn:{hashlib.md5(dyn.encode('utf-8')).hexdigest()[:8]}" if dyn else base
+    version = f"{base}|dyn:{hashlib.md5(dyn.encode('utf-8'), usedforsecurity=False).hexdigest()[:8]}" if dyn else base
     state = _session_state.setdefault(session_id, {"version": "", "seeded": False})
     if not state["seeded"]:
         state["seeded"] = True

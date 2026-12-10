@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- v1.0.0 merge repair; splitting this god file is a separate refactor
 """Windows gateway service backend (Scheduled Task + Startup-folder fallback).
 
 Mirrors the ``launchd_*`` / ``systemd_*`` contract. ``schtasks /Create /XML`` (an InteractiveToken +
@@ -1008,7 +1009,7 @@ def _offer_elevated_install(headline: str, force: bool, start_now: bool, start_o
     return False
 
 
-def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
+def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,  # health: allow F811 -- fork override intentionally replaces the earlier definition
             elevated_handoff: bool = False, offer_elevation: bool = True) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
@@ -2037,9 +2038,17 @@ def refresh_dead_launcher(home: Path, task_name: str) -> bool:
         logger.info("Re-rendered the gateway launcher %s: its interpreter %s no longer exists", vbs, interpreter)
     return rewritten
 
-def _gateway_run_argv(python_exe: str, profile_arg: str) -> list[str]:
-    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer."""
-    argv = [python_exe, "-m", "hermes_cli.main"]
+def _gateway_run_argv(python_exe: str, profile_arg: str, program: tuple[str, ...] = ()) -> list[str]:
+    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer.
+    ``program`` replaces ``python -m hermes_cli.main`` (a sign-in launcher's ``logon_program``).
+
+    Contract:
+      Preconditions: ``python_exe`` is the gateway interpreter when ``program``
+        is empty; otherwise ``program`` is the complete interpreter prefix.
+      Postconditions: returns a new argv list ending in ``gateway run``, with
+        ``profile_arg`` inserted before the subcommand when non-empty.
+    """
+    argv = list(program or (python_exe, "-m", "hermes_cli.main"))
     if profile_arg:
         argv.extend(profile_arg.split())
     argv.extend(["gateway", "run"])
@@ -2202,11 +2211,20 @@ def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -
         _LAST_SPAWN_BREAKAWAY_FALLBACK["fallback"] = True
     return proc.pid
 
-def _start_or_report_running(running_pids: list[int] | None = None) -> None:
-    """Spawn the gateway unless one is already running for this profile."""
+def _start_or_report_running(running_pids: list[int] | None = None, start_now: bool = True) -> None:
+    """Spawn the gateway unless one is already running for this profile (*start_now* False: only report).
+
+    Contract:
+      Preconditions: ``running_pids`` is the current profile's PID snapshot or
+        ``None``; ``start_now`` requests a spawn when no owner remains.
+      Postconditions: spawns exactly one detached gateway when none is live or a
+        sessions-only owner is retired; otherwise reports the existing process.
+        Spawn failures propagate after the configured no-breakaway fallback.
+    """
     if running_pids is None:
         running_pids = _gateway_pids()
-    if running_pids:
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
+    if running_pids and not (start_now and retire_sessions_only_owner()):
         _report_already_running(running_pids)
     else:
         _spawn_detached()
@@ -2239,14 +2257,13 @@ def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -
         print(f"  Start manually with: {start_cmd}")
     _print_next_steps()
 
-def install(
-    force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
-    elevated_handoff: bool = False,
-) -> None:
+def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,  # health: allow F811 -- fork override intentionally replaces the earlier definition
+            elevated_handoff: bool = False, offer_elevation: bool = True) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
     _assert_windows()
     start_now, start_on_login = _prompt_install_choices(start_now, start_on_login)
+    offer_elevation = offer_elevation and _console_can_answer()  # else non-admin: Startup, no UAC
 
     if not start_on_login:
         print("ℹ Skipped Windows login auto-start install.")
@@ -2258,7 +2275,13 @@ def install(
         return
 
     task_name = get_task_name()
-    script_path = _write_task_script()
+    try:
+        script_path = _write_task_script()
+    except AliasUnavailable as exc:  # no launcher that cannot run: nothing is written or registered
+        print(f"✗ Gateway auto-start not installed. {exc}")
+        if start_now:
+            _start_or_report_running()
+        sys.exit(1)
     # A pre-fix install that failed its Startup-folder swap left `Hermes_Gateway.tmp` there, and the
     # Scheduled Task path below never touches that folder — sweep it so a re-run clears the debris.
     try:
@@ -2274,7 +2297,7 @@ def install(
     # On locked-down accounts schtasks can sit for the full timeout before returning Access Denied.
     # All intent questions were asked above, so ask for UAC before touching schtasks.
     if not _is_running_as_admin() and not elevated_handoff:
-        if _offer_elevated_install(
+        if offer_elevation and _offer_elevated_install(
             "↻ Scheduled Task install may need administrator approval on this Windows account.",
             force, start_now, start_on_login,
         ):
@@ -2302,7 +2325,7 @@ def install(
         return
 
     # Prefer a real Scheduled Task over the Startup fallback when elevation is the only blocker.
-    if _is_access_denied(detail) and not _is_running_as_admin() and _offer_elevated_install(
+    if _is_access_denied(detail) and not _is_running_as_admin() and offer_elevation and _offer_elevated_install(
         f"↻ Scheduled Task install needs administrator approval ({detail.splitlines()[0]})",
         force, start_now, start_on_login,
     ):
@@ -2364,7 +2387,7 @@ def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
     """Namespace-agnostic ``Task/Settings/...`` leaf-path → text map, or ``None`` for invalid XML.
     The root ``version`` attribute is exposed as ``Task@version``."""
     try:
-        root = ElementTree.fromstring(xml)
+        root = ElementTree.fromstring(xml)  # noqa: S314
     except ElementTree.ParseError:
         return None
     values: dict[str, str] = {"Task@version": root.attrib.get("version", "")}

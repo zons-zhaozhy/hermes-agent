@@ -580,7 +580,7 @@ def gateway_lifecycle_block(
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
-    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 
@@ -787,7 +787,7 @@ def _approval_identity(command: str) -> tuple:
     key/description (what session/permanent approvals are stored under), the sudo-stdin floor,
     runtime self-delete, the user's deny rules and the permanent allowlist."""
     from agent.runtime_self_protection import command_deletes_runtime
-    from tools.approval import _command_matches_permanent_allowlist, _match_user_deny_rule
+    from approval.floors import _command_matches_permanent_allowlist, _match_user_deny_rule
     from tools.approval_detection import (
         _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete)
     return (
@@ -822,7 +822,7 @@ def gateway_lifecycle_block(
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- tools retains its lazy starts to avoid import cycles
     from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 

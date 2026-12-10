@@ -20,6 +20,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
+from hermes_cli.gate_plane import GATE_EVIDENCE_HOOKS, GateStatus, result_status
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -982,13 +983,29 @@ _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {
     "pre_tool_call", "pre_tool_batch", "pre_llm_call", "pre_verify",
 }
 
-def _policy_error_block_directive(hook_name: str, cb: Callable, exc: BaseException) -> dict[str, str]:
-    """Block directive for a fail-closed hook whose callback raised: names the callback and the
-    error (truncated — a hook that embeds tool args in its exception must not grow the tool
-    result) so the operator can tell a crashing guard from a slow one."""
-    callback_name = getattr(cb, "__name__", repr(cb))
-    return {"action": "block",
-            "message": f"{hook_name} plugin callback {callback_name} raised {type(exc).__name__}: {str(exc)[:200]}"}
+def _policy_error_block_directive(
+    hook_name: str, cb: Callable, exc: BaseException, owner: Optional[str] = None
+) -> dict[str, str]:
+    """Block directive for a fail-closed hook whose callback raised: names the callback, owning
+    plugin (when tracked), and error (truncated — a hook that embeds tool args in its exception
+    must not grow the tool result) so the operator can tell a crashing guard from a slow one.
+
+    Contract:
+      Preconditions: ``hook_name`` names a fail-closed hook, ``cb`` is its
+        callback, and ``exc`` is the exception it raised.
+      Postconditions: returns a block directive naming the callback, optional
+        owner, exception type, and an exception-message prefix capped at 200
+        characters; the exception is not re-raised.
+    """
+    callback_name = _hook_callback_name(cb)
+    plugin_part = f" (plugin '{owner}')" if owner else ""
+    return {
+        "action": "block",
+        "message": (
+            f"{hook_name} plugin callback {callback_name}{plugin_part} "
+            f"raised {type(exc).__name__}: {str(exc)[:200]}"
+        ),
+    }
 
 _HOOK_SKIPPED = object()
 

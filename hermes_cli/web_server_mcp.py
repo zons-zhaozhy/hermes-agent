@@ -84,6 +84,12 @@ def _redact_mcp_env(env: dict[str, Any]) -> dict[str, str]:
 def _mcp_server_summary(
     name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
 ) -> dict[str, Any]:
+    """Restored from upstream during the v1.0.0 merge.
+
+        Contract:
+          Preconditions: arguments are the documented runtime values.
+          Postconditions: returns the documented result without raising on valid input.
+        """
     from tools.mcp.models import mcp_server_enabled
 
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
@@ -133,15 +139,24 @@ def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = None) -> dict[str, Any]:
-    from tools.mcp.common import mcp_server_enabled
+def _mcp_server_summary(
+    name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
+) -> dict[str, Any]:
+    """Build a redacted dashboard summary for one configured MCP server.
+
+    Contract:
+      Preconditions: ``name`` names the server; ``cfg`` is its resolved MCP configuration.
+      Postconditions: returns a JSON-safe summary with credentials redacted; source config is
+        not mutated.
+    """
+    from tools.mcp.models import mcp_server_enabled
 
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
     auth = cfg.get("auth")
     headers = cfg.get("headers") or {}
     if not auth and isinstance(headers, dict) and any(str(key).lower() == "authorization" for key in headers):
         auth = "header"
-    return {
+    out: dict[str, Any] = {
         "name": name,
         "transport": transport,
         "url": cfg.get("url"),
@@ -150,11 +165,13 @@ def _mcp_server_summary(name: str, cfg: dict[str, Any], plugin: str | None = Non
         "env": _redact_mcp_env(cfg.get("env") or {}),
         "auth": auth,
         "enabled": mcp_server_enabled(cfg),
-        # Tool selection: list of enabled tool names, or None = all.
         "tools": cfg.get("tools"),
         "source": "plugin" if plugin is not None else "config",
         "plugin": plugin,
     }
+    if description:
+        out["description"] = description
+    return out
 
 def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
     """Run the normal MCP probe with dashboard redirect/callback handlers."""

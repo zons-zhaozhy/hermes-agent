@@ -83,7 +83,7 @@ def judge_user_side(message: str) -> dict[str, Optional[bool]]:
       Postconditions: 返回 dict 恰含两键（True/False/None）；绝不 raise
     """
     assert message, "message must be non-empty"
-    h = hashlib.sha1(message.encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha1(message.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     if h in _USER_SIDE_CACHE:
         return _USER_SIDE_CACHE[h]
     result = llm_judge_multi(
@@ -156,7 +156,7 @@ def _record_face_slap(message: str, sid: str) -> None:
         from hermes_constants import get_hermes_home
 
         db = get_hermes_home() / "outcomes.db"
-        h = hashlib.sha1(message.encode("utf-8")).hexdigest()[:16]
+        h = hashlib.sha1(message.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         conn = sqlite3.connect(str(db), timeout=5)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -200,7 +200,7 @@ def on_pre_llm_call(**kwargs) -> Optional[dict[str, Any]]:
             return None
         if int(st.get("judge_calls", 0)) >= _MAX_JUDGE_CALLS:
             return None
-        h = hashlib.sha1(user_message.encode("utf-8")).hexdigest()[:16]
+        h = hashlib.sha1(user_message.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         seen = st.get("seen")
         if not isinstance(seen, set):
             seen = set()

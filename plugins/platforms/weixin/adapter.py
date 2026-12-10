@@ -700,7 +700,7 @@ async def _fetch_qr(session: aiohttp.ClientSession, bot_type: str) -> tuple[str,
 def _print_qr(qrcode_value: str, qrcode_url: str, *, report_render_error: bool) -> None:
     """Print the QR URL + ASCII render; WeChat must scan the liteapp URL (``qrcode_img_content``), not the bare hex token."""
     if qrcode_url:
-        print(qrcode_url)
+        print(qrcode_url)  # console-ok: QR login output
     try:
         import qrcode
         qr = qrcode.QRCode()
@@ -709,7 +709,7 @@ def _print_qr(qrcode_value: str, qrcode_url: str, *, report_render_error: bool) 
         qr.print_ascii(invert=True)
     except Exception as _qr_exc:
         if report_render_error:
-            print(f"（终端二维码渲染失败: {_qr_exc}，请直接打开上面的二维码链接）")
+            print(f"（终端二维码渲染失败: {_qr_exc}，请直接打开上面的二维码链接）")  # console-ok: QR login output
 
 
 async def qr_login(hermes_home: str, *, bot_type: str = "3", timeout_seconds: int = 480) -> Optional[dict[str, str]]:
@@ -724,7 +724,7 @@ async def qr_login(hermes_home: str, *, bot_type: str = "3", timeout_seconds: in
         if not qrcode_value:
             logger.error("weixin: QR response missing qrcode")
             return None
-        print("\n请使用微信扫描以下二维码：")
+        print("\n请使用微信扫描以下二维码：")  # console-ok: QR login output
         _print_qr(qrcode_value, qrcode_url, report_render_error=True)
         deadline = time.monotonic() + timeout_seconds
         current_base_url, refresh_count = ILINK_BASE_URL, 0
@@ -738,17 +738,17 @@ async def qr_login(hermes_home: str, *, bot_type: str = "3", timeout_seconds: in
                 continue
             status = str(status_resp.get("status") or "wait")
             if status == "wait":
-                print(".", end="", flush=True)
+                print(".", end="", flush=True)  # console-ok: QR login progress
             elif status == "scaned":
-                print("\n已扫码，请在微信里确认...")
+                print("\n已扫码，请在微信里确认...")  # console-ok: QR login guidance
             elif status == "scaned_but_redirect" and status_resp.get("redirect_host"):
                 current_base_url = f"https://{status_resp['redirect_host']}"
             elif status == "expired":
                 refresh_count += 1
                 if refresh_count > 3:
-                    print("\n二维码多次过期，请重新执行登录。")
+                    print("\n二维码多次过期，请重新执行登录。")  # console-ok: QR login guidance
                     return None
-                print(f"\n二维码已过期，正在刷新... ({refresh_count}/3)")
+                print(f"\n二维码已过期，正在刷新... ({refresh_count}/3)")  # console-ok: QR login progress
                 try:
                     qrcode_value, qrcode_url = await _fetch_qr(session, bot_type)
                     _print_qr(qrcode_value, qrcode_url, report_render_error=False)
@@ -763,10 +763,10 @@ async def qr_login(hermes_home: str, *, bot_type: str = "3", timeout_seconds: in
                     logger.error("weixin: QR confirmed but credential payload was incomplete")
                     return None
                 save_weixin_account(hermes_home, **creds)
-                print(f"\n微信连接成功，account_id={creds['account_id']}")
+                print(f"\n微信连接成功，account_id={creds['account_id']}")  # console-ok: QR login result
                 return creds
             await asyncio.sleep(1)
-        print("\n微信登录超时。")
+        print("\n微信登录超时。")  # console-ok: QR login result
         return None
 
 
@@ -1023,7 +1023,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         # Secondary content-fingerprint dedup: upstream re-sends identical text under new message_ids.
         item_list = message.get("item_list") or []
         text = _extract_text(item_list)
-        if text and self._dedup.is_duplicate(f"content:{sender_id}:{hashlib.md5(text.encode()).hexdigest()}"):
+        if text and self._dedup.is_duplicate(f"content:{sender_id}:{hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()}"):
             logger.debug("[%s] Content-dedup: skipping duplicate message from %s", self.name, sender_id)
             return
         chat_type, effective_chat_id = _guess_chat_type(message, self._account_id)
@@ -1420,7 +1420,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         plaintext = Path(path).read_bytes()
         media_type, item_builder = self._outbound_media_builder(path, force_file_attachment=force_file_attachment)
         filekey, aes_key = secrets.token_hex(16), secrets.token_bytes(16)
-        rawsize, rawfilemd5 = len(plaintext), hashlib.md5(plaintext).hexdigest()
+        rawsize, rawfilemd5 = len(plaintext), hashlib.md5(plaintext, usedforsecurity=False).hexdigest()
         upload_response = await _get_upload_url(
             self._send_session, base_url=self._base_url, token=self._token, to_user_id=chat_id, media_type=media_type, filekey=filekey,
             rawsize=rawsize, rawfilemd5=rawfilemd5, filesize=((rawsize + 16) // 16) * 16, aeskey_hex=aes_key.hex())
@@ -1594,7 +1594,7 @@ def interactive_setup() -> None:
         confirm_reconfigure, offer_home_channel, print_setup_header, prompt_csv, save_env_values)
 
     print_setup_header("💬 Weixin / WeChat")
-    print()
+    print()  # console-ok: setup wizard layout
     gw._print_info_lines(
         "  1. Hermes will open Tencent iLink QR login in this terminal.",
         "  2. Use WeChat to scan and confirm the QR code.",
@@ -1607,14 +1607,14 @@ def interactive_setup() -> None:
         gw.print_error("  Missing dependencies: Weixin needs aiohttp and cryptography.")
         gw.print_info("  Install them, then rerun `hermes gateway setup`.")
         return
-    print()
+    print()  # console-ok: setup wizard layout
     if not gw.prompt_yes_no("  Start QR login now?", True):
         gw.print_info("  Cancelled.")
         return
     try:
         credentials = gw.asyncio.run(qr_login(str(gw.get_hermes_home())))
     except KeyboardInterrupt:
-        print()
+        print()  # console-ok: setup wizard cancellation layout
         gw.print_warning("  Weixin setup cancelled.")
         return
     except Exception as exc:  # health: allow BLE001 -- interactive wizard: any QR-login failure is shown and setup stops
@@ -1632,7 +1632,7 @@ def interactive_setup() -> None:
         gw.save_env_value("WEIXIN_BASE_URL", credentials.get("base_url", ""))
     gw.save_env_value("WEIXIN_CDN_BASE_URL", gw.get_env_value("WEIXIN_CDN_BASE_URL") or WEIXIN_CDN_BASE_URL)
 
-    print()
+    print()  # console-ok: setup wizard layout
     access_choices = [
         "Use DM pairing approval (recommended)", "Allow all direct messages", "Only allow listed user IDs",
         "Disable direct messages",
@@ -1649,7 +1649,7 @@ def interactive_setup() -> None:
         if access_idx == 0:
             gw.print_info("  Unknown DM users can request access and you approve them with `hermes pairing approve`.")
 
-    print()
+    print()  # console-ok: setup wizard layout
     gw._print_info_lines(*_WEIXIN_GROUP_NOTE)
     group_choices = ["Disable group chats (recommended)", "Allow all group chats", "Only allow listed group chat IDs"]
     group_idx = gw.prompt_choice("  How should group chats be handled?", group_choices, 0)
@@ -1665,9 +1665,9 @@ def interactive_setup() -> None:
         gw.print_success("  Group allowlist saved (only takes effect if iLink delivers group events).")
 
     if user_id:
-        print()
+        print()  # console-ok: setup wizard layout
         offer_home_channel("WEIXIN_HOME_CHANNEL", user_id, "your Weixin user ID")
-    print()
+    print()  # console-ok: setup wizard layout
     gw.print_success("Weixin configured!")
     gw.print_info(f"  Account ID: {account_id}")
     if user_id:

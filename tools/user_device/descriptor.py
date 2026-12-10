@@ -16,7 +16,7 @@ from hermes_platform.host.summary import os_label
 from terminal_backends.config import _tenv
 
 # Tools whose schema gains ``device`` and whose ``device="user"`` call runs on the user's computer.
-DEVICE_TOOL_NAMES = ("terminal", "read_file", "write_file", "patch", "search_files")
+DEVICE_TOOL_NAMES = ("terminal", "read_file", "write_file", "patch", "search_files")  # tools-ok: device wire schema
 
 # What the agent's tools and prompt are built from; a change of any of these rebuilds the agent.
 _FINGERPRINT_FIELDS = ("device_id", "os", "os_version", "arch", "hostname", "username", "home", "shell",
