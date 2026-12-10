@@ -1490,6 +1490,7 @@ def _canonical_target(monkeypatch, *targets: Path) -> _FakeAuthority:
     monkeypatch.setattr(live, "authority_delivery", authority)
     return authority
 
+@pytest.mark.parametrize("lookup", ["not_ready", "no_owner"])
 def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeypatch, lookup):
     """No canonical target, found BEFORE any intent is pinned: nothing was admitted, so the sender
     gets a definite, resendable ``runtime_unavailable`` refusal (never the ambiguous "do not
@@ -1575,6 +1576,7 @@ def _admitted_live_dm(tmp_path, monkeypatch, delivery_id):
     monkeypatch.setattr(live, "_POLL_SECONDS", 0.01)
     return live, authority, record
 
+@pytest.mark.platforms("windows")
 def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
     """Native runner paths must survive the Git Bash process boundary.
 

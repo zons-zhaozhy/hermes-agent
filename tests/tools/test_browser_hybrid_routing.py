@@ -186,6 +186,7 @@ class TestCleanupHybridSessions:
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture(autouse=True)
 def _reset_routing_state(monkeypatch):
     """Clear module-level caches so each test starts clean."""
     monkeypatch.setattr(bs, "_active_sessions", {})

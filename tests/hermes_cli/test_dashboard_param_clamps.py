@@ -71,6 +71,7 @@ class TestAnalyticsDaysClamps:
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "clamp-test-token")

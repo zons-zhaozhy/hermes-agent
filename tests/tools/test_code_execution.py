@@ -1124,6 +1124,7 @@ class TestHermesToolsGeneration(unittest.TestCase):
         for tool in SANDBOX_ALLOWED_TOOLS:
             self.assertIn(f"def {tool}(", src)
 
+@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestExecuteCode(unittest.TestCase):
     """Integration tests using the mock dispatcher."""
 
@@ -1292,6 +1293,7 @@ except ValueError as e:
         self.assertEqual(result["status"], "success")
         self.assertIn("caught: nope", result["output"])
 
+@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestEnvVarFiltering(unittest.TestCase):
     """Verify that execute_code filters environment variables correctly.
 
@@ -1476,6 +1478,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         self.assertEqual(result["status"], "success", msg=result)
         self.assertIn("mock output for: echo hi", result["output"])
 
+@unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
 class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""

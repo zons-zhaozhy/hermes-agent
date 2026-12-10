@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- model-cooldown kinds: per-model cooldown kind and transient strikes on the pool row
 """Persistent multi-credential pool for same-provider failover."""
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_si
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
+    SINGLE_USE_REFRESH_POOL_PROVIDERS,
     _auth_store_lock,
     _codex_access_token_is_expiring,
     _decode_jwt_claims,
@@ -45,6 +47,8 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _load_provider_state_with_source,
+    _resolve_kimi_base_url,
+    _resolve_zai_base_url,
     resolve_provider_base_url,
     _same_path,
     _save_auth_store,
@@ -103,7 +107,9 @@ _TERMINAL_AUTH_REASONS = frozenset({
 # single-use pair but the replacement never reached its authoritative store, so
 # the pre-rotation token still on disk is already spent. Kept out of
 # _TERMINAL_AUTH_REASONS (upstream 401 reasons) and handled explicitly.
-CREDENTIAL_PERSIST_FAILED_REASON = "credential_persist_failed"
+PERSIST_FAILED_REASON = "credential_persist_failed"
+# Legacy public name kept for callers; this is a reason code, not a credential.
+CREDENTIAL_PERSIST_FAILED_REASON = PERSIST_FAILED_REASON
 
 # DEAD ``manual:*`` entries are pruned after this quiet window — they have no
 # singleton to re-seed from and the user can re-add via ``hermes auth add``.
@@ -2891,6 +2897,7 @@ _EXTRA_KEYS = frozenset({
     "failure_reason",
 })
 
+@dataclass
 class PooledCredential:
     provider: str
     id: str
@@ -2917,11 +2924,11 @@ class PooledCredential:
     agent_key: Optional[str] = None
     agent_key_expires_at: Optional[str] = None
     request_count: int = 0
-    # A provider may rate-limit one model while the same credential remains
-    # usable for its sibling models.  Keep that observation separate from the
-    # credential-wide status used for auth and billing failures.
+    # Per-model cooldowns, apart from the credential-wide status auth and billing failures set, and each one's
+    # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
-    extra: dict[str, Any] = None  # type: ignore[assignment]
+    model_cooldown_kinds: Optional[dict[str, str]] = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.extra is None:
@@ -3021,6 +3028,8 @@ def _exhausted_ttl(
     *,
     sole_credential: bool = False,
     failure_reason: Optional[str] = None,
+    cooldown_kind: Optional[str] = None,
+    transient_strikes: Any = None,
 ) -> int:
     """Return cooldown seconds based on the HTTP status that caused exhaustion.
 
@@ -3034,9 +3043,16 @@ def _exhausted_ttl(
     bench regardless of status; 402 is billing by definition.
     Unverified billing (#82154) gets the short cooldown regardless of pool
     size (the credential may be healthy), unless the status is a true 402.
+
+    *cooldown_kind* ``transient`` (a throttle that named no reset) backs off by repeat count
+    (*transient_strikes*) instead of the hour, still capped for a sole credential; ``quota`` keeps
+    the hour. A kindless row (written before kinds were recorded) keeps the status table.
     """
     if error_code == 401:
         return EXHAUSTED_TTL_401_SECONDS
+    if cooldown_kind == COOLDOWN_KIND_TRANSIENT:
+        brief = transient_bench_seconds(transient_strikes)
+        return min(brief, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) if sole_credential else brief
     base = EXHAUSTED_TTL_429_SECONDS if error_code == 429 else EXHAUSTED_TTL_DEFAULT_SECONDS
     if failure_reason == FAILURE_REASON_BILLING_UNVERIFIED and error_code != 402:
         return min(base, EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)

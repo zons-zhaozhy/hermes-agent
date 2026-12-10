@@ -1023,7 +1023,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         # Secondary content-fingerprint dedup: upstream re-sends identical text under new message_ids.
         item_list = message.get("item_list") or []
         text = _extract_text(item_list)
-        if text and self._dedup.is_duplicate(f"content:{sender_id}:{hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()}"):
+        if text and self._dedup.is_duplicate(f"content:{sender_id}:{hashlib.md5(text.encode()).hexdigest()}"):  # noqa: S324
             logger.debug("[%s] Content-dedup: skipping duplicate message from %s", self.name, sender_id)
             return
         chat_type, effective_chat_id = _guess_chat_type(message, self._account_id)
@@ -1287,11 +1287,15 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
                 exc,
                 env_proxy_for_redaction(self._base_url, self._cdn_base_url, trust_env=gateway_trust_env()),
             ) or str(exc)
-            logger.error("[%s] send failed to=%s: %s", self.name, _safe_id(chat_id), shown)
+            not_ready = str(exc).startswith("iLink sendmessage session not ready")
+            if not_ready:
+                logger.warning("[%s] send deferred to=%s: %s", self.name, _safe_id(chat_id), shown)
+            else:
+                logger.error("[%s] send failed to=%s: %s", self.name, _safe_id(chat_id), shown)
             # 本 fork：确定性协议拒绝（对端会话过期，iLink 拒绝 bot 主动发）→ 暂存文本，等对方下一条
             # 入站消息冲刷。flush 路径自身传 park_on_not_ready=False，它靠 requeue_failed 负责重排，
             # 这里再 park 会让同一段文本入队两次。
-            if park_on_not_ready and str(exc).startswith("iLink sendmessage session not ready") and final_content.strip():
+            if park_on_not_ready and not_ready and final_content.strip():
                 parked = await self._pending_store.enqueue(self._account_id, chat_id, final_content.strip())
                 logger.warning("[%s] session not ready; parked text for %s for inbound flush (queue_ok=%s)",
                                self.name, _safe_id(chat_id), parked)
@@ -1420,7 +1424,7 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
         plaintext = Path(path).read_bytes()
         media_type, item_builder = self._outbound_media_builder(path, force_file_attachment=force_file_attachment)
         filekey, aes_key = secrets.token_hex(16), secrets.token_bytes(16)
-        rawsize, rawfilemd5 = len(plaintext), hashlib.md5(plaintext, usedforsecurity=False).hexdigest()
+        rawsize, rawfilemd5 = len(plaintext), hashlib.md5(plaintext).hexdigest()  # noqa: S324
         upload_response = await _get_upload_url(
             self._send_session, base_url=self._base_url, token=self._token, to_user_id=chat_id, media_type=media_type, filekey=filekey,
             rawsize=rawsize, rawfilemd5=rawfilemd5, filesize=((rawsize + 16) // 16) * 16, aeskey_hex=aes_key.hex())

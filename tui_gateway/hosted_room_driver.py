@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- one hashlib import
 """Runtime adapter for gateway-owned hosted room turns.
 
 The durable state machine lives in :mod:`gateway.hosted_room_driver`; this module owns the
@@ -9,6 +10,7 @@ sessions reuse ``Group: <room_id>`` so a local-to-hosted migration keeps one tra
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time

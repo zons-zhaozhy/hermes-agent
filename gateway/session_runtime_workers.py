@@ -377,10 +377,7 @@ async def join_authority_work(authority, timeout):
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def managed_worker_units(authority):
-    """One ``active_work`` entry per live managed worker of *authority*: its session and its own process."""
-    return [{'kind': 'managed', 'session': sid, 'pid': (worker.worker or (worker.process.pid,))[0]}
-            for sid, worker in list(getattr(authority, '_managed_workers', {}).items()) if not worker.closed.is_set()]
+
 
 def uncounted_runtime_work_units(runner):
     """One ``active_work`` entry per unit ``uncounted_runtime_work`` counts, each naming the real

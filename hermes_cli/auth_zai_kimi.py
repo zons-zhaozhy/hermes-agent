@@ -16,6 +16,25 @@ from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("hermes_cli.auth")
 
+# "sk-kimi-" keys only work on api.kimi.com/coding; legacy moonshot keys use the old default.
+KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
+
+
+def _resolve_kimi_base_url(api_key: str, default_url: str, env_override: str) -> str:
+    """Kimi base URL from the key prefix; an explicit KIMI_BASE_URL always wins.
+
+    Contract:
+      Preconditions: api_key, default_url and env_override are strings.
+      Postconditions: returns env_override when set, else the Kimi Code URL for
+        ``sk-kimi-`` keys, else default_url.
+    """
+    if env_override:
+        return env_override
+    if api_key and api_key.startswith("sk-kimi-"):
+        return KIMI_CODE_BASE_URL
+    return default_url
+
+
 # In-process negative cache for Z.AI endpoint detection, keyed by key hash: a failed probe is not
 # retried for this long (a success persists to auth.json instead).
 _ZAI_PROBE_FAILURE_TTL_SECONDS = 300
@@ -204,3 +223,34 @@ def _zai_probe_and_persist(api_key: str, key_hash: str, flight: str, fallback: s
     _zai_probe_outcomes[flight] = (time.monotonic(), detected["base_url"])
     logger.info("Z.AI: auto-detected endpoint %s (%s)", detected["label"], detected["base_url"])
     return detected["base_url"]
+
+
+def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> str:
+    """Z.AI base URL by cached endpoint detection; an explicit GLM_BASE_URL always wins.
+
+    Contract:
+      Preconditions: api_key, default_url and env_override are strings.
+      Postconditions: returns env_override when set, default_url without a key,
+        else the cached or detected Z.AI endpoint.
+    """
+    if env_override:
+        return env_override
+    if not api_key:
+        return default_url
+    return detect_cached_zai_base_url(api_key, default_url)
+
+
+def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:
+    """Return the OpenAI-compatible LM Studio runtime base URL.
+
+    Contract:
+      Preconditions: base_url is a string.
+      Postconditions: the returned URL ends in ``/v1`` and has no duplicate
+        ``/api`` or ``/v1`` suffix.
+    """
+    root = str(base_url or "").strip().rstrip("/")
+    for suffix in ("/api/v1", "/api", "/v1"):
+        if root.endswith(suffix):
+            root = root[: -len(suffix)].rstrip("/")
+            break
+    return (root or "http://127.0.0.1:1234") + "/v1"

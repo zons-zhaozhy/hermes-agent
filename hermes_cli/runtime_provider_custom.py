@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str

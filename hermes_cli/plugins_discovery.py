@@ -337,17 +337,18 @@ def plugins_in_both_lists() -> list[str]:
     config read and name matching (path key, bare leaf, manifest name)."""
     winners = resolve_manifest_winners(collect_directory_manifests())
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    return [key for key, manifest in winners.items() if gate_manifest(manifest, disabled, enabled).error == IN_BOTH_LISTS]
+    return [key for key, manifest in winners.items()
+            if gate_manifest(manifest, disabled, enabled, frozenset(winners)).error == IN_BOTH_LISTS]
 
 def gate_manifest(
-    manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]]
+    manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
 ) -> ManifestGate:
     """Decide how one winning manifest is handled. Gate order matters: legacy relay refusal, explicit disable,
     category-owned kinds (exclusive / model-provider), bundled auto-loads (backend now, platform deferred),
     then ``plugins.enabled`` opt-in (path-derived key or legacy bare name)."""
     lookup_key = manifest_key(manifest)
     # Key, manifest name and a left-core plugin's bundled keys: the one rule every list reader shares.
-    names = manifest_identity(manifest)
+    names = keyed_identity(lookup_key, manifest.name, keys)
 
     def _placeholder(error: Optional[str], level: int, message: str, *args, enabled: bool = False) -> ManifestGate:
         return ManifestGate("placeholder", enabled=enabled, error=error, log=(level, message, lookup_key, *args))

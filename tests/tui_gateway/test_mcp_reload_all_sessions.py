@@ -15,8 +15,8 @@ import pytest
 import hermes_constants
 from agent.secret_scope import current_secret_scope
 from tools import mcp_tool_agent as _mcp_agent
-from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import lifecycle as _mcp_lifecycle
+from tools.mcp import manager as _mcp_discovery
+from tools.mcp import runtime as _mcp_lifecycle
 import tui_gateway.server as srv
 
 

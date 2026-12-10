@@ -78,7 +78,7 @@ async def test_a_refused_head_triggers_no_editor_mcp_probe(tmp_path, monkeypatch
 
 @pytest.fixture
 def mcp_loop():
-    from tools.mcp import loop as mcp_tool_loop
+    from tools.mcp import runtime as mcp_tool_loop
     mcp_tool_loop._ensure_mcp_loop()
     yield
     mcp_tool_loop._stop_mcp_loop()
@@ -88,8 +88,8 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
     """Two held servers that never answer cost one bound, not one each: each list only gets past
     its rendezvous while the other's is in flight too."""
     from gateway import session_local_mcp
-    from tools.mcp import client as mcp_tool
-    from tools.mcp.scope import _server_key
+    from tools.mcp import models as mcp_tool
+    from tools.mcp.models import _server_key
     bound = 2
     monkeypatch.setattr(session_local_mcp, '_RELIST_TIMEOUT', bound)
     scope, names = 'editor-session:slow', {0: 'editor_a', 1: 'editor_b'}
@@ -104,7 +104,7 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
         return SimpleNamespace(name=names[i], _rpc_lock=asyncio.Lock(), _tools=[],
                                session=SimpleNamespace(list_tools=list_tools))
     for i, name in names.items():
-        monkeypatch.setitem(mcp_tool._servers, _server_key(name, scope), server(i))
+        monkeypatch.setitem(mcp_tool._store.servers, _server_key(name, scope), server(i))
     began = time.monotonic()
     assert session_local_mcp._live_tools_changed(scope, names) is False  # unanswered counts as unchanged
     elapsed = time.monotonic() - began

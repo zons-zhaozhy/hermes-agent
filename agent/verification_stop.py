@@ -191,6 +191,11 @@ def build_verify_on_stop_nudge(
             + ", ".join(f"`{cmd}`" for cmd in verify_commands[:3])
             + (", ..." if len(verify_commands) > 3 else "")
             + "），读清楚失败在哪里，修好代码，再说明哪些通过了。"
+            "登记的命令按仓库根目录的清单识别，改的文件可能不在它的覆盖范围"
+            "（例如 Java 仓库里另一种语言的子项目）：那就跑该子项目自己的测试命令，"
+            "在汇报里写明用的是哪条命令、登记的命令为什么不覆盖，"
+            "不要为了让这条提示消失去跑与改动无关的命令。"
+            f"这条提示最多提示 {max_attempts} 次，之后不再出现。"
         )
         if has_recipe:
             command_instruction += (

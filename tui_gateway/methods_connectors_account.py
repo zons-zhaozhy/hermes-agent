@@ -239,29 +239,19 @@ def _(rid, _params):
     unavailable_message="Connector policy is unavailable.",
 )
 def _(rid, request):
-    from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
+    from tools.connectors.gateway.errors import GatewayUnavailable
     from tools.connectors.portal.client import PortalConnectorClient
-    from tools.connectors.portal.policy import InvalidMemberPolicy, compose_connector_write, compose_tools_write
-    from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorPolicySetResult, ToolsChange
+    from tools.connectors.portal.errors import InvalidConnectorSlug
+    from tools.connectors.portal.tools_cache import read_tools
+    from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorToolsResult
 
+    client = PortalConnectorClient()
+    client.require_authentication()
     try:
-        client = PortalConnectorClient()
-        client.require_authentication()
-        policy = client.policy()
-        member = next((layer.body for layer in policy.layers if layer.kind == "member"), None)
-        compose = compose_tools_write if isinstance(request.change, ToolsChange) else compose_connector_write
-        body = compose(member, request.change)
-        body["expectedRevision"] = request.expected_revision
-        result = client.set_policy(body)
-    except GatewayAuthError as exc:
-        return _connector_rpc_error(rid, *_policy_auth_error(exc, ConnectorErrorReason))
-    except InvalidMemberPolicy:
-        return _connector_rpc_error(rid, 4000, ConnectorErrorReason.invalid_policy, "Connector policy change is invalid.")
-    except ToolGatewayError as exc:
-        return _connector_rpc_error(rid, *_policy_error(exc, ConnectorErrorReason))
-    return _ok(rid, ConnectorPolicySetResult(
-        revision=result.revision, effective=_contract_policy_effective(result.effective)
-    ).model_dump(mode="json"))
+        listing = read_tools(request.slug, client=client, refresh=request.refresh)
+    except (InvalidConnectorSlug, GatewayUnavailable):
+        return _connector_rpc_error(rid, 4041, ConnectorErrorReason.connector_not_found, "Connector not found.")
+    return _ok(rid, ConnectorToolsResult.model_validate(listing, from_attributes=True).model_dump(mode="json"))
 
 
 def _policy_rule_fields(body):

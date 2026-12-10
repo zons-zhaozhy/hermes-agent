@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- refresh scope: widened refresh with the invalid_scope fallback and HTTP 429 handling
 """Nous Portal OAuth: device-code login, refresh, shared-store mirroring, JWT selection, status.
 
 Split out of ``hermes_cli/auth.py``; origin helpers are imported lazily inside each function
@@ -2115,11 +2116,17 @@ def _read_shared_nous_state() -> Optional[dict[str, Any]]:
 
 def _refresh_access_token(
     *, client: httpx.Client, portal_base_url: str, client_id: str, refresh_token: str,
+    scope: Optional[str] = None,
 ) -> dict[str, Any]:
     response = client.post(
         f"{portal_base_url}/api/oauth/token",
         headers={"x-nous-refresh-token": refresh_token},
-        data={"grant_type": "refresh_token", "client_id": client_id})
+        data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {})})
+    if scope and response.status_code == 400 and _oauth_error_code(response) == "invalid_scope":
+        # A Portal that will not widen a refresh (RFC 6749 §6) refuses the scope without redeeming
+        # the token: refresh as before; the login keeps the scope it has.
+        return _refresh_access_token(
+            client=client, portal_base_url=portal_base_url, client_id=client_id, refresh_token=refresh_token)
     if response.status_code == 200:
         payload = response.json()
         if "access_token" not in payload:
@@ -2140,6 +2147,12 @@ def _refresh_access_token(
             f"Nous Portal's edge firewall challenged the token refresh (HTTP {response.status_code}, "
             f"x-vercel-mitigated={mitigated}). Credentials kept; try again shortly.",
             provider="nous", code="upstream_blocked", retryable=True,
+            retry_after=parse_retry_after_seconds(response.headers))
+    if response.status_code == 429:
+        from agent.retry_utils import parse_retry_after_seconds
+        raise AuthError(
+            "Nous Portal rate-limited the token refresh (HTTP 429). Credentials kept; try again shortly.",
+            provider="nous", code=MODEL_RATE_LIMITED_CODE, retryable=True,
             retry_after=parse_retry_after_seconds(response.headers))
     from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
     try:

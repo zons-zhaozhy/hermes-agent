@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- status identity: the one import of canonical_hermes_home, same_hermes_home
 """Gateway runtime status helpers: PID/lock/marker files under ``{HERMES_HOME}`` (one set per
 home/profile) that tell whether the gateway daemon is running."""
 
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
+from gateway.status_identity import canonical_hermes_home, same_hermes_home
 from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
 from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home

@@ -290,6 +290,7 @@ def _toolset_names(raw_config: dict[str, Any]) -> str:
     parts = known + ([f"+{custom} custom"] if custom else [])
     return ", ".join(parts) or "none"
 
+@functools.lru_cache(maxsize=512)
 def _resolve_module(name: str) -> tuple[str, Path | None] | None:
     """(longest real module prefix of ``name``, its source file when the whole name resolved).
     Located on disk only: a log-derived name is never imported, so no module code runs."""

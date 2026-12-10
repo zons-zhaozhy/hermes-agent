@@ -1,9 +1,5 @@
 name: nexus
 repo: https://github.com/Neboy72/nexus-memory
-sha: 5741b25e42098ed039efe366bc88ab347e064eb7
-subdir: plugins/memory/nexus
-version: "0.22.81"
-=======
 sha: 716fdbede38d225dd1c5a894612fcd2feeeec1f8
 subdir: plugins/memory/nexus
 version: "0.22.83"

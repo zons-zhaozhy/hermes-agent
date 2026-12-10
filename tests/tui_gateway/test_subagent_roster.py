@@ -199,6 +199,7 @@ def test_register_child_requires_explicit_ownership_and_survives_derivation_erro
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture()
 def roster(monkeypatch, tmp_path):
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session

@@ -37,9 +37,11 @@ from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_loc
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
-    ZAI_ENDPOINTS, detect_zai_endpoint)
+    KIMI_CODE_BASE_URL, ZAI_ENDPOINTS, _normalize_lmstudio_runtime_base_url, _resolve_kimi_base_url,
+    _resolve_zai_base_url, detect_zai_endpoint)
 from hermes_cli.auth_declared_providers import (
-    provider_env_base_url, resolve_declared_api_key_provider, resolve_provider_base_url)
+    default_api_key_base_url, provider_env_base_url, resolve_declared_api_key_provider,
+    resolve_provider_base_url)
 from hermes_cli.auth_model_picker import (
     _prompt_model_selection, _save_model_choice)
 from hermes_cli.auth_device_flow import (
@@ -2472,6 +2474,7 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
     ("vertex", "Google Vertex AI", "", (), "", "vertex"),
     ("azure-foundry", "Azure Foundry", "", ("AZURE_FOUNDRY_API_KEY",), "AZURE_FOUNDRY_BASE_URL"))
 
+@contextmanager
 def _file_lock(
     lock_path: Path, holder: threading.local, timeout_seconds: float, timeout_message: str):
     """Cross-process advisory flock helper, reentrant per-thread via ``holder.depth``.
@@ -2531,19 +2534,7 @@ def _file_lock(
                 except OSError:
                     pass
 
-def _auth_store_lock(
-    timeout_seconds: float = AUTH_LOCK_TIMEOUT_SECONDS, *, target_path: Optional[Path] = None):
-    """Cross-process advisory lock for one auth.json read/write transaction.
 
-    ``target_path`` is required for profile-to-global write-throughs: each path has its own
-    reentrancy tracker and kernel lock. Lock ordering invariant: ``_auth_store_lock`` FIRST (outer),
-    ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
-    auth_path = target_path if target_path is not None else _auth_file_path()
-    lock_path = auth_path.with_suffix(".lock")
-    with _file_lock(
-        lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
-        f"Timed out waiting for auth store lock ({lock_path})"):
-        yield
 
 def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     auth_file = auth_file or _auth_file_path()
@@ -2626,91 +2617,7 @@ def _token_pairs_by_id(rows: Iterable[Any]) -> dict[str, tuple[Any, Any]]:
     flush alike; dropping blank bases would make the first and later flushes disagree."""
     return {row_id: _credential_token_pair(row) for row_id, row in _entry_ids(rows).items()}
 
-def _merge_pool_row_generation(
-    entry: dict[str, Any],
-    disk_entry: Optional[dict[str, Any]],
-    provider_id: str,
-    *,
-    base_pair: Optional[tuple[Any, Any]] = None,
-    status_cleared: bool = False,
-) -> dict[str, Any]:
-    """Keep a newer on-disk token generation authoritative during stale writes.
 
-    Only a terminal auth verdict (``last_status == dead``) is scoped to the token pair
-    it was observed on; account-wide cooldowns (402 billing, 429 throttle) from the
-    stale writer still apply to the rotated pair and go through the ordinary recency
-    merge in ``_merge_disk_cooldown_state``."""
-    from agent.credential_pool import STATUS_DEAD
-
-    merge_disk = None if status_cleared else disk_entry
-    disk_pair = _credential_token_pair(disk_entry)
-    if base_pair is None or not any(disk_pair) or disk_pair == base_pair:
-        return _merge_disk_cooldown_state(entry, merge_disk, provider_id)
-
-    merged = dict(entry)
-
-    def _take_from_disk(fields: Iterable[str]) -> None:
-        # Absent-on-disk fields are popped, not set to None: a None would make the
-        # UPDATE-only root merge see a changed row and force a spurious save.
-        for name in fields:
-            if name in disk_entry:
-                merged[name] = disk_entry[name]
-            else:
-                merged.pop(name, None)
-
-    _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
-    if not status_cleared and entry.get("last_status") == STATUS_DEAD:
-        _take_from_disk((*_POOL_STATUS_FIELDS, "failure_reason"))
-    return _merge_disk_cooldown_state(merged, merge_disk, provider_id)
-
-def _merge_disk_cooldown_state(
-    entry: dict[str, Any], disk_entry: Optional[dict[str, Any]], provider_id: str,
-) -> dict[str, Any]:
-    """Keep a newer on-disk cooldown/quarantine over a stale in-memory one.
-
-    ``write_credential_pool`` persists an in-memory snapshot that may predate another process
-    marking the same credential exhausted/dead; without this merge the later rewrite resurrects a
-    rate-limited key as healthy and both processes resume hammering it. The mirror image is a
-    ``hermes auth reset`` that postdates the snapshot's cooldown (``status_cleared_at`` newer than
-    its ``last_status_at``): the disk row wins there too, or a live session's next ordinary flush
-    would write the reset cooldown straight back (#89415)."""
-    if not isinstance(disk_entry, dict):
-        return entry
-    try:
-        from agent.credential_pool import (
-            PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
-        )
-
-        # Model cooldowns are independent observations: keep the latest reset per model so a
-        # writer that just cooled one model cannot erase another process's cooldown for another.
-        from agent.credential_pool_model_cooldowns import merge_model_cooldowns
-        merged_cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
-        merged = {**entry, "model_cooldowns": merged_cooldowns} if merged_cooldowns else entry
-        disk_status_fields = {f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}
-
-        mem_ts = _parse_absolute_timestamp(entry.get("last_status_at")) or 0.0
-        cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
-        if entry.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED) and cleared_ts > mem_ts:
-            return {**merged, **disk_status_fields}
-        disk_status = disk_entry.get("last_status")
-        if disk_status not in (STATUS_DEAD, STATUS_EXHAUSTED):
-            return merged
-        # A token change means the caller re-authed this entry and intentionally cleared its status:
-        # never resurrect the old cooldown onto fresh credentials.
-        mem_access = entry.get("access_token") or ""
-        disk_access = disk_entry.get("access_token") or ""
-        if mem_access and disk_access and mem_access != disk_access:
-            return entry
-        disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
-        if disk_ts <= mem_ts:
-            return merged
-        if disk_status == STATUS_EXHAUSTED:
-            until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))
-            if until is None or until <= time.time():
-                return merged
-        return {**merged, **disk_status_fields}
-    except Exception:  # pragma: no cover - best-effort merge
-        return entry
 
 def write_credential_pool(
     provider_id: str, entries: list[dict[str, Any]], *,
@@ -2863,26 +2770,6 @@ def resolve_provider(
         f"{display_hermes_home()}/.env.)",
         code="no_provider_configured")
 
-def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for API-key providers (z.ai, Kimi, MiniMax)."""
-    pconfig = _registry_lookup(provider_id)
-    if not pconfig or pconfig.auth_type != "api_key":
-        return {"configured": False}
-    api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
-    env_url = provider_env_base_url(pconfig)
-    if provider_id in {"kimi-coding", "kimi-coding-cn"}:
-        base_url = _resolve_kimi_base_url(api_key, pconfig.inference_base_url, env_url)
-    else:
-        base_url = env_url or pconfig.inference_base_url
-    actual_local_noauth = False
-    if provider_id == "actual":
-        base_url = normalize_actual_base_url(base_url)
-        actual_local_noauth = not api_key and is_actual_local_base_url(base_url)
-    configured = bool(api_key) or actual_local_noauth
-    return {  # logged_in mirrors configured for compat with the OAuth status shape
-        "configured": configured, "provider": provider_id, "name": pconfig.name,
-        "key_source": key_source or ("local-offline" if actual_local_noauth else ""),
-        "base_url": base_url, "logged_in": configured}
 
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
     **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()},

@@ -314,6 +314,7 @@ class TestShellEscapeBypass:
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture(autouse=True)
 def _restore_tool_and_agent_modules():
     original_modules = {
         name: module

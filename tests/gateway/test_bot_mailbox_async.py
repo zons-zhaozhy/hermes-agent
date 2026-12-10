@@ -211,6 +211,7 @@ def test_canonical_poll_reads_owner_projection_without_handshake(tmp_path, monke
         mailbox._write(root / f'{key}.json', dict(record, status='settled', reply='owner reply'))
     assert mailbox.read_delivery_result(tmp_path, key)['reply'] == 'owner reply'
 
+@pytest.mark.asyncio
 async def test_admission_wait_releases_file_lock_and_concurrent_deliver_keeps_loop_live(bot, monkeypatch):
     from gateway.session_bot import deliver
     from tools.bot_live_delivery import _locked
@@ -244,6 +245,7 @@ async def test_admission_wait_releases_file_lock_and_concurrent_deliver_keeps_lo
         tasks = list(getattr(bot.authority, '_bot_receipt_tasks', ()))
         if tasks: await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
 
+@pytest.mark.asyncio
 async def test_paused_receipt_rearms_on_resume_without_polling_rpc(bot, monkeypatch):
     from gateway.session_bot import deliver
     from gateway.session_contract import SessionRef
@@ -265,6 +267,7 @@ async def test_paused_receipt_rearms_on_resume_without_polling_rpc(bot, monkeypa
         await asyncio.sleep(.01)
     assert (await asyncio.to_thread(read_delivery_result, bot.home, key))['reply'] == 'pong'
 
+@pytest.mark.asyncio
 async def test_receipt_read_straddling_the_settlement_commit_projects_the_reply(bot, monkeypatch):
     """The drain settles from a worker thread while a receipt refresh reads the admission on the
     loop: a commit landing between the row read and the result read is still a settled reply,
@@ -292,6 +295,7 @@ async def test_receipt_read_straddling_the_settlement_commit_projects_the_reply(
     assert settled, 'the refresh never read the admission result'
     assert (record['status'], record['reply']) == ('settled', 'pong'), record
 
+@pytest.mark.asyncio
 async def test_adopted_result_during_unknown_projection_is_not_lost(bot, monkeypatch):
     from gateway import session_bot
     from gateway.session_contract import SessionRef
@@ -336,6 +340,7 @@ async def test_adopted_result_during_unknown_projection_is_not_lost(bot, monkeyp
         tasks = list(getattr(bot.authority, '_bot_receipt_tasks', ()))
         if tasks: await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
 
+@pytest.mark.asyncio
 async def test_drain_defers_retry_without_publishing_interim_failure(bot, monkeypatch):
     from gateway.session_bot import deliver, recover_bot_deliveries
     from tools.bot_live_delivery import read_delivery_result

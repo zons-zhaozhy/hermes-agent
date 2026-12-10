@@ -328,6 +328,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=()):
         raise AuthorityRefusal('permission_denied')
     return live, policy, text, f'{prefix}_{uuid.uuid4().hex[:6]}'
 
+@contextlib.contextmanager
 def _side_scope(authority, policy, task_id):
     """The owning profile's home/secrets, the session's frozen policy, and the task's own session
     identity (approval key, HERMES_SESSION_ID) for the side agent's thread."""

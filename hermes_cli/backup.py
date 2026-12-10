@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- import pre-flight: the unchecked_records keyword on the two restore entry points
 """Backup and import commands for hermes CLI."""
 
 import json
@@ -2238,7 +2239,7 @@ def run_import(args) -> Optional[int]:
         print("Done. Your Hermes configuration has been restored.")
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -2259,10 +2260,10 @@ def _import_members(
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count)
+        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records)
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
@@ -2280,6 +2281,7 @@ def _import_members_exclusive(
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
+    live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
         # External memory-provider state captured under the reserved
@@ -2312,7 +2314,8 @@ def _import_members_exclusive(
 
         # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
         # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
-        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)):
+        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
+                archived_tombstone_name(parts) in live_here):
             skipped_runtime.append(rel)
             continue
 

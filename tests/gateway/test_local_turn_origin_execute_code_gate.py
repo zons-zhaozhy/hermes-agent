@@ -110,6 +110,7 @@ def test_viewer_input_is_only_a_session_submit_row(request_id, payload, viewer):
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.mark.asyncio
 async def test_only_the_viewers_own_turn_skips_the_whole_script_gate(tmp_path, monkeypatch):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner

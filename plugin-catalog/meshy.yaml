@@ -1,8 +1,6 @@
 name: meshy
 title: Meshy
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: f814c83d070944b376f16b20379867d64cef3d4b
-=======
 sha: e4bebe24b33aabd1680aec8409b6d79699b3a8d0
 subdir: meshy
 version: "0.5.1"

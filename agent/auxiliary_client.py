@@ -130,7 +130,11 @@ def aux_probe_mode():
 
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
-from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
+from agent.credential_pool_plugin import (
+    external_process_client_credentials,
+    main_login_entry,
+    main_pool_row,
+)
 from agent.custom_entry_pool import builtin_pool_address, custom_header_name, entry_scoped_pool, pool_for_aux_provider, runtime_header_name
 from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
@@ -8509,7 +8513,7 @@ class _BedrockCompletionsAdapter:
         return response
 
 def _maybe_wrap_anthropic(
-    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None
+    client_obj: Any, model: str, api_key: str, base_url: str, api_mode: Optional[str] = None, header_route: Optional[str] = None
 ) -> Any:
     """Rewrap a plain OpenAI client in ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic Messages.
 
@@ -8539,7 +8543,7 @@ def _maybe_wrap_anthropic(
         )
         return client_obj
     try:
-        real_client = build_anthropic_client(api_key, base_url)
+        real_client = build_anthropic_client(api_key, base_url, requested_provider=header_route)  # header identity only
     except Exception as exc:
         logger.warning(
             "Failed to build Anthropic client for %s (%s) — falling back to "
@@ -8832,7 +8836,7 @@ def _plan_fallback_candidate(
     return destination, _fallback_request_kwargs(destination, **common), _rebuild
 
 def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
-                    base_url_str: str = "", api_key_str: str = ""):
+                    base_url_str: str = "", api_key_str: str = "", header_route: Optional[str] = None):
     """Wrap a plain OpenAI client in the right transport adapter; specialized wrappers pass through.
     Codex (Responses API): explicit ``api_mode=codex_responses``, else — with no
     explicit api_mode — api.openai.com + codex model. Anthropic (Messages): ``api_mode=anthropic_messages``,
@@ -8869,7 +8873,7 @@ def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
     # A profile that declares the Messages wire (commandcode-anthropic) is on it whatever the URL
     # looks like; the same declaration gates ``_reasoning_config`` in _build_call_kwargs.
     api_mode = req.api_mode or _profile_declared_messages_wire(req.provider)
-    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode)
+    return _maybe_wrap_anthropic(client_obj, final_model_str, api_key_str, base_url_str, api_mode, header_route)
 
 def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     """Nous Portal (OAuth)."""
@@ -9316,27 +9320,14 @@ def _project_provider_profile(
 
 def _merge_aux_extra_body(
     extra_body: Optional[dict], projection: _ProfileProjection, reasoning_config: Optional[dict], provider_norm: str,
+    *, caller_disabled: bool = False,
 ) -> dict[str, Any]:
     """Caller extra_body + profile body/reasoning + generic reasoning fallback + Nous tags."""
-    merged_extra = dict(extra_body or {})
-    caller_reasoning_fields = {
-        key: value for key, value in merged_extra.items()
-        if str(key).strip().lower() in PROFILE_REASONING_KEYS and str(key).strip().lower() != "reasoning"
-    }
-    caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
-    if caller_disabled:
-        # The caller's thinking-off beats ``auxiliary.<task>.reasoning_effort`` (folded into
-        # ``extra_body.reasoning`` by _get_task_extra_body). Dropped BEFORE the profile merge so a
-        # profile that projects disabled reasoning onto its own wire (custom: top-level
-        # ``reasoning_effort=none``) never ships beside a task-level ``reasoning.effort`` — strict
-        # gateways 400 on the contradiction (#114020) — while a profile whose disabled shape IS
-        # ``extra_body.reasoning`` (OpenRouter) still lands it below.
-        merged_extra.pop("reasoning", None)
-    merged_extra.update(projection.body)
-    merged_extra.update(projection.reasoning_extra)
-    # Profiles supply route defaults, but an explicit vendor wire control in the task/call config
-    # is already provider-specific and must not be replaced by that default.
-    merged_extra.update(caller_reasoning_fields)
+    merged_extra = resolve_aux_extra_body_reasoning(
+        extra_body, projection_body=projection.body, projection_reasoning_extra=projection.reasoning_extra,
+        projection_top_level=projection.top_level, projection_handles_reasoning=projection.handles_reasoning,
+        reasoning_config=reasoning_config, caller_disabled=caller_disabled,
+    )
     if not projection.handles_reasoning:
         # ``reasoning_config`` is already clamped to the OpenAI-compat wire by _build_call_kwargs.
         from agent.reasoning_effort import generic_nested_reasoning
@@ -9382,6 +9373,8 @@ def _build_call_kwargs(
     # A route already known to refuse a reasoning disable (memoised by an earlier 400, or flagged
     # mandatory by its catalog) starts at the floor for the body-level encoding too, so a
     # thinking-off auxiliary call never pays the guaranteed 400 first.
+    from agent.auxiliary_reasoning_floor import known_reasoning_floor_extra_body
+
     extra_body = known_reasoning_floor_extra_body(extra_body, provider, effective_base, model, task)
     # Per-model fixed/omitted temperature, then Opus 4.7+ sampling bans: it rejects any
     # non-default temperature/top_p/top_k, so drop silently rather than 400 when the aux model flips.
@@ -9682,54 +9675,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         route.route_info.update(primary_route)
     return None
 
-def call_llm(
-    task: str | None = None, *, provider: str | None = None, model: str | None = None, base_url: str | None = None,
-    api_key: str | None = None, main_runtime: Optional[dict[str, Any]] = None, messages: list,
-    temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
-    timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
-    extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
-    stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
-    latency_info: Optional[dict[str, int]] = None,
-) -> Any:
-    """Run an auxiliary LLM request, applying the configured task limit."""
-    queue_started_at = time.monotonic()
-    semaphore = _acquire_sync_aux_semaphore(task)
-    if semaphore is not None:
-        semaphore.acquire()
-    request_started_at = time.monotonic()
-    if latency_info is not None:
-        latency_info["queue_wait_ms"] = _elapsed_ms(queue_started_at, request_started_at)
-    prior_progress_hook = getattr(_aux_progress, "hook", None)
-    try:
-        with (
-            scoped_runtime_main(main_runtime),
-            aux_progress_hook(
-                prior_progress_hook
-                if callable(prior_progress_hook)
-                else ((lambda: None) if latency_info is not None else None)
-            ),
-            _aux_thread_local_hook(_aux_dispatch, functools.partial(
-                _stamp_latency_once, latency_info, "provider_dispatch_ms", request_started_at)),
-            _aux_thread_local_hook(_aux_provider_response, functools.partial(
-                _stamp_latency_once, latency_info, "time_to_first_progress_ms", request_started_at)),
-        ):
-            response = _call_llm_impl(
-                task=task, provider=provider, model=model, base_url=base_url, api_key=api_key,
-                main_runtime=main_runtime, messages=messages, temperature=temperature,
-                max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
-                reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
-                stream=stream, stream_options=stream_options, route_info=route_info,
-            )
-        if stream and semaphore is not None:
-            stream_semaphore = semaphore
-            semaphore = None
-            return _release_sync_semaphore_after_stream(response, stream_semaphore)
-        return response
-    finally:
-        if latency_info is not None:
-            latency_info["summary_generation_ms"] = _elapsed_ms(request_started_at)
-        if semaphore is not None:
-            semaphore.release()
+
 
 def _call_llm_impl(
     task: str | None = None, *, provider: str | None = None, model: str | None = None, base_url: str | None = None,
@@ -9817,26 +9763,3 @@ def _call_llm_impl(
     return _drive_ladder(
         _start_recovery_ladder(failure, req, retry_kwargs, task=task, async_mode=False, route_info=route_info),
         _perform)
-
-async def async_call_llm(
-    task: str | None = None, *, provider: str | None = None, model: str | None = None, base_url: str | None = None,
-    api_key: str | None = None, main_runtime: Optional[dict[str, Any]] = None, messages: list,
-    temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
-    timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
-    route_info: Optional[dict[str, str]] = None,
-) -> Any:
-    """Run an asynchronous auxiliary LLM request under the configured limit."""
-    semaphore = _acquire_async_aux_semaphore(task)
-    if semaphore is not None:
-        await semaphore.acquire()
-    try:
-        with scoped_runtime_main(main_runtime):
-            return await _async_call_llm_impl(
-                task=task, provider=provider, model=model, base_url=base_url, api_key=api_key,
-                main_runtime=main_runtime, messages=messages, temperature=temperature,
-                max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
-                reasoning_config=reasoning_config, route_info=route_info,
-            )
-    finally:
-        if semaphore is not None:
-            semaphore.release()

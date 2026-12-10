@@ -14,7 +14,11 @@ import pytest
 import agent.auxiliary_client as aux
 
 
-def _req(provider: str = "zai") -> aux._ResolveRequest:
+def _req(
+    provider: str = "zai",
+    *,
+    main_runtime: dict | None = None,
+) -> aux._ResolveRequest:
     return aux._ResolveRequest(
         provider=provider,
         original_provider=provider,
@@ -24,7 +28,7 @@ def _req(provider: str = "zai") -> aux._ResolveRequest:
         explicit_base_url=None,
         explicit_api_key=None,
         api_mode=None,
-        main_runtime=None,
+        main_runtime=main_runtime,
         is_vision=False,
         task=None,
     )
@@ -71,3 +75,19 @@ def test_resolved_key_still_builds_client(monkeypatch, _no_pool):
     )
     res = aux._resolve_named_custom_branch(_req())
     assert res is not None and res[0] is not None
+
+
+def test_main_runtime_key_rescues_named_custom_provider(monkeypatch, _no_pool):
+    entry = _entry("https://open.bigmodel.cn/api/coding/paas/v4")
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider._get_named_custom_provider", lambda name: entry
+    )
+    for env_name in ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"):
+        monkeypatch.delenv(env_name, raising=False)
+
+    res = aux._resolve_named_custom_branch(
+        _req(main_runtime={"api_key": "sk-main-runtime", "model": "glm-5.3"})
+    )
+
+    assert res is not None and res[0] is not None
+    assert res[0].api_key == "sk-main-runtime"

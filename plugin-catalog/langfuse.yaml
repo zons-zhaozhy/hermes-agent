@@ -1,7 +1,5 @@
 name: langfuse
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: f814c83d070944b376f16b20379867d64cef3d4b
-=======
 sha: e4bebe24b33aabd1680aec8409b6d79699b3a8d0
 subdir: langfuse
 description: 'Langfuse observability for Hermes: one trace per turn, one generation per LLM call (usage

@@ -3606,6 +3606,7 @@ class StubProviderError(Exception):
         self.status_code = status_code
         self.response = response
 
+@pytest.fixture()
 def compressor():
     """Create a ContextCompressor with mocked dependencies."""
     with patch("agent.context_compressor.get_model_context_length", return_value=100000):

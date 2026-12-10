@@ -146,7 +146,7 @@ def test_status_is_profile_scoped_and_credential_safe(hermes_root):
 
 def test_status_reports_parked_servers_and_flags_rejected_oauth(hermes_root):
     """Desktop's background health toast reads this flag instead of probing (#89576, #142406)."""
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import models as mcp_tool
 
     for name in ("expired", "offline", "dropped"):
         _result(_call("mcp.servers.add", {"name": name, "config": {"url": f"https://{name}.example/mcp"}}))
@@ -155,18 +155,18 @@ def test_status_reports_parked_servers_and_flags_rejected_oauth(hermes_root):
     # Connected once, then parked after reconnects ran out: no connect error is recorded.
     dropped._park_reason = "from parked state"
     with mcp_tool._lock:
-        saved_servers, saved_errors = dict(mcp_tool._servers), dict(mcp_tool._server_connect_errors)
-        mcp_tool._servers.update(expired=expired, offline=offline, dropped=dropped)
-        mcp_tool._server_connect_errors.update(expired="401 Unauthorized", offline="All connection attempts failed")
+        saved_servers, saved_errors = dict(mcp_tool._store.servers), dict(mcp_tool._store.connect_errors)
+        mcp_tool._store.servers.update(expired=expired, offline=offline, dropped=dropped)
+        mcp_tool._store.connect_errors.update(expired="401 Unauthorized", offline="All connection attempts failed")
 
     try:
         payload = _result(_call("mcp.servers.status", {}))
     finally:
         with mcp_tool._lock:
-            mcp_tool._servers.clear()
-            mcp_tool._servers.update(saved_servers)
-            mcp_tool._server_connect_errors.clear()
-            mcp_tool._server_connect_errors.update(saved_errors)
+            mcp_tool._store.servers.clear()
+            mcp_tool._store.servers.update(saved_servers)
+            mcp_tool._store.connect_errors.clear()
+            mcp_tool._store.connect_errors.update(saved_errors)
 
     rows = {row["name"]: row for row in payload["servers"]}
     assert (rows["expired"]["status"], rows["expired"]["needs_auth"]) == ("failed", True)
@@ -176,7 +176,7 @@ def test_status_reports_parked_servers_and_flags_rejected_oauth(hermes_root):
 
 
 def test_status_does_not_mix_launch_runtime_into_another_profile(hermes_root):
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import models as mcp_tool
 
     _result(
         _call(
@@ -191,19 +191,19 @@ def test_status_does_not_mix_launch_runtime_into_another_profile(hermes_root):
         _sampling=None,
     )
     with mcp_tool._lock:
-        saved_servers = dict(mcp_tool._servers)
-        saved_scopes = dict(mcp_tool._server_scope_keys)
-        mcp_tool._servers["shared"] = launch_server
-        mcp_tool._server_scope_keys.pop("shared", None)
+        saved_servers = dict(mcp_tool._store.servers)
+        saved_scopes = dict(mcp_tool._store.scope_keys)
+        mcp_tool._store.servers["shared"] = launch_server
+        mcp_tool._store.scope_keys.pop("shared", None)
 
     try:
         payload = _result(_call("mcp.servers.status", {"profile": "work"}))
     finally:
         with mcp_tool._lock:
-            mcp_tool._servers.clear()
-            mcp_tool._servers.update(saved_servers)
-            mcp_tool._server_scope_keys.clear()
-            mcp_tool._server_scope_keys.update(saved_scopes)
+            mcp_tool._store.servers.clear()
+            mcp_tool._store.servers.update(saved_servers)
+            mcp_tool._store.scope_keys.clear()
+            mcp_tool._store.scope_keys.update(saved_scopes)
 
     assert payload["servers"][0]["status"] == "configured"
     assert payload["servers"][0]["tools"] == 0
@@ -216,7 +216,7 @@ def test_status_includes_named_profile_runtime_in_multiplex(hermes_root):
         reset_hermes_home_override,
         set_hermes_home_override,
     )
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import models as mcp_tool
 
     _result(
         _call(
@@ -238,10 +238,10 @@ def test_status_includes_named_profile_runtime_in_multiplex(hermes_root):
     )
     previous_multiplex = is_multiplex_active()
     with mcp_tool._lock:
-        saved_servers = dict(mcp_tool._servers)
-        saved_scopes = dict(mcp_tool._server_scope_keys)
-        mcp_tool._servers["shared"] = work_server  # type: ignore[assignment]
-        mcp_tool._server_scope_keys["shared"] = work_scope
+        saved_servers = dict(mcp_tool._store.servers)
+        saved_scopes = dict(mcp_tool._store.scope_keys)
+        mcp_tool._store.servers["shared"] = work_server  # type: ignore[assignment]
+        mcp_tool._store.scope_keys["shared"] = work_scope
 
     set_multiplex_active(True)
     try:
@@ -249,10 +249,10 @@ def test_status_includes_named_profile_runtime_in_multiplex(hermes_root):
     finally:
         set_multiplex_active(previous_multiplex)
         with mcp_tool._lock:
-            mcp_tool._servers.clear()
-            mcp_tool._servers.update(saved_servers)
-            mcp_tool._server_scope_keys.clear()
-            mcp_tool._server_scope_keys.update(saved_scopes)
+            mcp_tool._store.servers.clear()
+            mcp_tool._store.servers.update(saved_servers)
+            mcp_tool._store.scope_keys.clear()
+            mcp_tool._store.scope_keys.update(saved_scopes)
 
     assert payload["servers"][0]["status"] == "connected"
     assert payload["servers"][0]["tools"] == 1

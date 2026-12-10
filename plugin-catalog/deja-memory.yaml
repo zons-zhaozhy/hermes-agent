@@ -1,7 +1,5 @@
 name: deja-memory
 repo: https://github.com/vshulcz/deja-vu
-sha: 389f7782b64e93306ff19d013cec3bc8dcbb42b1
-=======
 sha: 7f1523b51ba734faf6dcb5aec5a09a7c2e31c7e9
 subdir: extensions/hermes
 version: "0.1.0"

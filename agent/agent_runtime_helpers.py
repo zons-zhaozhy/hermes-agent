@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- model-cooldown kinds: the sys import and two names pulled from credential_pool_selection
 """Assorted AIAgent runtime helpers (message repair/sanitization, credential recovery, primary
 runtime restore, prompt-cache policy, client construction, model switching, tool invocation).
 Each function takes the parent ``AIAgent`` as ``agent`` except the stateless message helpers.
@@ -10,6 +11,7 @@ import copy
 import json
 import logging
 import re
+import sys
 import threading
 import time
 import hermes_time
@@ -29,6 +31,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
+    credential_pool_matches_provider,
 )
 from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
@@ -36,7 +39,7 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -1113,7 +1116,7 @@ def dump_api_request_debug(
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")
         if env_var_enabled("HERMES_DUMP_REQUEST_STDOUT"):
-            print(json.dumps(_redacted_payload, ensure_ascii=False, indent=2, default=str))
+            sys.stdout.write(json.dumps(_redacted_payload, ensure_ascii=False, indent=2, default=str) + "\n")
         return dump_file
     except Exception as dump_error:
         if agent.verbose_logging:

@@ -246,6 +246,7 @@ def continue_quiet_notify_completions(
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@contextlib.contextmanager
 def bind_quiet_session_key(session_id: str):
     """Bind the approval/session key to *this* quiet session for the enclosing ``with`` block."""
     from tools.approval_context import reset_current_session_key, set_current_session_key

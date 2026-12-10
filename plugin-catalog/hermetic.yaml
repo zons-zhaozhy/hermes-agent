@@ -1,8 +1,5 @@
 name: hermetic
 repo: https://github.com/forefy/hermetic
-sha: 3a580c88536c45005f3d2f09c171571b742f475d
-version: "1.6.1"
-=======
 sha: 503387742c0ed73b14fd5a819dcce762a7b53b3d
 version: "1.6.2"
 requires_hermes: ">=0.21.6"

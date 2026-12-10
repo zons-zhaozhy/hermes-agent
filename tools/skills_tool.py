@@ -1016,6 +1016,7 @@ def skill_lookup_path_error(name: str) -> Optional[str]:
         return "Skill name cannot contain '..' path traversal components."
     return None
 
+@_host_skills
 def skills_list(category: str | None = None, query: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity.
 

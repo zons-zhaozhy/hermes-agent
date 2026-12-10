@@ -241,6 +241,23 @@ def test_nudge_for_maven_project_names_mvn_test(tmp_path, monkeypatch):
     assert "没有自动识别出" not in nudge
 
 
+def test_nudge_for_file_a_root_suite_does_not_cover_says_so(tmp_path, monkeypatch):
+    """A workspace registers one verify command per manifest at its root (``pom.xml`` ->
+    ``mvn test``). A test of a nested project in another language never appears in that run,
+    however often it passes: the nudge must say the listed command may not cover the edited
+    file instead of sending the agent to rerun an unrelated suite."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    changed = tmp_path / "engine" / "tests" / "test_hook.py"
+    mark_workspace_edited(session_id="s1", cwd=tmp_path, paths=[changed])
+
+    nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
+    assert nudge is not None
+    assert "`mvn test`" in nudge
+    assert "不在它的覆盖范围" in nudge
+    assert "最多提示" in nudge and "次" in nudge
+
+
 def test_nudge_leaves_out_ad_hoc_script_and_scratch_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     _node_project(tmp_path)

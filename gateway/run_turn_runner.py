@@ -288,6 +288,9 @@ def _observed_turn_persist_message(run_message, override, live_text):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
 
+_APPROVAL_OWNER_UNSET = object()
+
+
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -296,25 +299,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # controls snapshot. Class-level so every publish/snapshot seam can read it unconditionally.
     _approval_owner = None
 
-    def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
+    def __init__(
+        self, runner: GatewayRunner, ctx: TurnContext, *,
+        approval_owner: object = _APPROVAL_OWNER_UNSET,
+    ) -> None:
         self._runner = runner
         self._ctx = ctx
-        from gateway.session_authorities import active_authority
-        authority = active_authority(runner)
-        if authority is not None:
-            source = getattr(ctx, 'source', None)
-            owner_id = (source.chat_id if getattr(source, 'platform', None) == Platform.LOCAL
-                        else authority.logical_owner(ctx.session_id))
-            if owner_id in authority.sessions:
-                from gateway.session_persistence import authority_persistence
-                from persistence.core.errors import StoreUnavailable
-                if (store := authority_persistence(authority)) is None:
-                    raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
-                # A live session without its row fails the turn with the error reading the absent row raises.
-                if (row := store.sessions.get(owner_id)) is None:
-                    raise TypeError("'NoneType' object is not subscriptable")
-                generation = row.runtime_generation
-                self._approval_owner = (authority, owner_id, generation)
+        if approval_owner is _APPROVAL_OWNER_UNSET:
+            approval_owner = resolve_approval_owner(runner, ctx)
+        self._approval_owner = approval_owner
 
 
     def _publish_execution(self, event_type, payload):
@@ -1672,7 +1665,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
 
 # --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-_APPROVAL_OWNER_UNSET = object()
 
 def resolve_approval_owner(runner: GatewayRunner, ctx: TurnContext) -> object:
     """Resolve an approval owner and generation; the SessionDB read is blocking."""

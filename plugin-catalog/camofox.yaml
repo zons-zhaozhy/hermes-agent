@@ -1,7 +1,5 @@
 name: camofox
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: f814c83d070944b376f16b20379867d64cef3d4b
-=======
 sha: a2cd37a61a887b9f82125be046bb7e096e349610
 subdir: camofox
 description: 'Camofox browser backend: browse with a self-hosted anti-detection Firefox (Camoufox, C++

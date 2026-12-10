@@ -236,6 +236,7 @@ def authz_field(name: str, field: str, entry: Any = None) -> Any:
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@functools.cache
 def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
     """``plugins/platforms/<directory>/<stem>.py`` (a light declaration module importing only core)
     executed from its file under a private name: the plugin package (``__init__``, adapter,

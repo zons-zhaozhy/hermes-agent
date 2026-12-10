@@ -1,10 +1,12 @@
 """Local conversation lineages: owners, segments and receipts."""
 
 
+import hashlib
 import json
 import threading
 from collections import OrderedDict
 
+from persistence.core.canonical import canonical_json
 from persistence.sqlite._schema_ddl import (
     LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
 )

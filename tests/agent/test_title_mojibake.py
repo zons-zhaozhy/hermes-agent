@@ -65,6 +65,13 @@ def _reply(content):
     response.choices[0].message.content = content
     return response
 
+@pytest.mark.parametrize(("source", "model_output", "expected"), [
+# Byte-spelled characters mixed with intact ones, so no whole-string round trip applies (#149025).
+(TURKISH, "ArkadaÅŸ selamlaşma", "Arkadaş selamlaşma"),
+(TURKISH, "Ã‡iÃ§ek ve dağ, Ä°stanbul gÃ¶lge ÅŸeker Ã¼tÃ¼ ılık", "Çiçek ve dağ, İstanbul gölge şeker ütü ılık"),
+("Привет, расскажи про мир и şehir", "ÐŸÑ€Ð¸Ð²ÐµÑ‚ Ð¼Ð¸Ñ€ ve şehir", "Привет мир ve şehir"),
+("日本語のタイトル in İzmir", "æ—¥æœ¬èªž İzmir", "日本語 İzmir"),
+])
 def test_byte_spelled_characters_the_user_typed_are_restored(source, model_output, expected):
     with patch("agent.title_generator.call_llm", return_value=_reply(model_output)):
         assert generate_title(source) == expected
@@ -82,6 +89,10 @@ def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path):
         auto_title_session(db, "s1", "Arkadaşım ile selamlaşma", persistence=db)
     assert db.sessions.get_title("s1") == "Arkadaşım ile selamlaşma"
 
+@pytest.mark.parametrize("title", [
+"Çiçek ğ ı İ ö ş ü", "İş planı", "Arkadaş selamlaşma", "Привет мир", "Ελληνικά θέματα", "日本語のタイトル",
+"Mail à Paul — notes", "Ăştia sunt pașii",
+])
 def test_correct_non_latin_titles_are_untouched(title):
     with patch("agent.title_generator.call_llm", return_value=_reply(title)):
         assert generate_title(TURKISH + " Привет мир Ελληνικά 日本語 à Paul Ăştia pașii") == title

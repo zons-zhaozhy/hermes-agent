@@ -6,6 +6,8 @@ import sys
 from collections import deque
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from plugins import _advisory
@@ -15,6 +17,21 @@ _BLOCK = {"action": "block", "message": "patch-first: 请用 patch 工具"}
 
 def _clear() -> None:
     _advisory._PENDING.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_delivery_log():
+    """Each test starts with an empty per-session repetition log."""
+    _advisory._SEEN.clear()
+    yield
+
+
+def _flag_and_deliver(wrapped, call_id: str, session_id: str = "s1"):
+    """One advisory flag with arguments unique to ``call_id``, then the note its result carries."""
+    args = {"path": f"p-{call_id}"}
+    wrapped(tool_name="write_file", args=args, session_id=session_id)
+    return _advisory.append_notes(
+        tool_name="write_file", args=args, result="ok", tool_call_id=call_id, session_id=session_id)
 
 
 def test_block_becomes_a_pending_note_not_a_veto() -> None:
@@ -395,3 +412,79 @@ def test_every_advisory_guard_veto_claim_is_neutralised() -> None:
         for word in _VETO_WORDS:
             assert word not in out, (claim, word)  # 期望: 提醒模式下不声称没做成
         assert len(out) >= len(claim) - 2  # 期望: 实质内容没有被删掉
+
+
+def test_identical_reminder_is_read_in_full_once_then_leaves_only_a_tick() -> None:
+    """The same reminder on every write fills the screen and carries no new information: the first
+    occurrence is delivered in full, the next ones are dropped, and every _REPEAT_EVERY-th leaves a
+    one-line tick so the model can still see the finding stands."""
+    _clear()
+    wrapped = _advisory.wrap(
+        lambda **_: {"action": "block", "message": "[调查门禁] 调查还不够（已提醒次数：3/6）\n先读目标文件再写"},
+        guard_name="read_think_gate",
+    )
+    first = _flag_and_deliver(wrapped, "c1")
+    assert first is not None and "先读目标文件再写" in first  # 期望: 第一次整段送达
+    for n in range(2, _advisory._REPEAT_EVERY):
+        assert _flag_and_deliver(wrapped, f"c{n}") is None  # 期望: 原样重复不再贴
+    tick = _flag_and_deliver(wrapped, f"c{_advisory._REPEAT_EVERY}")
+    assert tick is not None  # 期望: 留一行刻度
+    assert "先读目标文件再写" not in tick  # 期望: 刻度不重复整段
+    assert f"第 {_advisory._REPEAT_EVERY} 次" in tick  # 期望: 刻度写明是第几次
+    assert "[调查门禁]" in tick  # 期望: 刻度指明是哪条提醒
+
+
+def test_reminder_whose_wording_changed_is_delivered_in_full() -> None:
+    """A check that says something new is never folded away."""
+    _clear()
+    messages = iter(["[调查门禁] 先读目标文件", "[调查门禁] 先查调用方"])
+    wrapped = _advisory.wrap(lambda **_: {"action": "block", "message": next(messages)}, guard_name="g")
+    assert "先读目标文件" in _flag_and_deliver(wrapped, "c1")
+    assert "先查调用方" in _flag_and_deliver(wrapped, "c2")  # 期望: 换了内容照常整段送达
+
+
+def test_reminder_counts_only_digits_as_the_same_wording() -> None:
+    """Counters inside a reminder (round 2/6, round 5/6) do not make it a new message."""
+    _clear()
+    rounds = iter([1, 2, 3])
+    wrapped = _advisory.wrap(
+        lambda **_: {"action": "block", "message": f"调查还不够（第 {next(rounds)}/6 轮）"}, guard_name="g")
+    assert "第 1/6 轮" in _flag_and_deliver(wrapped, "c1")
+    assert _flag_and_deliver(wrapped, "c2") is None  # 期望: 只有计数不同，算同一条
+    assert _flag_and_deliver(wrapped, "c3") is None  # 期望: 同上
+
+
+def test_repetition_is_counted_per_session() -> None:
+    """What one session already read does not silence the same finding in another session."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    assert _flag_and_deliver(wrapped, "c1", session_id="sA") is not None
+    assert _flag_and_deliver(wrapped, "c2", session_id="sA") is None  # 期望: 同会话已读过
+    own = _flag_and_deliver(wrapped, "c3", session_id="sB")
+    assert own is not None and "请用 patch 工具" in own  # 期望: 另一会话第一次照常整段送达
+
+
+def test_note_waiting_for_a_deliverable_result_is_not_counted() -> None:
+    """A note parked on an error result is re-parked unread; its real delivery must still be the
+    first one."""
+    _clear()
+    args = {"command": "sed -i s/a/b/ x.py"}
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    wrapped(tool_name="terminal", args=args, session_id="s1")
+    failed = _advisory.append_notes(
+        tool_name="terminal", args=args, tool_call_id="c1", session_id="s1",
+        result=json.dumps({"output": "x", "error": "blocked"}),
+    )
+    assert failed is None  # 期望: 出错的结果不贴提醒
+    out = _advisory.append_notes(tool_name="terminal", args=args, tool_call_id="c1", session_id="s1", result="ok")
+    assert out is not None and "请用 patch 工具" in out  # 期望: 补送的是整段，不算第二次
+
+
+def test_delivery_log_is_bounded() -> None:
+    """A long session cannot grow the repetition log without limit."""
+    _clear()
+    for i in range(_advisory._MAX_SEEN + 25):
+        _advisory._SEEN[("s", f"note-{i}")] = 1
+    wrapped = _advisory.wrap(lambda **_: _BLOCK, guard_name="g")
+    _flag_and_deliver(wrapped, "c1")
+    assert len(_advisory._SEEN) == _advisory._MAX_SEEN  # 期望: 到上限后淘汰最旧

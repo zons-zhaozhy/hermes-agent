@@ -9,10 +9,12 @@ import json
 import re
 import string
 from typing import Any
+from urllib.parse import urlparse
 
 from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
-    kimi_supported_efforts, requested_effort, tokenhub_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_chat_reasoning,
+    clamp_effort, clamp_reasoning_config, kimi_supported_efforts, requested_effort,
+    tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
@@ -746,31 +748,34 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_
     """
     return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
 
-def _swap_developer_role(sanitized: list, model_lower: str) -> list:
-    """GPT-5/Codex models take a ``developer`` role instead of ``system``."""
+def _swap_developer_role(sanitized: list, system_role: str) -> list:
     if (
         sanitized and isinstance(sanitized[0], dict) and sanitized[0].get("role") == "system"
-        and any(p in model_lower for p in DEVELOPER_ROLE_MODELS)
+        and system_role == "developer"
     ):
         return [{**sanitized[0], "role": "developer"}, *sanitized[1:]]
     return sanitized
 
-def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, profile_max: Any = None) -> None:
+def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, params: dict, compat, profile_max: Any = None) -> None:
     """Preserve internal task/recovery budgets and provider protocol exceptions."""
     max_tokens_fn = params.get("max_tokens_param_fn")
-    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens")):
-        if candidate is not None and max_tokens_fn:
-            api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)))
+    for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens"), profile_max or None):
+        if candidate is not None and (compat.max_tokens_param or callable(max_tokens_fn)):
+            value = _raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)
+            if compat.max_tokens_param:
+                api_kwargs[compat.max_tokens_param] = value
+            elif callable(max_tokens_fn):
+                api_kwargs.update(max_tokens_fn(value))
             return
-    if profile_max and max_tokens_fn:
-        api_kwargs.update(max_tokens_fn(_raise_gemini_thinking_max_tokens(model, reasoning_config, profile_max)))
 
-def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
+def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, compat) -> dict[str, Any]:
     """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
     _add_prompt_cache_key(
-        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=supports_prompt_cache_key,
+        api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=compat.prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
     )
+    for name in compat.unsupported_params:
+        api_kwargs.pop(name, None)
     return api_kwargs
 
 class ChatCompletionsTransport(ProviderTransport):

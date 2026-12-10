@@ -698,6 +698,10 @@ def test_init_anthropic_fallback_snapshots_the_routed_base_url():
     assert agent.base_url == fallback_url
     assert agent._primary_runtime["base_url"] == fallback_url
 
+@pytest.mark.parametrize("rung, model, base_url, native_client", [
+("anthropic", "claude-sonnet-4-5", "https://api.anthropic.com", True),
+("openrouter", "anthropic/claude-sonnet-4.5", "https://openrouter.ai/api/v1", False),
+])
 def test_init_fallback_rung_owns_its_client_pool_and_prompt_caching(
         tmp_path, monkeypatch, rung, model, base_url, native_client):
     """#150445, end to end with the real router and client builders (no request is sent).
@@ -732,6 +736,10 @@ def test_init_fallback_rung_owns_its_client_pool_and_prompt_caching(
     if native_client:
         assert agent._primary_runtime["anthropic_api_key"] == key
 
+@pytest.mark.parametrize("rung, model, env_var", [
+("anthropic", "claude-sonnet-4-5", "ANTHROPIC_API_KEY"),
+("openrouter", "anthropic/claude-sonnet-4.5", "OPENROUTER_API_KEY"),
+])
 def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, monkeypatch, rung, model, env_var):
     """The rung's client takes the rung's configured timeout, not the dead primary's, and a pool
     that does not hold the rung's explicit key is not bound: the next turn's restore would

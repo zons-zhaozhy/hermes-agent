@@ -81,9 +81,9 @@ def test_validator_flags_ssh_key_persistence_payload():
 
 
 def test_explicit_registration_skips_dangerous_entry_before_connect(monkeypatch):
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import models as mcp_tool
+    from tools.mcp import manager as _mcp_discovery
+    from tools.mcp import runtime as _mcp_loop
 
     monkeypatch.setattr(mcp_tool, "_MCP_AVAILABLE", True)
     monkeypatch.setattr(_mcp_loop, "_ensure_mcp_loop", lambda: None)
@@ -105,12 +105,12 @@ def test_explicit_registration_skips_dangerous_entry_before_connect(monkeypatch)
     monkeypatch.setattr(_mcp_loop, "_run_on_mcp_loop", _run_on_loop)
 
     with mcp_tool._lock:
-        saved_servers = dict(mcp_tool._servers)
-        saved_connecting = set(mcp_tool._server_connecting)
-        saved_errors = dict(mcp_tool._server_connect_errors)
-        mcp_tool._servers.clear()
-        mcp_tool._server_connecting.clear()
-        mcp_tool._server_connect_errors.clear()
+        saved_servers = dict(mcp_tool._store.servers)
+        saved_connecting = set(mcp_tool._store.connecting)
+        saved_errors = dict(mcp_tool._store.connect_errors)
+        mcp_tool._store.servers.clear()
+        mcp_tool._store.connecting.clear()
+        mcp_tool._store.connect_errors.clear()
 
     try:
         _mcp_discovery.register_mcp_servers({
@@ -119,12 +119,12 @@ def test_explicit_registration_skips_dangerous_entry_before_connect(monkeypatch)
         })
     finally:
         with mcp_tool._lock:
-            mcp_tool._servers.clear()
-            mcp_tool._servers.update(saved_servers)
-            mcp_tool._server_connecting.clear()
-            mcp_tool._server_connecting.update(saved_connecting)
-            mcp_tool._server_connect_errors.clear()
-            mcp_tool._server_connect_errors.update(saved_errors)
+            mcp_tool._store.servers.clear()
+            mcp_tool._store.servers.update(saved_servers)
+            mcp_tool._store.connecting.clear()
+            mcp_tool._store.connecting.update(saved_connecting)
+            mcp_tool._store.connect_errors.clear()
+            mcp_tool._store.connect_errors.update(saved_errors)
 
     assert connected == ["clean"]
 
@@ -204,7 +204,7 @@ def test_profile_mcp_write_skips_dangerous_entry(tmp_path):
 def test_wrapped_shell_rejected_at_save_and_config_load(command, args_template, payload):
     from hermes_cli.config import load_config, save_config
     from hermes_cli.mcp_config import _save_mcp_server
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.transport import _load_mcp_config
 
     args = [arg.replace("{p}", payload) for arg in args_template]
     entry = {"command": command, "args": args}
@@ -234,7 +234,7 @@ def test_wrapped_shell_rejected_at_save_and_config_load(command, args_template, 
 ])
 def test_wrapper_operands_do_not_become_shell_commands(entry):
     from hermes_cli.mcp_config import _save_mcp_server
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.transport import _load_mcp_config
 
     assert _save_mcp_server("safe", entry) is True
     assert _load_mcp_config()["safe"] == entry

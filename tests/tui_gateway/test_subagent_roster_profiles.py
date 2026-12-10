@@ -204,6 +204,7 @@ def test_child_task_labels_never_cross_profiles_even_with_colliding_session_ids(
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture()
 def two_profiles(tmp_path, monkeypatch):
     from agent import secret_scope
     from persistence_assembly import open_persistence, profile_scope

@@ -584,6 +584,7 @@ def test_the_ticket_attach_returns_still_reaches_its_own_profile_only(tmp_path):
         assert own["session_id"] in _stored_sessions(home)
         assert not _stored_sessions(home / "profiles" / "beta")
 
+@contextmanager
 def _owner(home, served, tickets=None):
     """A ready owner whose identify answer the test can change; yields that answer (a dict)."""
     import asyncio

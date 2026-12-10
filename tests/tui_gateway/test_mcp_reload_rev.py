@@ -23,9 +23,9 @@ import threading
 
 import pytest
 
-from tools.mcp import client as mcp_tool
-from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import lifecycle as _mcp_lifecycle
+from tools.mcp import models as mcp_tool
+from tools.mcp import manager as _mcp_discovery
+from tools.mcp import runtime as _mcp_lifecycle
 import tui_gateway.server as srv
 
 

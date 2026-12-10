@@ -8,12 +8,15 @@ from .method_ctx import HandlerRegistry
 
 import contextlib
 import importlib
+import logging
 import os
 import threading
 import uuid
 
 # Imported, so never rebound: it reads the bound server from this module, not server.py's globals.
 from .methods_groups_forward import forward_bound as _forward_to_owner
+
+logger = logging.getLogger(__name__)
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -663,15 +666,45 @@ _passthrough(
 
 
 @_room_method("groups.promote", code=5118, room_code=4118, with_reason=False, store=True)
-def _(rid, params: dict, store) -> dict:
-    """Continue a replicated room on THIS gateway at ``epoch + 1``. Requires ``confirm:
-    true`` — the caller asserts the previous authority can no longer commit."""
-    from gateway.hosted_room_replicas import promote_replica
-    if params.get("confirm") is not True:
-        return _err(rid, 4118, "promotion requires confirm=true acknowledging the previous "
-                    "authority can no longer commit")
-    reason = params.get("reason", "authority-unreachable")
-    return _ok(rid, promote_replica(store, placement="shared", room_id=params.get("room_id"), reason=reason))
+def _(rid, params: dict, _catalog=_local_catalog, _methods=_METHODS, _owner=_forward_to_owner) -> dict:
+    """Describe the hosted-room protocol implemented by this gateway."""
+    if (forwarded := _owner(rid, "groups.capabilities", params)) is not None:
+        return forwarded
+    from gateway.hosted_rooms import MAX_LOG_LIMIT, PROTOCOL_VERSION, local_authority_gateway_id
+    service = get_hosted_room_service()
+    driver_ready = bool(service and service.runtime.status()["running"])
+    # The first missing piece, named as gateway/session_group_peers.py::room_link names it: an
+    # approvals-off profile is a policy refusal, not a missing room key.
+    reason = "gateway_roomlink_secret_unavailable"
+    try:
+        from gateway.hosted_room_peer import gateway_room_grant_secret
+        profile = _requested_profile(params)
+        reason = "durable_run_storage_required"
+        if not _room_link_run_storage_durable():
+            raise ValueError("durable run idempotency storage is required")
+        reason = "gateway_roomlink_secret_unavailable"
+        gateway_room_grant_secret()
+        reason = "execution_policy_unsupported"
+        policy = _profile_execution_policy(profile)
+        catalog = _catalog(local_authority_gateway_id(), profile, policy)
+        room_link = {
+            "enabled": True, "profile": profile, "catalog": catalog,
+            "endpoint": catalog["endpoint"]}
+    except Exception:
+        # Capabilities stay machine-readable whatever is missing; the reason above names the
+        # first missing piece, the traceback says what raised.
+        logger.warning("room link reported unavailable (%s)", reason, exc_info=True)
+        room_link = {"enabled": False, "reason": reason}
+    return _ok(rid, {
+        "protocol_version": PROTOCOL_VERSION, "driver": driver_ready,
+        "persistent_process": bool(room_link.get("catalog", {}).get("persistent_process", False)),
+        "authority_gateway_id": local_authority_gateway_id(), "room_link": room_link,
+        "features": [
+            "authority_epoch", "coordinator_fencing", "room_identity", "monotonic_log",
+            "idempotent_send", "replayable_disband", "typed_events", "actor_identity",
+            "log_replication", "authority_takeover"],
+        "methods": list(_methods), "max_log_limit": MAX_LOG_LIMIT,
+        "seatable_profiles": list(service.local_profiles()) if driver_ready else []})
 
 
 _passthrough(

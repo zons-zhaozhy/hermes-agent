@@ -64,6 +64,8 @@ async def test_busy_plaintext_yes_resolves_blocking_approval_not_interrupt_or_qu
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['interrupt', 'queue'])
 async def test_busy_plaintext_yes_resolves_blocking_approval_not_interrupt_or_queue(tmp_path, monkeypatch, mode):
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
     from tools.approval import _gateway_queues

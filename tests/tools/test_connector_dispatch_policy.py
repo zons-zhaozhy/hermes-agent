@@ -153,6 +153,7 @@ def test_a_connector_batch_collects_the_union_of_data_use_and_keeps_it_out_of_th
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.mark.parametrize("blocked_by", ["hook", "execution"])
 def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blocked_by):
     import model_tools
     from hermes_cli import plugins

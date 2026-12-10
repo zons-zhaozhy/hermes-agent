@@ -354,9 +354,3 @@ def append_message(
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
 INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
-
-def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
-    """*msg* itself when it carries no persistence-only field, else a shallow copy without them."""
-    if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):
-        return msg
-    return {k: v for k, v in msg.items() if k not in PERSISTENCE_ONLY_MESSAGE_FIELDS}

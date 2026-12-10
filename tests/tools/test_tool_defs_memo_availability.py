@@ -526,6 +526,7 @@ def test_grace_reuse_window_starts_when_a_slow_failing_probe_returns(mail_state,
 
 
 # --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
+@pytest.fixture
 def clock(monkeypatch):
     """One fake monotonic clock for the verdict cache and the definitions memo."""
     module_clock = install_module_clock(monkeypatch, registry_mod)

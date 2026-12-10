@@ -22301,6 +22301,13 @@ def test_completion_ownership_lineage_lookup_failure_fails_closed(monkeypatch):
     assert isolated_queue.qsize() == 1
     assert isolated_queue.get_nowait() is event
 
+@pytest.mark.parametrize(
+"routing",
+[
+{"session_key": "missing-owner-key"},
+{"origin_ui_session_id": "missing-owner-sid"},
+],
+)
 def test_notification_poller_live_loop_drops_addressed_orphan(
     monkeypatch, routing
 ):
@@ -22347,6 +22354,13 @@ def test_notification_poller_live_loop_drops_addressed_orphan(
         while not isolated_queue.empty():
             isolated_queue.get_nowait()
 
+@pytest.mark.parametrize(
+"routing",
+[
+{"session_key": "session-b"},
+{"origin_ui_session_id": "sid_gone"},
+],
+)
 def test_notification_poller_drops_orphaned_events(monkeypatch, routing):
     """Addressed completions whose owner is gone are dropped, not hijacked."""
     import queue as _queue_mod
@@ -22392,6 +22406,20 @@ def test_notification_poller_drops_orphaned_events(monkeypatch, routing):
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
 
+@pytest.mark.parametrize(
+("routing", "resolved_key"),
+[
+({"session_key": "session-a"}, None),
+(
+{
+"session_key": "stale-durable-key",
+"origin_ui_session_id": "sid_a",
+},
+None,
+),
+({"session_key": "old-parent-key"}, "session-a"),
+],
+)
 def test_notification_poller_delivers_owned_events(
     monkeypatch, routing, resolved_key
 ):
@@ -22447,6 +22475,7 @@ def test_notification_poller_delivers_owned_events(
         while not process_registry.completion_queue.empty():
             process_registry.completion_queue.get_nowait()
 
+@pytest.mark.parametrize("exit_code", [0, 7])
 def test_run_prompt_submit_requeues_foreign_completion(
     monkeypatch, tmp_path, exit_code
 ):
@@ -22831,6 +22860,7 @@ def test_config_set_approval_mode_persists_three_way_value_and_emits_live_status
     assert emitted and emitted[0][0:2] == ("session.info", "sid")
     assert emitted[0][2]["approval_mode"] == "manual"
 
+@pytest.mark.real_agent_prewarm
 def test_session_create_close_race_does_not_orphan_resources(monkeypatch):
     """Regression guard: if session.close runs while session.create's
     _build thread is still constructing the agent, the build thread
@@ -22982,6 +23012,7 @@ def test_session_create_close_race_does_not_orphan_resources(monkeypatch):
         f"the abandoned build registered {own_key} for a closed session"
     )
 
+@pytest.mark.real_agent_prewarm
 def test_session_create_no_race_keeps_worker_alive(monkeypatch):
     """Regression guard: when session.close does NOT race, the build
     thread must install the notify normally and leave it alone (no
@@ -23077,6 +23108,7 @@ def test_session_create_no_race_keeps_worker_alive(monkeypatch):
         server._sessions.clear()
         server._sessions.update(_saved_sessions)
 
+@pytest.mark.real_agent_prewarm
 def test_session_create_continues_when_state_db_is_unavailable(monkeypatch):
     class _FakeWorker:
         def __init__(self, key, model, profile_home=None):

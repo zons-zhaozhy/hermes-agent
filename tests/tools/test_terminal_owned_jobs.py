@@ -346,6 +346,7 @@ def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monk
     wait_until(lambda: ("release", [session.pid]) in calls, timeout=15, what="the adopted job's release")
     assert calls.count(("release", [session.pid])) == 1, calls
 
+@pytest.mark.parametrize("jobs_outlive_host", [False, True], ids=["owned-jobs", "gateway"])
 def test_a_failed_handoff_leaves_the_foreground_owner_its_group(monkeypatch, tmp_path, jobs_outlive_host):
     """adopt_local moved the group to the job before its reader started. If the reader cannot start,
     the foreground wait resumes: it must still hold the group, covered, so its completion releases
