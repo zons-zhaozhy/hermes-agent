@@ -687,6 +687,38 @@ def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with i
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
 
 
+def _reload_daemon(daemon: tuple[str, ...]) -> bool:
+    """Stop one harness daemon (``daemon`` is a ``daemon_identity`` tuple) so the next call respawns a
+    fresh one; returns whether the stop command ran. Used to recycle a daemon left on unknown request
+    state by a timed-out browser_exec — a reused one can answer ping yet wedge every real request."""
+    cmd = _find_cli()
+    if not cmd:
+        return False
+    try:
+        _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(_base_subprocess_env(), daemon), 15)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("recycle of harness daemon %s failed: %s", daemon[-1], e, exc_info=True)
+        return False
+    return True
+
+
+def _harness_ipc_timed_out(stderr: str) -> bool:
+    """True when the CLI failed on the harness's own IPC response timeout. The daemon forwards CDP with
+    no timeout of its own, so a request wedged inside the stale-session recovery path surfaces here (a
+    fast exit-1 with ``_IPCResponseTimeout``), not as a Hermes-level timeout. A daemon that keeps
+    answering ping after such a failure is still unsafe to reuse: the abandoned request can hold
+    ``_session_state_lock`` and wedge every later call that takes the same recovery path."""
+    return "_IPCResponseTimeout" in stderr or "waiting for the daemon" in stderr
+
+
+def _recycle_after_timeout(env: dict) -> bool:
+    """Drop the current call's daemon from the driven set and stop it. Returns whether it was stopped."""
+    daemon = daemon_identity(env)
+    with _driven_daemons_lock:
+        _driven_daemons.pop(daemon, None)
+    return _reload_daemon(daemon)
+
+
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this
 # process owns. The harness starts its daemon with start_new_session so it outlives each CLI call (that
 # is how a session persists across browser_exec calls), which also means it outlives a SIGKILLed or
@@ -873,10 +905,17 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         try:
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
         except subprocess.TimeoutExpired:
+            # A call that outlived Hermes's own timeout is gone, but its CLI process group may have left
+            # the daemon holding an in-flight CDP request; recycle it so the next call spawns a fresh one
+            # instead of reusing daemon state this call can no longer vouch for.
+            reloaded = _reload_daemon(daemon)
             return {"error_result": tool_error(
-                f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
-                f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
-                "append to workspace files — anything already written to the workspace is preserved."
+                f"browser-use exec timed out after {timeout}s. "
+                + ("Its harness daemon was recycled so the next call gets a fresh one; "
+                   if reloaded else
+                   "The harness daemon could not be recycled and may be wedged; ")
+                + f"retry with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several "
+                "calls that append to workspace files — anything already written to the workspace is preserved."
             )}
         except OSError as e:
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
@@ -914,6 +953,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
+    if proc.returncode != 0 and _harness_ipc_timed_out(stderr):
+        # The harness's own IPC timeout, not a Hermes-level one: recycle this daemon so the next call
+        # spawns a fresh one instead of inheriting a request that may still hold _session_state_lock.
+        if _recycle_after_timeout(env):
+            result["daemon_recycled"] = True
     screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
@@ -1070,234 +1114,3 @@ registry.register(
     emoji="🌐",
     compat_args=("local",),  # advertised only when a local browser is on offer
 )
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _reload_daemon(daemon: tuple[str, ...]) -> bool:
-    """Stop one harness daemon (``daemon`` is a ``daemon_identity`` tuple) so the next call respawns a
-    fresh one; returns whether the stop command ran. Used to recycle a daemon left on unknown request
-    state by a timed-out browser_exec — a reused one can answer ping yet wedge every real request."""
-    cmd = _find_cli()
-    if not cmd:
-        return False
-    try:
-        _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(_base_subprocess_env(), daemon), 15)
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.warning("recycle of harness daemon %s failed: %s", daemon[-1], e, exc_info=True)
-        return False
-    return True
-
-def _harness_ipc_timed_out(stderr: str) -> bool:
-    """True when the CLI failed on the harness's own IPC response timeout. The daemon forwards CDP with
-    no timeout of its own, so a request wedged inside the stale-session recovery path surfaces here (a
-    fast exit-1 with ``_IPCResponseTimeout``), not as a Hermes-level timeout. A daemon that keeps
-    answering ping after such a failure is still unsafe to reuse: the abandoned request can hold
-    ``_session_state_lock`` and wedge every later call that takes the same recovery path."""
-    return "_IPCResponseTimeout" in stderr or "waiting for the daemon" in stderr
-
-def _recycle_after_timeout(env: dict) -> bool:
-    """Drop the current call's daemon from the driven set and stop it. Returns whether it was stopped."""
-    daemon = daemon_identity(env)
-    with _driven_daemons_lock:
-        _driven_daemons.pop(daemon, None)
-    return _reload_daemon(daemon)
-
-def _harness_credentials() -> dict:
-    """The harness's own credential from the active profile's secret scope, never ``os.environ``: under
-    multiplex that holds the LAUNCH profile's key, and a served profile's browser runs on its own (or none)."""
-    from agent.secret_scope import current_secret_scope, get_secret, serves_routed_profile
-    routed = serves_routed_profile()
-    scope = (current_secret_scope() or {}) if routed else None
-    values = {key: (scope.get(key) if routed else get_secret(key)) for key in _HARNESS_PASSTHROUGH_KEYS}
-    return {key: value for key, value in values.items() if value is not None}
-
-def _base_subprocess_env() -> dict:
-    from browser.session import build_browser_env
-    env = build_browser_env()
-    env.update(_harness_credentials())
-    # The harness runs on Hermes's own interpreter, but a bundled Desktop install boots that
-    # interpreter with its site dir on PYTHONPATH (no venv to activate), and the harness's daemon
-    # re-runs sys.executable. Point PYTHONPATH at the harness's site dir, replacing whatever the
-    # agent process inherited, so both the CLI and its daemon import the same packages.
-    env.pop("PYTHONHOME", None)
-    site_dir = _harness_site_dir()
-    if site_dir:
-        env["PYTHONPATH"] = site_dir
-    else:
-        env.pop("PYTHONPATH", None)
-    # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
-    env["PATH"] = merge_sane_path(env.get("PATH", ""))
-    env.setdefault("ANONYMIZED_TELEMETRY", "false")
-    # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
-    # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
-    namespace_harness_dirs(env, hermes_home_key())
-    # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
-    env.update(spawn_env("browser-harness-daemon"))
-    return env
-
-def _group_popen_kwargs() -> dict:
-    """Popen kwargs starting the CLI in its own process group (a new session on POSIX) so a
-    timeout can take down every process that inherited the capture pipes, not just the CLI
-    child. Windows also hides the console window."""
-    def _flags() -> dict:
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        return {"creationflags": windows_hide_flags() | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                "startupinfo": si}
-    # detached-spawn: ok — awaited CLI; a timeout kills its whole group (_run_cli_killing_process_group)
-    return _quiet(_flags, {}, "Windows hide-flags unavailable") if os.name == "nt" else {"start_new_session": True}
-
-def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
-                 task_id: Optional[str] = None, local: bool = False):
-    """Run Python code through the browser-use CLI, and return its output"""
-    from agent.redact import redact_sensitive_text
-    from tools.context import hosted_tool_refusal
-    from tools.registry import tool_error, tool_result
-    # A direct (non-dispatch) entry meets the same allowlist, before any setup.
-    if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
-        return tool_error(refusal)
-
-    # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
-    # evaluation could relax the floor and still pick the cloud for a rebinding host.
-    verdict = _code_url_verdict(code)
-    if verdict.blocked:
-        return tool_error(verdict.blocked)
-    # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
-    # literal stays on the route the previous call took.
-    route_key = _backend_cache_key(task_id, session)
-    local_sidecar = verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
-
-    cmd = _find_cli()
-    if not cmd:
-        return tool_error("browser-harness is missing from Hermes's Python environment. "
-                          "Run `hermes update` to re-sync it.")
-
-    env = _base_subprocess_env()
-    if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
-        env["BU_NAME"] = session
-    env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
-    if route_err:
-        return tool_error(route_err)
-    if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
-    _exec_route_is_sidecar[route_key] = local_sidecar
-    local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
-    bot_desktop_browser = bool(local_engine)
-    _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
-
-    # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
-    # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
-    private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
-    if session and not private_browser:
-        code = _OWN_TAB_PREAMBLE + code
-    # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
-    # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
-    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
-
-    workspace = _workspace_dir(task_id)
-    if workspace:
-        env["BH_AGENT_WORKSPACE"] = workspace
-
-    # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
-    # Chrome/CDP endpoint is reachable (their API key authenticates it)
-    if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
-        env["BU_AUTOSPAWN"] = "1"
-
-    timeout = _clamp_timeout(timeout_s)
-    started = time.time()
-
-    def dispatch() -> dict[str, Any]:
-        _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            daemon = daemon_identity(env)
-            _driven_daemons[daemon] = hermes_home_key()
-        # The first call starts the daemon and may run long (navigation, user code): own it as soon as
-        # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
-        from agent.periodic_scheduler import schedule
-        owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
-        try:
-            return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
-        except subprocess.TimeoutExpired:
-            # A call that outlived Hermes's own timeout is gone, but its CLI process group may have left
-            # the daemon holding an in-flight CDP request; recycle it so the next call spawns a fresh one
-            # instead of reusing daemon state this call can no longer vouch for.
-            reloaded = _reload_daemon(daemon)
-            return {"error_result": tool_error(
-                f"browser-use exec timed out after {timeout}s. "
-                + ("Its harness daemon was recycled so the next call gets a fresh one; "
-                   if reloaded else
-                   "The harness daemon could not be recycled and may be wedged; ")
-                + f"retry with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several "
-                "calls that append to workspace files — anything already written to the workspace is preserved."
-            )}
-        except OSError as e:
-            return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
-        finally:
-            owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
-            _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
-
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
-    else:
-        dispatched = dispatch()
-    _reload_if_republished(env, generation)
-    _own_harness_daemon(env)
-    if "proc" not in dispatched:
-        if "error_result" in dispatched:
-            return dispatched["error_result"]
-        return tool_result(dispatched)
-    proc = dispatched["proc"]
-
-    # browser_vault fill registers injected values with this forced model-egress
-    # boundary. Preserve raw stdout only for screenshot-path detection below.
-    result = {
-        "success": proc.returncode == 0,
-        "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
-    }
-    if workspace:
-        result["workspace"] = workspace
-    if session:
-        result["session"] = session
-    result.update(_take_real_profile_note(route_key))
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
-    if len(stderr) > _STDERR_CAP_CHARS:
-        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
-    if stderr:
-        result["stderr"] = stderr
-    if proc.returncode != 0 and _harness_ipc_timed_out(stderr):
-        # The harness's own IPC timeout, not a Hermes-level one: recycle this daemon so the next call
-        # spawns a fresh one instead of inheriting a request that may still hold _session_state_lock.
-        if _recycle_after_timeout(env):
-            result["daemon_recycled"] = True
-    screenshot = _find_screenshot(proc.stdout, started)
-    if screenshot:
-        result["screenshot_path"] = screenshot
-        native = _native_screenshot_result(result, screenshot)
-        if native is not None:
-            return native
-    return tool_result(result)
-
-BROWSER_EXEC_SCHEMA = {
-    "name": "browser_exec",
-    # Static fallback description, used only when the managed CLI is unavailable
-    "description": (_HEADER_BASE + _HELPERS_DIGEST
-                    + "\n\n(The browser-use CLI is not installed yet. Install it with `hermes tools` (Browser Automation → Browser Use).)"),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "code": {"type": "string", "description": "Python using the pre-imported browser helpers."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
-            "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
-                          "description": "Max seconds to wait for the code to finish.", "maximum": _MAX_TIMEOUT_S},
-        },
-        "required": ["code"],
-    },
-}

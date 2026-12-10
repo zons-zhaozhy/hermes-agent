@@ -1143,18 +1143,3 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
                 await _control_server.stop()
             remove_pid_file()
             release_gateway_runtime_lock()
-
-
-# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-def _cron_registry_profile_count(ticked: list) -> int:
-    """How many profiles one external provider's registry would hold: the *ticked* ones, plus the profiles
-    a plugin runs elsewhere, which are not ticked here but whose backend may arm its jobs in that registry.
-    By name, as a union: a standalone launch profile is ticked but not listed, a marked default the reverse."""
-    from hermes_cli.profiles import profiles_to_serve
-    try:
-        listed = profiles_to_serve(multiplex=True, include_run_elsewhere=True)
-    except OSError:
-        listed = []
-    return len({name for name, _home in [*ticked, *listed]})
-
-

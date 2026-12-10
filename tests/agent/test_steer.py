@@ -539,10 +539,11 @@ class TestSteerInjection:
     def test_pre_api_steer_drain_fires_on_user_steer_hook(self):
         from unittest.mock import patch
 
-        from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+        from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
 
         agent = _bare_agent()
         agent.session_id = "sess-steer-pre-api"
+        agent.steer("stop and report")
         messages = [
             {"role": "assistant", "tool_calls": [{"id": "a"}]},
             {"role": "tool", "content": "output", "tool_call_id": "a"},
@@ -551,7 +552,7 @@ class TestSteerInjection:
             patch("hermes_cli.lifecycle.has_hook", return_value=True),
             patch("hermes_cli.lifecycle.invoke_hook", return_value=[]) as invoke,
         ):
-            _inject_steer_after_newest_tool_result(agent, messages, "stop and report")
+            assert _deliver_pending_steer_at_tool_tail(agent, messages) is True
         assert invoke.call_args.args[0] == "on_user_steer"
         assert invoke.call_args.kwargs["message"] == "stop and report"
 

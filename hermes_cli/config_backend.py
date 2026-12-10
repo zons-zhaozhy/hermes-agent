@@ -681,29 +681,3 @@ def require_file_tooling(what: str) -> None:
         raise ConfigBackendUnavailable(
             f"{what} copies the local config.yaml, and the {get_config_backend().name!r} config "
             "backend has none. It is not available with this backend.")
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
-    """Replace a config file's document (comment-preserving merge for the file backend)."""
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(document=document, extra_content_on_create=extra_content_on_create))
-
-def write_config_keys(config_path: PathLike, updates: Mapping[str, Any]) -> None:
-    """Set several related dotted keys (``None`` removes one) as ONE write.
-
-    A remote backend sends them as one CAS PATCH, so a refusal of any of them (a lock, a value
-    check) changes none of them: a grouped edit such as a model switch (default + provider + ...)
-    never lands half-applied. The file backend applies them key by key, as before."""
-    _refuse_redacted_sets(config_path, {k: v for k, v in updates.items() if v is not None})
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(set={k: v for k, v in updates.items() if v is not None},
-                                        unset=tuple(k for k, v in updates.items() if v is None)))
-
-def write_changes(config_path: PathLike, changes: Changes) -> None:
-    """One :class:`Changes` write. Unlike :func:`write_config_keys`, a ``None`` in ``set`` stores
-    an explicit null (Remote Config: "no value", masking an inherited scalar); the file backend
-    writes it as YAML null."""
-    _refuse_redacted_sets(config_path, changes.set)
-    backend, home = _route(config_path)
-    backend.write_changes(home, changes)

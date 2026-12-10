@@ -711,18 +711,3 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
                  'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]
-
-
-# --- fork 定制覆盖区(合并脚本追加, 后定义胜出) ---
-def _store_key(store):
-    """Which profile's store *store* (a storage interface handle or a SessionDB) writes, or None."""
-    from persistence_assembly import Persistence
-    if isinstance(store, Persistence):
-        return store.scope.hermes_home_key
-    path = getattr(store, 'db_path', None)
-    if path is None:
-        return None
-    from hermes_constants import hermes_home_key
-    return hermes_home_key(Path(path).parent)
-
-

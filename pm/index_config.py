@@ -259,13 +259,3 @@ def bridged_index_settings(ambient: Mapping[str, str]) -> dict[str, str]:
         if value and not settings.get(uv_key):
             settings[uv_key] = value
     return settings
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-FORWARDED_UV_SETTINGS = frozenset({
-    "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_NO_INDEX",
-    "UV_FIND_LINKS", "UV_INDEX_STRATEGY", "UV_KEYRING_PROVIDER",
-    "UV_NATIVE_TLS", "UV_INSECURE_HOST", "UV_HTTP_TIMEOUT",
-    "UV_OFFLINE",  # transport-layer: a fully-cached/air-gapped resolve must stay offline
-    "UV_CONCURRENT_DOWNLOADS", "UV_HTTP_RETRIES",
-})

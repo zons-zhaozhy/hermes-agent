@@ -65,19 +65,3 @@ def _stage(directory, params):
         raise AuthorityRefusal('storage_unavailable') from exc
     return {'attached': True, 'path': str(path), 'mime': mime, 'name': path.name,
             'count': 1, 'remainder': '', 'text': f'[User attached image: {path.name}]', 'bytes': len(data)}
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-async def attach_bytes(connection, ref, params):
-    if (not isinstance(ref.session_id, str) or not ref.session_id
-            or set(params) - {'session_id', 'profile', 'content_base64', 'data', 'filename', 'ext'}
-            or any(not isinstance(value, str) for value in params.values())):
-        raise AuthorityRefusal('invalid_params')
-    if ref.session_id not in connection.subscriptions:
-        raise AuthorityRefusal('permission_denied')
-    # The declared ``profile`` selector names this owner's own home or is refused (dokterdok N73).
-    from gateway.session_busy_controls import authorize
-    authorize(connection, ref, params, 'session:submit')
-    # The owner, never the caller or ambient process profile, selects staging.
-    directory = Path(connection.authority.profile_id) / 'cache' / 'images'
-    return await asyncio.to_thread(_stage, directory, params)

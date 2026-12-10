@@ -219,6 +219,11 @@ def zai_coding_overload_retry_ceiling(short_attempts: int = _ZAI_CODING_OVERLOAD
     return short_attempts + len(_ZAI_CODING_OVERLOAD_LONG_BACKOFF) + 1
 
 
+def is_zai_coding_route(*, base_url: str | None, model: str | None) -> bool:
+    """Whether a request targets the subscription-backed Z.AI Coding GLM endpoint."""
+    return "/api/coding/paas/v4" in (base_url or "").lower() and (model or "").lower().startswith("glm-")
+
+
 # A wait longer than this is one a person feels: a non-rate-limit Retry-After this long is announced
 # when it starts, and on the Nous free tier an attended session ends the turn instead of sitting through it.
 LIVE_RETRY_WAIT_CAP_S = 60.0
@@ -241,73 +246,3 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-_CHINESE_RESET_PREFIX = "限额将在"
-
-_CHINESE_RESET_SUFFIX = "重置"
-
-def _chinese_reset_at_seconds(message: str) -> Optional[float]:
-    """Parse Z.AI's naive Beijing reset prose: 「限额将在 2026-11-11 00:41:05 重置」.
-
-    Contract:
-      Preconditions: ``message`` is the provider error text; malformed prose is allowed.
-      Postconditions: returns ``None`` for malformed prose, otherwise a non-negative delay.
-    """
-    start = message.find(_CHINESE_RESET_PREFIX)
-    if start < 0:
-        return None
-    start += len(_CHINESE_RESET_PREFIX)
-    end = message.find(_CHINESE_RESET_SUFFIX, start)
-    if end < 0:
-        return None
-    try:
-        when = datetime.strptime(message[start:end].strip(), "%Y-%m-%d %H:%M:%S").replace(
-            tzinfo=ZoneInfo("Asia/Shanghai"))
-    except ValueError:
-        return None
-    return max(0.0, (when - datetime.now(ZoneInfo("Asia/Shanghai"))).total_seconds())
-
-def is_zai_coding_route(*, base_url: str | None, model: str | None) -> bool:
-    """Whether a request targets the subscription-backed Z.AI Coding GLM endpoint."""
-    return "/api/coding/paas/v4" in (base_url or "").lower() and (model or "").lower().startswith("glm-")
-
-_RESETS_IN_RE = re.compile(
-    r"resets?\s+in\s+"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b\s*)?"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b\s*)?"
-    r"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b)?", re.IGNORECASE,
-)
-
-def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
-    if not any(m.groups()):  # "resets in" with no unit-bearing number: not this grammar
-        return None
-    return float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
-
-RETRY_DELAY_PATTERNS = (
-    (_QUOTA_RESET_DELAY_RE, _quota_reset_seconds),
-    (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
-    (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
-    (_RESETS_IN_RE, _resets_in_seconds),
-)
-
-def reset_delay_from_message(message: str) -> Optional[float]:
-    """Seconds-until-reset parsed from free-text provider error messages, or None."""
-    if not message:
-        return None
-    for pattern, to_seconds in RETRY_DELAY_PATTERNS:
-        m = pattern.search(message)
-        if m and (seconds := to_seconds(m)) is not None:
-            return seconds
-    return _chinese_reset_at_seconds(message)
-
-def is_zai_coding_overload_error(*, base_url: str | None, model: str | None, error: Any) -> bool:
-    """True only for the narrow Z.AI Coding Plan overload shape (429 + code
-    1305 / "temporarily overloaded"), so ordinary quota 429s still fail fast."""
-    text = _error_text(error)
-    return (
-        getattr(error, "status_code", None) == 429
-        and is_zai_coding_route(base_url=base_url, model=model)
-        and ("1305" in text or "temporarily overloaded" in text)
-    )

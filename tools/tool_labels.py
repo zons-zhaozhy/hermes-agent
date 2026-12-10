@@ -162,34 +162,3 @@ def labels_for_call(function_name: str, function_args: Any) -> list[ToolLabel]:
         label = label_for_tool_name(entry_name, arguments) if isinstance(entry_name, str) else None
         labels.append(label if label is not None else _unnamed_label(arguments))
     return labels
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _malformed_calls_label(count: int) -> ToolLabel:
-    unit = "call" if count == 1 else "calls"
-    return ToolLabel(kind="tool", app="Invalid tool call",
-                     action=f"{count} {unit} rejected (missing tool name)",
-                     emoji=DEFAULT_TOOL_EMOJI, name="", preview="")
-
-def labels_for_call(function_name: str, function_args: Any) -> list[ToolLabel]:
-    args = function_args if isinstance(function_args, dict) else {}
-    if function_name in ("tool_search", "tool_describe"):
-        return _bridge_labels(function_name, args)
-    if function_name != "tool_call":
-        label = label_for_tool_name(function_name, args)
-        return [label] if label is not None and label.kind != "tool" else []
-    entries = args.get("calls")
-    entries = entries if isinstance(entries, list) else [args]
-    labels = []
-    unnamed = 0
-    for entry in entries:
-        entry = entry if isinstance(entry, dict) else {}
-        arguments = entry.get("arguments")
-        label = label_for_tool_name(entry.get("name"), arguments)
-        if label is not None:
-            labels.append(label)
-        else:
-            unnamed += 1
-    if unnamed:
-        labels.append(_malformed_calls_label(unnamed))
-    return labels

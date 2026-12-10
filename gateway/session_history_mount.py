@@ -95,16 +95,3 @@ def require_history_access(authority, actor, sid, capability):
         raise AuthorityRefusal('not_found')
     if capability != 'session:read':
         raise read_only()
-
-
-# --- fork 定制覆盖区(合并脚本ast精确追加, 后定义胜出) ---
-def _reader(authority, actor, sid):
-    """The importer an import binding names, else the profile's owner: its native peer (the evidence
-    legacy adoption takes) or an operator. Knowing an old id is not ownership."""
-    from gateway.session_persistence import authority_persistence, owner_rule
-    from session_rules.legacy_local import binding_names
-    binding = authority_persistence(authority).bindings.history_binding(sid)
-    if binding is not None:
-        return binding_names(binding, actor.subject, owner_rule())
-    return ('session:operator' in actor.capabilities
-            or getattr(authority, '_native_legacy_transports', {}).get(actor.transport_id) == actor)
