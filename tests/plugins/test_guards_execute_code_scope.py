@@ -63,7 +63,11 @@ def _post(code: str, sid: str, status: str = "ok"):
 def test_code_querying_a_table_without_looking_is_blocked():
     sid = next(_SID)
     blocked = _pre(_GUESS_COLUMNS, sid)
-    assert blocked is not None and blocked.get("action") == "block"  # 期望: 拦
+    assert blocked is not None and blocked.get("action") == "block", (  # 期望: 拦
+        f"表={db_safety._code_tables(_GUESS_COLUMNS)} "
+        f"已确认={db_safety._get_confirmed_tables(sid)} "
+        f"检查={db_safety._check_code(_GUESS_COLUMNS, sid)}"
+    )
     assert "sessions" in blocked["message"]
 
 
