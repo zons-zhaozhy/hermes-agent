@@ -287,6 +287,31 @@ def test_pre_push_judges_a_checker_branch_pushed_from_an_older_checkout(tmp_path
     assert _remote_ref(remote, "clean") == ""
 
 
+# --- hook install target ----------------------------------------------------------------------
+
+
+def test_install_hook_ignores_a_shared_core_hooks_path(tmp_path):
+    """A machine-wide hook chain must not become the install target: writing there would change
+    every clone on the machine, while the chain forwards to the repo's own hooks anyway."""
+    repo = _engine_repo(tmp_path)
+    shared = tmp_path / "shared-hooks"
+    shared.mkdir()
+    shared_hook = shared / "pre-commit"
+    shared_hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    _git(repo, "config", "core.hooksPath", str(shared))
+
+    assert _check(repo, "--install-hook", "pre-commit").returncode == 0
+
+    installed = repo / ".git" / "hooks" / "pre-commit"
+    assert installed.is_file()
+    assert "scripts/check hook" in installed.read_text(encoding="utf-8")
+    assert shared_hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
+
+    assert _check(repo, "--uninstall-hook").returncode == 0
+    assert not installed.exists()
+    assert shared_hook.read_text(encoding="utf-8") == "#!/bin/sh\nexit 0\n"
+
+
 # --- M5: interpreter choice and the version guard ---------------------------------------------
 
 

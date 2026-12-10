@@ -252,7 +252,14 @@ def _run_all(args: argparse.Namespace) -> dict[str, tuple[int, str]]:
 
 
 def _hooks_dir() -> Path:
-    return Path(gitio.git(REPO, "rev-parse", "--path-format=absolute", "--git-path", "hooks").strip())
+    # `--git-path hooks` follows core.hooksPath, which commonly points at a machine-wide chain
+    # (~/.hermes/githooks here): installing there would edit every clone's hooks. The repo's own
+    # hooks live beside the common git dir (shared by its worktrees); the global chain forwards
+    # to them, so they still run.
+    common = gitio.git(
+        REPO, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    ).strip()
+    return Path(common) / "hooks"
 
 
 def _ours(target: Path) -> bool:
