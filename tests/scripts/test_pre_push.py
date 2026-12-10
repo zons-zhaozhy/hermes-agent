@@ -102,6 +102,145 @@ def test_plan_checks_handles_dependents_deletions_and_package_owned_typecheck(tm
     assert "profile-archives" not in guards_job.label
 
 
+def test_bulk_push_checks_receive_more_than_the_default_timeout(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    changed = []
+    for index in range(600):
+        rel = f"pkg/bulk_{index:03d}.py"
+        (repo / rel).write_text("VALUE = 1\n", encoding="utf-8")
+        changed.append(rel)
+
+    jobs, _ = pre_push.plan_checks(
+        repo, changed, "base", "HEAD", ruff_cmd=["ruff"], has_js_tools=False
+    )
+    timeouts: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pre_push.subprocess, "run", fake_run)
+    assert pre_push._execute_jobs(jobs) == 0
+    assert max(timeouts) > 300
+
+
+def test_bulk_snapshot_check_receives_more_than_the_default_timeout(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add snapshot checker")
+    pushed_sha = _git(repo, "rev-parse", "HEAD")
+    changed = [f"pkg/bulk_{index:03d}.py" for index in range(600)]
+    timeouts: list[float] = []
+    real_run = subprocess.run
+
+    def fake_run(argv, **kwargs):
+        if any(str(arg).endswith("scripts/check") for arg in argv):
+            timeouts.append(kwargs["timeout"])
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(pre_push, "_changed_files", lambda *_args: changed)
+    monkeypatch.setattr(pre_push.subprocess, "run", fake_run)
+    assert pre_push._judge_commit_snapshot(repo, pushed_sha, full_audit=True) == 0
+    assert max(timeouts) > 900
+
+
+def test_snapshot_default_uses_fast_lane_without_running_full_check(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    marker = tmp_path / "full_check_ran.txt"
+    (repo / "scripts/check").write_text(
+        "#!/usr/bin/env python3\n"
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check", "pkg/a.py")
+    _git(repo, "commit", "-q", "-m", "snapshot fast path")
+    pushed_sha = _git(repo, "rev-parse", "HEAD")
+
+    fast_calls: list[str] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_run_snapshot_fast_lane",
+        lambda _repo, _tree_dir, _git_dir, _index_file, _base, sha, _changed, **_kwargs: (
+            fast_calls.append(sha) or 0
+        ),
+    )
+    assert pre_push._judge_commit_snapshot(repo, pushed_sha) == 0
+    assert fast_calls == [pushed_sha]
+    assert not marker.exists()
+
+
+def test_full_audit_receipt_is_reused_only_for_the_same_tree(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    marker = tmp_path / "full_check_runs.txt"
+    (repo / "scripts/check").write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"p = Path({str(marker)!r})\n"
+        "p.write_text(str(int(p.read_text() or '0') + 1) if p.exists() else '1')\n",
+        encoding="utf-8",
+    )
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check", "pkg/a.py")
+    _git(repo, "commit", "-q", "-m", "audited tree")
+    audited_sha = _git(repo, "rev-parse", "HEAD")
+
+    assert pre_push._judge_commit_snapshot(repo, audited_sha, full_audit=True) == 0
+    assert marker.read_text(encoding="utf-8") == "1"
+
+    assert pre_push._judge_commit_snapshot(repo, audited_sha) == 0
+    assert marker.read_text(encoding="utf-8") == "1"
+
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "different tree")
+    changed_sha = _git(repo, "rev-parse", "HEAD")
+    fast_calls: list[str] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_run_snapshot_fast_lane",
+        lambda _repo, _tree_dir, _git_dir, _index_file, _base, sha, _changed, **_kwargs: (
+            fast_calls.append(sha) or 0
+        ),
+    )
+    assert pre_push._judge_commit_snapshot(repo, changed_sha) == 0
+    assert fast_calls == [changed_sha]
+    assert marker.read_text(encoding="utf-8") == "1"
+
+
+def test_full_audit_from_stdin_does_not_use_clean_head_fast_path(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    marker = tmp_path / "full_check_runs.txt"
+    (repo / "scripts/check").write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"p = Path({str(marker)!r})\n"
+        "p.write_text('ran')\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "audit checker")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "clean feature commit")
+    pushed_sha = _git(repo, "rev-parse", "HEAD")
+
+    fast_calls: list[str] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_run_for_diff",
+        lambda _repo, _base, sha, **_kwargs: fast_calls.append(sha) or 0,
+    )
+    monkeypatch.setattr(
+        "sys.stdin",
+        io.StringIO(f"refs/heads/main {pushed_sha} refs/heads/main {base_sha}\n"),
+    )
+
+    assert pre_push.main(["--repo", str(repo), "--from-stdin", "--full-audit"]) == 0
+    assert fast_calls == []
+    assert marker.read_text(encoding="utf-8") == "ran"
+
+
 def test_pre_push_catches_planted_errors_and_respects_exemptions_and_ignored_archives(tmp_path, capsys):
     repo = _init_repo(tmp_path)
     (repo / ".gitignore").write_text("*.tgz\n", encoding="utf-8")
@@ -179,7 +318,7 @@ def test_judge_commit_snapshot_runs_pushed_commits_own_checker(tmp_path):
 
     # Break the working copy of scripts/check; the snapshot fallback must still run pushed_sha's copy.
     (repo / "scripts/check").write_text("syntax error (((\n", encoding="utf-8")
-    assert pre_push._judge_commit_snapshot(repo, pushed_sha) == 0
+    assert pre_push._judge_commit_snapshot(repo, pushed_sha, full_audit=True) == 0
     assert marker.read_text(encoding="utf-8-sig") == f"--commit {pushed_sha}"
 
 
@@ -252,6 +391,8 @@ def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tm
     def fake_execute(jobs, *, dry_run=False, env=None, t_start=None):
         del dry_run, env, t_start
         for job in jobs:
+            if not job.label.startswith(("oxlint", "typecheck")):
+                continue
             snap_root = job.cwd if job.label.startswith("typecheck") else job.cwd.parents[1]
             untracked_visible = (snap_root / "untracked_noise.txt").exists()
             shared_link = (snap_root / "apps/desktop/node_modules/@hermes/shared").resolve()
@@ -355,7 +496,7 @@ def test_rename_sources_and_mts_cts_select_workspaces(tmp_path):
     assert "typecheck (bootstrap-installer)" in labels
     assert not any(label.startswith("oxlint (bootstrap-installer") for label in labels)
 
-    # .mts and .cts files must trigger both oxlint and typecheck (and health).
+    # .mts and .cts files must trigger both oxlint and typecheck; code health is full-audit-only.
     (repo / "apps/bootstrap-installer/src/helper.mts").write_text("export const m: number = 1;\n", encoding="utf-8")
     (repo / "apps/bootstrap-installer/src/cfg.cts").write_text("export const c: number = 2;\n", encoding="utf-8")
     mts_jobs, _ = pre_push.plan_checks(
@@ -369,7 +510,7 @@ def test_rename_sources_and_mts_cts_select_workspaces(tmp_path):
     mts_labels = [j.label for j in mts_jobs]
     assert "oxlint (bootstrap-installer, 2 file(s))" in mts_labels
     assert "typecheck (bootstrap-installer)" in mts_labels
-    assert "health" in pre_push._select_fast_guards(["apps/bootstrap-installer/src/helper.mts"])
+    assert "health" not in pre_push._select_fast_guards(["apps/bootstrap-installer/src/helper.mts"])
 
 
 def test_empty_stdin_does_nothing_and_head_other_uses_snapshot(tmp_path, monkeypatch):

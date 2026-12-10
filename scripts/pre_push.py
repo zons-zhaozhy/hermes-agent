@@ -4,13 +4,15 @@
 Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
 available from git hook stdin, else merge-base with ``origin/main``), executing Python and
 TypeScript lanes in parallel so clean-HEAD pushes stay fast while catching broken diffs before CI.
-Dirty or non-HEAD pushes materialize an isolated snapshot and run both the pushed commit's
-``scripts/check`` and the same workspace JS/TS lint + typecheck lane.
+Dirty or non-HEAD pushes materialize an isolated snapshot and run the same fast lane there.
+``--full-audit`` explicitly runs the pushed commit's complete ``scripts/check`` and records a
+tree-scoped receipt for later pushes.
 
 Usage:
     python scripts/pre_push.py                  # diff merge-base(origin/main, HEAD)..HEAD
     python scripts/pre_push.py --from-stdin     # read git pre-push refs from stdin (hook mode)
     python scripts/pre_push.py --base origin/main --head HEAD
+    python scripts/pre_push.py --base origin/main --head HEAD --full-audit
     python scripts/pre_push.py --dry-run        # print planned checks without running
 """
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 import shutil
 import subprocess
@@ -26,7 +29,7 @@ import tempfile
 import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -48,6 +51,10 @@ _JS_EXTS = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mt
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _PATH_ARG_LIMIT = 500
+_DEFAULT_CHECK_TIMEOUT_SECONDS = 300
+_DEFAULT_SNAPSHOT_TIMEOUT_SECONDS = 900
+_MAX_CHECK_TIMEOUT_SECONDS = 3_600
+_MAX_SNAPSHOT_TIMEOUT_SECONDS = 7_200
 # Mirrors ALL_ROOTS in scripts/check-windows-footguns.py so scoped footguns match `--all` scope.
 _FOOTGUN_ROOTS = (
     "hermes_cli",
@@ -90,9 +97,9 @@ _COVERED_CHECK_NAMES = frozenset(
         "backend-imports",
         "blob-size",
         "ruff",
-        "health",
     }
 )
+_AUDIT_RECEIPT_SCHEMA = 1
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,33 @@ class CheckJob:
     label: str
     argv: tuple[str, ...]
     cwd: Path
+    timeout_seconds: float = float(_DEFAULT_CHECK_TIMEOUT_SECONDS)
+
+
+def _bulk_timeout(changed_count: int, *, baseline: int, maximum: int) -> float:
+    """Scale a check deadline with the number of changed files.
+
+    Contract:
+      Preconditions: changed_count, baseline and maximum are non-negative.
+      Postconditions: the result is at least baseline and never exceeds maximum.
+    """
+    extra_seconds = max(0, changed_count - _PATH_ARG_LIMIT) // 2
+    return min(maximum, baseline + extra_seconds)
+
+
+def _jobs_with_bulk_timeout(jobs: Iterable[CheckJob], changed_count: int) -> list[CheckJob]:
+    """Apply the bulk-aware fast-path timeout to every planned check job.
+
+    Contract:
+      Preconditions: every job has a positive baseline timeout.
+      Postconditions: returned jobs preserve order and receive one shared scaled timeout.
+    """
+    timeout_seconds = _bulk_timeout(
+        changed_count,
+        baseline=_DEFAULT_CHECK_TIMEOUT_SECONDS,
+        maximum=_MAX_CHECK_TIMEOUT_SECONDS,
+    )
+    return [replace(job, timeout_seconds=timeout_seconds) for job in jobs]
 
 
 def _is_zero_sha(sha: str | None) -> bool:
@@ -385,10 +419,9 @@ def _select_fast_guards(
     # disk-walking archive checks are replaced by checking pushed paths directly.
     guards: list[str] = ["case-collisions"]
     has_py = any(p.endswith(".py") for p in changed)
-    has_ts = any(Path(p).suffix in _JS_EXTS for p in changed)
     tools_prefix = current_path("tools") + "/"
-    if has_py or has_ts:
-        guards.append("health")
+    # The cross-tree code-health ratchet is a full-audit concern. Running it here re-scans the
+    # complete fork delta and made ordinary pushes exceed the 900-second pre-push budget.
     if has_py or any(p in {".gitattributes", "pyproject.toml", "scripts/move/generate_shims.py"} for p in changed):
         guards.append("shims")
     if full_shebangs or "scripts/check_bash_shebangs.py" in changed:
@@ -652,7 +685,7 @@ def plan_checks(
         repo, changed, existing_set, base, has_js_tools=has_js_tools, oxlint_bin=oxlint_bin
     )
     jobs.extend(js_jobs)
-    return jobs, notes
+    return _jobs_with_bulk_timeout(jobs, len(changed)), notes
 
 
 def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
@@ -666,7 +699,7 @@ def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
-        timeout=300,
+        timeout=job.timeout_seconds,
         check=False,
     )
     elapsed = time.monotonic() - t0
@@ -819,6 +852,7 @@ def _run_snapshot_js_lane(
         print(f"pre-push: {note}", file=sys.stderr)
     if not js_jobs:
         return 0
+    js_jobs = _jobs_with_bulk_timeout(js_jobs, len(changed))
     js_env = {
         **os.environ,
         "GIT_DIR": git_dir,
@@ -828,13 +862,126 @@ def _run_snapshot_js_lane(
     return _execute_jobs(js_jobs, dry_run=dry_run, env=js_env)
 
 
-def _judge_commit_snapshot(
-    repo: Path, local_sha: str, *, base: str | None = None, dry_run: bool = False
+def _audit_receipt_path(repo: Path) -> Path:
+    """Return the Git-dir-local full-audit receipt path.
+
+    Contract:
+      Preconditions: ``repo`` belongs to a Git worktree.
+      Postconditions: the returned path is inside that worktree's Git directory.
+    """
+    git_dir = gitio.git(repo, "rev-parse", "--absolute-git-dir").strip()
+    return Path(git_dir) / "hermes" / "pre-push-audit.json"
+
+
+def _audit_identity(repo: Path, commit: str) -> dict[str, str | int]:
+    """Identify the code and policy inputs covered by a full audit.
+
+    Contract:
+      Preconditions: ``commit`` resolves to a Git commit in ``repo``.
+      Postconditions: returns a JSON-serializable identity bound to the commit tree and check policy.
+    """
+    tree = gitio.git(repo, "rev-parse", f"{commit}^{{tree}}").strip()
+
+    def blob(path: str) -> str:
+        return gitio.git(repo, "rev-parse", f"{tree}:{path}", check=False).strip()
+
+    return {
+        "schema": _AUDIT_RECEIPT_SCHEMA,
+        "tree": tree,
+        "scripts": blob("scripts"),
+        "ruff": blob("ruff.toml"),
+        "pyproject": blob("pyproject.toml"),
+    }
+
+
+def _audit_receipt_matches(repo: Path, commit: str) -> bool:
+    """Return whether a prior full audit covers this exact commit tree.
+
+    Contract:
+      Preconditions: ``commit`` resolves to a Git commit in ``repo``.
+      Postconditions: a malformed, stale, or differently-scoped receipt returns False.
+    """
+    path = _audit_receipt_path(repo)
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return receipt == _audit_identity(repo, commit)
+
+
+def _write_audit_receipt(repo: Path, commit: str) -> None:
+    """Persist a successful full-audit receipt for ``commit``.
+
+    Contract:
+      Preconditions: every full-audit check passed for ``commit``.
+      Postconditions: future pushes of the same tree can reuse the receipt; replacement is atomic.
+    """
+    path = _audit_receipt_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(_audit_identity(repo, commit), sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def _run_snapshot_fast_lane(
+    repo: Path,
+    tree_dir: Path,
+    git_dir: str,
+    index_file: Path,
+    base: str,
+    head: str,
+    changed: list[str],
+    *,
+    dry_run: bool = False,
 ) -> int:
-    """Materialize ``local_sha`` and run both its ``scripts/check --commit`` and the JS/TS lane."""
+    """Run changed-files checks against an isolated pushed-tree snapshot.
+
+    Contract:
+      Preconditions: ``tree_dir`` contains the checkout emitted from ``head``.
+      Postconditions: returns the aggregate diff-scoped check result without running full code health.
+    """
+    if _has_js_workspace_changes(changed):
+        _link_node_modules_into_snapshot(repo, tree_dir)
+    tree_env = {
+        **os.environ,
+        "GIT_DIR": git_dir,
+        "GIT_WORK_TREE": str(tree_dir),
+        "GIT_INDEX_FILE": str(index_file),
+    }
+    return _run_for_diff(
+        tree_dir,
+        base,
+        head,
+        changed_override=changed,
+        dry_run=dry_run,
+        env=tree_env,
+    )
+
+
+def _judge_commit_snapshot(
+    repo: Path,
+    local_sha: str,
+    *,
+    base: str | None = None,
+    dry_run: bool = False,
+    full_audit: bool = False,
+) -> int:
+    """Judge a pushed commit in an isolated snapshot.
+
+    Contract:
+      Preconditions: ``local_sha`` is a commit in ``repo``.
+      Postconditions: default mode runs the changed-files fast lane; ``full_audit`` runs the complete
+        checker and writes a reusable receipt only after success.
+    """
     git_dir = gitio.git(repo, "rev-parse", "--absolute-git-dir").strip()
     effective_base = base or _resolve_push_base(repo, None, local_sha, None)
     changed = _changed_files(repo, effective_base, local_sha)
+    if not full_audit and _audit_receipt_matches(repo, local_sha):
+        print(f"pre-push: reused full-audit receipt for {local_sha[:12]}")
+        return 0
     with tempfile.TemporaryDirectory(prefix="hermes-prepush-snap-") as tmp:
         tree_dir = Path(tmp) / "tree"
         tree_dir.mkdir()
@@ -853,16 +1000,12 @@ def _judge_commit_snapshot(
                 return 2
         check_script = tree_dir / "scripts" / "check"
         if not check_script.is_file():
-            if _has_js_workspace_changes(changed):
-                _link_node_modules_into_snapshot(repo, tree_dir)
-            tree_env = {
-                **os.environ,
-                "GIT_DIR": git_dir,
-                "GIT_WORK_TREE": str(tree_dir),
-                "GIT_INDEX_FILE": str(index_file),
-            }
-            return _run_for_diff(
-                tree_dir, effective_base, local_sha, changed_override=changed, dry_run=dry_run, env=tree_env
+            return _run_snapshot_fast_lane(
+                repo, tree_dir, git_dir, index_file, effective_base, local_sha, changed, dry_run=dry_run
+            )
+        if not full_audit:
+            return _run_snapshot_fast_lane(
+                repo, tree_dir, git_dir, index_file, effective_base, local_sha, changed, dry_run=dry_run
             )
         check_rc = 0
         check_argv = [sys.executable, str(check_script)]
@@ -879,15 +1022,28 @@ def _judge_commit_snapshot(
                 cwd=tree_dir,
                 env=run_env,
                 stdin=subprocess.DEVNULL,
-                timeout=900,
+                timeout=_bulk_timeout(
+                    len(changed),
+                    baseline=_DEFAULT_SNAPSHOT_TIMEOUT_SECONDS,
+                    maximum=_MAX_SNAPSHOT_TIMEOUT_SECONDS,
+                ),
                 check=False,
             )
             check_rc = proc.returncode
         js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
-        return check_rc if check_rc != 0 else js_rc
+        result = check_rc if check_rc != 0 else js_rc
+        if result == 0 and not dry_run:
+            _write_audit_receipt(repo, local_sha)
+        return result
 
 
-def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:
+def _run_from_git_stdin(
+    repo: Path,
+    *,
+    base_override: str | None = None,
+    dry_run: bool = False,
+    full_audit: bool = False,
+) -> int:
     """Judge every ref pushed via git pre-push stdin, falling back to snapshot for non-HEAD/dirty trees."""
     raw_lines = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
     if not raw_lines:
@@ -922,14 +1078,20 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
         if base == local_sha:
             continue
-        if local_sha == head_sha:
+        if local_sha == head_sha and not full_audit:
             changed = _changed_files(repo, base, local_sha)
             allow_untracked = not _needs_strict_clean(repo, changed)
             if _is_clean(allow_untracked):
                 if _run_for_diff(repo, base, local_sha, changed_override=changed, dry_run=dry_run) != 0:
                     status = 1
                 continue
-        if _judge_commit_snapshot(repo, local_sha, base=base, dry_run=dry_run) != 0:
+        if _judge_commit_snapshot(
+            repo,
+            local_sha,
+            base=base,
+            dry_run=dry_run,
+            full_audit=full_audit,
+        ) != 0:
             status = 1
     return status
 
@@ -941,6 +1103,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--files", nargs="*", default=None, help="explicit repo-relative files instead of git diff")
     parser.add_argument("--from-stdin", action="store_true", help="read git pre-push ref lines from stdin")
+    parser.add_argument(
+        "--full-audit",
+        action="store_true",
+        help="run the complete checker and record a tree-scoped receipt",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print planned checks without running them")
     args = parser.parse_args(argv)
 
@@ -952,7 +1119,12 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["GIT_WORK_TREE"] = str(repo)
     try:
         if args.from_stdin:
-            return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run)
+            return _run_from_git_stdin(
+                repo,
+                base_override=args.base,
+                dry_run=args.dry_run,
+                full_audit=args.full_audit,
+            )
         head = gitio.resolve_rev(repo, args.head)
         base = _resolve_push_base(repo, args.base, head, None)
         head_sha = gitio.commit_or_none(repo, "HEAD")
@@ -964,12 +1136,18 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             return _run_for_diff(repo, base, head, explicit_files=args.files, dry_run=args.dry_run)
-        if head == head_sha:
+        if head == head_sha and not args.full_audit:
             changed = _changed_files(repo, base, head)
             allow_untracked = not _needs_strict_clean(repo, changed)
             if _worktree_is_clean(repo, allow_untracked=allow_untracked):
                 return _run_for_diff(repo, base, head, changed_override=changed, dry_run=args.dry_run)
-        return _judge_commit_snapshot(repo, head, base=base, dry_run=args.dry_run)
+        return _judge_commit_snapshot(
+            repo,
+            head,
+            base=base,
+            dry_run=args.dry_run,
+            full_audit=args.full_audit,
+        )
     except RuntimeError as exc:
         print(f"pre-push: {exc}", file=sys.stderr)
         return 2
