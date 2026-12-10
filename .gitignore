@@ -369,3 +369,8 @@ work/*.sqlite
 # 需求文档原件不入库，仓库里只留转写稿
 work/**/*.pdf
 work/**/*.docx
+
+# 本地会话检查点（含当前会话 RESUME），不进仓库
+work/TASK_STATE.md
+work/TASK_STATE.archive.md
+work/RESUME/
