@@ -84,6 +84,11 @@ index="$(git rev-parse --path-format=absolute --git-path index)" || exit 1
 export GIT_INDEX_FILE="$index"
 tree="$(git write-tree)" || exit 1
 git cat-file -e "$tree:scripts/check" 2>/dev/null || exit 0
+if [ -f "$repo/scripts/pre_push.py" ]; then
+  # Changed-files lane: same engine as pre-push, scoped to the index diff. The complete
+  # 26-check suite stays available as `scripts/check --staged` / `just check` and in CI.
+  exec "$py" "$repo/scripts/pre_push.py" --staged
+fi
 judge "$tree" --staged
 """,
     # stdin: "<local ref> <local sha> <remote ref> <remote sha>" per pushed ref; an all-zero
@@ -134,7 +139,7 @@ _GUARDS = {
 # (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
 _DIFF_GUARDS = {
     "blob-size": ["scripts/ci/check_blob_size.py"],
-    "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
+    "ty": ["scripts/ci/lint_baseline.py", "ty-gate", "--scope", "changed"],
 }
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 

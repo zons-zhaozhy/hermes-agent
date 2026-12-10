@@ -678,7 +678,12 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 
 def cmd_ty_gate(args: argparse.Namespace) -> int:
-    """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
+    """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``).
+
+    ``--scope full`` (the default) keeps the CI-equivalent whole-repo comparison; ``--scope
+    changed`` runs ty only over the changed ``.py``/``.pyi`` paths, which ``scripts/check`` uses
+    for its local lane (CI still runs the full comparison).
+    """
     repo = args.repo.resolve()
     head_commit = gitio.commit_or_none(repo, args.head) if args.head else None
     base_tip = head_commit or "HEAD"
@@ -693,12 +698,22 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
         return 0
     line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
+    ty_scope = args.scope
+    changed_paths = sorted({path for c in changes for path in (c.old, c.new) if path})
+    if ty_scope == "changed":
+        head_files = [p for p in changed_paths if p.endswith((".py", ".pyi")) and (repo / p).is_file()]
+        base_files = [p for p in changed_paths if p.endswith((".py", ".pyi"))]
+    else:
+        head_files = base_files = None
     try:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
         with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
+            present_base = (
+                None if base_files is None else [p for p in base_files if (wt / p).is_file()]
+            )
             with ThreadPoolExecutor(max_workers=2) as pool:
-                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
+                f_head = pool.submit(_run_ty, repo, head_files, ty_cmd, ty_python=ty_python)
+                f_base = pool.submit(_run_ty, wt, present_base, ty_cmd, ty_python=ty_python)
                 head_ty, base_ty = f_head.result(), f_base.result()
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
@@ -722,12 +737,16 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
             exclude_prefixes=DEFAULT_TY_EXCLUDE_PREFIXES,
         )
         if rc == 0:
-            scope = (
+            py_scope = (
                 "custom --ty-python env"
                 if args.ty_python
                 else "first-party/stdlib only; third-party SDK imports not typechecked"
             )
-            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({scope}) (ok)")
+            file_scope = (
+                "full repo" if ty_scope == "full"
+                else f"{len(head_files)} changed Python file(s); CI still runs the full comparison"
+            )
+            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({py_scope}; {file_scope}) (ok)")
         return rc
 
 
@@ -771,6 +790,10 @@ def main(argv: list[str] | None = None) -> int:
     p_gate = sub.add_parser("ty-gate", help="run the blocking ty new-error gate locally (used by scripts/check)")
     p_gate.add_argument("--base", default=None)
     p_gate.add_argument("--head", default=None)
+    p_gate.add_argument(
+        "--scope", choices=("changed", "full"), default="full",
+        help="full (default): CI-equivalent repo scan; changed: typecheck only changed .py/.pyi paths",
+    )
     p_gate.set_defaults(func=cmd_ty_gate)
 
     args = parser.parse_args(argv)

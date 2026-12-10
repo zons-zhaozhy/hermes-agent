@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -388,7 +389,7 @@ def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tm
 
     observed: list[tuple[str, Path, bool, Path]] = []
 
-    def fake_execute(jobs, *, dry_run=False, env=None, t_start=None):
+    def fake_execute(jobs, *, dry_run=False, env=None, t_start=None, lane="pre-push"):
         del dry_run, env, t_start
         for job in jobs:
             if not job.label.startswith(("oxlint", "typecheck")):
@@ -786,3 +787,28 @@ def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_c
     (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
     proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_staged_lane_judges_the_index_not_the_worktree(tmp_path, monkeypatch):
+    """A pre-commit run must judge the bytes being committed: an unstaged worktree edit is invisible."""
+    repo = _init_repo(tmp_path)
+    (repo / "pkg/a.py").write_text("CLEAN = 1\n", encoding="utf-8")
+    _git(repo, "add", "pkg/a.py")
+    (repo / "pkg/a.py").write_text("WORKTREE_ONLY = 1\n", encoding="utf-8")
+
+    seen = {}
+
+    def fake_plan(repo_root, changed, base, head, **kwargs):
+        seen["content"] = (repo_root / "pkg/a.py").read_text(encoding="utf-8")
+        probe = (
+            "import pathlib, sys; sys.exit(1 if 'WORKTREE_ONLY' in "
+            "pathlib.Path('pkg/a.py').read_text() else 0)"
+        )
+        return [pre_push.CheckJob("index probe", (sys.executable, "-c", probe), repo_root)], []
+
+    monkeypatch.setattr(pre_push, "plan_checks", fake_plan)
+    assert pre_push.main(["--repo", str(repo), "--staged"]) == 0
+    assert seen["content"] == "CLEAN = 1\n"
+
+    _git(repo, "add", "pkg/a.py")
+    assert pre_push.main(["--repo", str(repo), "--staged"]) == 1

@@ -419,3 +419,27 @@ def test_ty_gate_missing_ty_exits_2_without_traceback(tmp_path, monkeypatch, cap
     assert rc == 2
     assert "ty gate failed: ty gate needs ty 1.1.0; found none." in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_ty_gate_changed_scope_skips_untouched_files_but_blocks_changed_ones(tmp_path):
+    """Local scope: a pre-existing planted error in an unchanged file stays green, a new one fails."""
+    repo, _ = _init_repo(tmp_path)
+    (repo / "pkg/other.py").write_text("OLD = 1  # PLANTED_TY\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "preexisting error in untouched file")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    ruff_bin, ty_bin = _make_fake_tools(tmp_path)
+    argv = [
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "ty-gate", "--base", base_sha, "--scope", "changed",
+    ]
+
+    (repo / "pkg/mod.py").write_text("NEW = 1\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "benign change")
+    assert lint_baseline.main(argv) == 0
+
+    (repo / "pkg/mod.py").write_text("NEW = 1  # PLANTED_TY\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "planted in changed file")
+    assert lint_baseline.main(argv) == 1

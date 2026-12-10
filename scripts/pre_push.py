@@ -10,6 +10,7 @@ tree-scoped receipt for later pushes.
 
 Usage:
     python scripts/pre_push.py                  # diff merge-base(origin/main, HEAD)..HEAD
+    python scripts/pre_push.py --staged         # judge the index (the pre-commit hook runs this)
     python scripts/pre_push.py --from-stdin     # read git pre-push refs from stdin (hook mode)
     python scripts/pre_push.py --base origin/main --head HEAD
     python scripts/pre_push.py --base origin/main --head HEAD --full-audit
@@ -712,6 +713,7 @@ def _execute_jobs(
     dry_run: bool = False,
     env: dict[str, str] | None = None,
     t_start: float | None = None,
+    lane: str = "pre-push",
 ) -> int:
     start = time.monotonic() if t_start is None else t_start
     if dry_run:
@@ -730,7 +732,7 @@ def _execute_jobs(
             print()
     total = time.monotonic() - start
     status = "FAILED: " + ", ".join(r[0].label for r in failed) if failed else "ok"
-    print(f"pre-push: {len(results)} check(s) in {total:.2f}s ({status})")
+    print(f"{lane}: {len(results)} check(s) in {total:.2f}s ({status})")
     return 1 if failed else 0
 
 
@@ -743,6 +745,7 @@ def _run_for_diff(
     changed_override: list[str] | None = None,
     dry_run: bool = False,
     env: dict[str, str] | None = None,
+    lane: str = "pre-push",
 ) -> int:
     t_start = time.monotonic()
     if explicit_files is not None:
@@ -760,16 +763,16 @@ def _run_for_diff(
 
     jobs, notes = plan_checks(repo, changed, base, head)
     for note in notes:
-        print(f"pre-push: {note}", file=sys.stderr)
+        print(f"{lane}: {note}", file=sys.stderr)
     omitted = _omitted_checks(repo, changed)
     if not jobs:
-        print(f"pre-push: 0 checks needed ({len(changed)} changed file(s))")
+        print(f"{lane}: 0 checks needed ({len(changed)} changed file(s))")
         if omitted:
-            print(f"pre-push: not run: {', '.join(omitted)} (run `just check` for full suite)")
+            print(f"{lane}: not run: {', '.join(omitted)} (run `just check` for full suite)")
         return 0
-    rc = _execute_jobs(jobs, dry_run=dry_run, env=env, t_start=t_start)
+    rc = _execute_jobs(jobs, dry_run=dry_run, env=env, t_start=t_start, lane=lane)
     if omitted:
-        print(f"pre-push: not run: {', '.join(omitted)} (run `just check` for full suite)")
+        print(f"{lane}: not run: {', '.join(omitted)} (run `just check` for full suite)")
     return rc
 
 
@@ -936,6 +939,7 @@ def _run_snapshot_fast_lane(
     changed: list[str],
     *,
     dry_run: bool = False,
+    lane: str = "pre-push",
 ) -> int:
     """Run changed-files checks against an isolated pushed-tree snapshot.
 
@@ -958,7 +962,42 @@ def _run_snapshot_fast_lane(
         changed_override=changed,
         dry_run=dry_run,
         env=tree_env,
+        lane=lane,
     )
+
+
+def _run_staged(repo: Path, *, dry_run: bool = False) -> int:
+    """Judge the staged index with the changed-files fast lane.
+
+    Contract:
+      Preconditions: ``repo`` is inside a Git worktree with an index.
+      Postconditions: runs the pre-push fast lane against a private checkout of the index tree,
+        never touching the user's worktree or index; returns the aggregate check status.
+    """
+    tree = gitio.git(repo, "write-tree").strip()
+    base = gitio.commit_or_none(repo, "HEAD") or _EMPTY_TREE
+    changed = _changed_files(repo, base, tree)
+    git_dir = gitio.git(repo, "rev-parse", "--absolute-git-dir").strip()
+    with tempfile.TemporaryDirectory(prefix="hermes-staged-snap-") as tmp:
+        tree_dir = Path(tmp) / "tree"
+        tree_dir.mkdir()
+        index_file = Path(tmp) / "index"
+        snap_env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index_file)}
+        for git_args in (
+            ["git", "read-tree", tree],
+            ["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"],
+        ):
+            step = subprocess.run(
+                git_args, cwd=repo, env=snap_env, capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=300, check=False,
+            )
+            if step.returncode != 0:
+                print(f"pre-commit: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)
+                return 2
+        return _run_snapshot_fast_lane(
+            repo, tree_dir, git_dir, index_file, base, tree, changed,
+            dry_run=dry_run, lane="pre-commit",
+        )
 
 
 def _judge_commit_snapshot(
@@ -1103,6 +1142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--files", nargs="*", default=None, help="explicit repo-relative files instead of git diff")
     parser.add_argument("--from-stdin", action="store_true", help="read git pre-push ref lines from stdin")
+    parser.add_argument("--staged", action="store_true", help="judge the index (the pre-commit hook runs this)")
     parser.add_argument(
         "--full-audit",
         action="store_true",
@@ -1118,6 +1158,8 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("GIT_DIR") and not os.environ.get("GIT_WORK_TREE"):
         os.environ["GIT_WORK_TREE"] = str(repo)
     try:
+        if args.staged:
+            return _run_staged(repo, dry_run=args.dry_run)
         if args.from_stdin:
             return _run_from_git_stdin(
                 repo,
