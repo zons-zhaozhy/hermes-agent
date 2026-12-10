@@ -461,6 +461,16 @@ def _is_terminal_with_command(tool_name: str, args: dict) -> bool:
     return tool_name == "terminal" and bool(args.get("command"))
 
 
+def _is_execute_code_with_code(tool_name: str, args: dict) -> bool:
+    return tool_name == "execute_code" and bool(args.get("code"))
+
+
+_BLOCK_IDENTICAL_CODE = (
+    "[NO-GUESSING BLOCK] 这段代码与上一次失败的代码逐字相同——禁止原样重发。\n"
+    "先读上次报错全文，定位到出错的那一行，改完代码再发。"
+)
+
+
 def _is_registry_list_call(command: str) -> bool:
     """Contract: 判定命令是否为真正的 build.sh/deploy.sh --list 注册表列举调用。
 
@@ -553,6 +563,12 @@ def _on_pre_tool_call(**kwargs):
     tool_name = kwargs.get("tool_name", "")
     args = kwargs.get("args", {})
     if not _is_terminal_with_command(tool_name, args):
+        # 代码执行工具只管一条：与上次失败的代码逐字相同不许原样重发
+        if _is_execute_code_with_code(tool_name, args):
+            code = _normalize(args["code"])
+            sid = kwargs.get("session_id", "")
+            if code == _state(sid).get("last_failed_code"):
+                return _block_with_escalation("R1", code, _BLOCK_IDENTICAL_CODE, sid)
         return {}
     command = _normalize(args["command"])
     state = _state(kwargs.get("session_id", ""))
@@ -701,10 +717,24 @@ def _on_post_tool_call(**kwargs):
     if not isinstance(result, dict):
         result = {}
     if not _is_terminal_with_command(tool_name, args):
+        state = _state(kwargs.get("session_id", ""))
+        # 代码执行工具失败同样要登记：下一次模型调用前提醒先处理报错
+        if _is_execute_code_with_code(tool_name, args):
+            failed = (
+                kwargs.get("status") in ("error", "failed")
+                or bool(result.get("error"))
+                or result.get("exit_code", 0) not in (None, 0)
+            )
+            if failed:
+                state["last_failed_code"] = _normalize(args["code"])
+                state["need_fail_reminder"] = True
+            else:
+                state.pop("last_failed_code", None)
+            return {}
         # 失败之后任何一次成功的非终端调用（读报错、改文件……）都说明已针对失败做过处理：
         # 清除「上次失败」标记，让有依据的重跑放行；同命令失败 2 次的上限（规则 2）不受影响。
         if kwargs.get("status") == "ok":
-            _state(kwargs.get("session_id", "")).pop("last_failed_command", None)
+            state.pop("last_failed_command", None)
         return {}
     command = _normalize(args["command"])
     exit_code = result.get("exit_code", 0)

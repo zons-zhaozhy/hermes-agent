@@ -132,6 +132,75 @@ def _plugin_disabled() -> bool:
     }
 
 
+# ── 代码执行工具：SQL 藏在 Python 字符串里 ────────────────────────────
+# 这段代码里确实在发语句的迹象；没有它，字符串里的 SELECT 只是文字
+_CODE_DB_EXECUTOR = re.compile(
+    r"sqlite3|\.execute\(|\.executemany\(|read_sql\(|cursor\(", re.IGNORECASE
+)
+# 字符串以 SQL 关键字开头才算一条语句；散文里提到 select from 不算
+_CODE_SQL_START = re.compile(
+    r"^\s*(SELECT|INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|WITH)\b", re.IGNORECASE
+)
+_CODE_STRING_LITERAL = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"")
+_PRAGMA_TABLE = re.compile(
+    r"PRAGMA\s+table_info\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
+)
+# 带理由的豁免标记（与 # dbtarget-ok 同一约定：必须写原因）
+_CODE_SCHEMA_OK = "# dbschema-ok:"
+# 系统目录与无目标的探测不需要先看列
+_NO_LOOKUP_TABLES = {"sqlite_master", "sqlite_temp_master", "dual", "information_schema", "pg_catalog"}
+
+
+def _code_tables(code: str) -> set[str]:
+    """代码字符串字面量里，以 SQL 关键字开头的语句所针对的表。
+
+    Contract:
+      Preconditions: code 是代码执行工具收到的整段文本。
+      Postconditions: 返回小写表名集合；注释行不计；没有发语句迹象时返回空集合；从不抛出。
+    """
+    body = "\n".join(
+        line for line in code.splitlines() if not line.lstrip().startswith("#")
+    )
+    if not _CODE_DB_EXECUTOR.search(body):
+        return set()
+    tables: set[str] = set()
+    for literal in _CODE_STRING_LITERAL.findall(body):
+        sql = literal[1:-1]  # the regex keeps the quotes; SQL starts after them
+        if not _CODE_SQL_START.match(sql):
+            continue
+        tables |= _extract_tables_from_sql(sql)
+    return {table.lower() for table in tables} - _NO_LOOKUP_TABLES
+
+
+def _check_code(code: str, sid: str) -> Optional[dict[str, Any]]:
+    """代码里的查询：涉及的每张表都要在同段代码或本会话里看过列。
+
+    Contract:
+      Postconditions: 返回 None（放行）或 block 字典；从不抛出。
+    """
+    if _CODE_SCHEMA_OK in code:
+        return None
+    tables = _code_tables(code)
+    if not tables:
+        return None
+    looked = {name.lower() for name in _PRAGMA_TABLE.findall(code)} | _get_confirmed_tables(sid)
+    missing = tables - looked
+    if not missing:
+        return None
+    return {
+        "action": "block",
+        "message": (
+            "[DBSafety] 查库前先看表结构：这段代码查了表，却没有先看它的列。\n"
+            f"  没看过列的表: {', '.join(sorted(missing))}\n"
+            "  修复: 在查询之前加一行，用真实输出看列，再按看到的列名写语句：\n"
+            "    cols = [r[1] for r in db.execute('PRAGMA table_info(表名)')]\n"
+            "    print(cols)\n"
+            "  列名凭印象写会直接报「no such column」；确实不需要看时在代码里写 "
+            "`# dbschema-ok: 原因`。"
+        ),
+    }
+
+
 def _extract_tables_from_sql(sql: str) -> set[str]:
     """Extract table names from SQL (FROM/INTO/UPDATE/JOIN clauses)."""
     # FROM/JOIN table_name
@@ -178,8 +247,16 @@ def on_post_tool_call(**kwargs) -> None:
     sid = kwargs.get("session_id", "") or kwargs.get("task_id", "")
     tool_name = kwargs.get("tool_name", "")
 
+    args = kwargs.get("args") or {}
+
+    # 代码执行工具：看过列且这一步自己没失败，才记下这张表
+    if tool_name == "execute_code":
+        if kwargs.get("status") not in ("error", "failed"):
+            for table in _PRAGMA_TABLE.findall(str(args.get("code", ""))):
+                _get_confirmed_tables(sid).add(table.lower())
+        return
+
     if tool_name == "terminal":
-        args = kwargs.get("args") or {}
         cmd = str(args.get("command", ""))
         # A failed command confirmed nothing, and a command that also writes
         # cannot confirm: the write runs before the schema is ever seen.
@@ -219,10 +296,13 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
 
     sid = kwargs.get("session_id", "") or kwargs.get("task_id", "")
     tool_name = kwargs.get("tool_name", "")
+    args = kwargs.get("args") or {}
+    if tool_name == "execute_code":
+        return _check_code(str(args.get("code", "")), sid)
+
     if tool_name != "terminal":
         return None
 
-    args = kwargs.get("args") or {}
     cmd = str(args.get("command", "")).strip()
 
     # DB client segments carrying SQL — SQL keywords in code/prose are not SQL,
