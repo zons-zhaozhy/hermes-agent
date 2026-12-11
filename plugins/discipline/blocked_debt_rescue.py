@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from plugins.discipline._turn_window import previous_turn_window
+
 logger = logging.getLogger("hermes.plugins.blocked_debt_rescue")
 
 _FAILURE_MARKERS = ("已拦截", "已被拦截", "failed argument validation", "The tool was NOT invoked")
@@ -41,17 +43,13 @@ def _msg_text(msg: Any) -> str:
 
 
 def _window(history: list) -> list:
-    """取最近一条 user 消息之后的任务窗口。
+    """刚结束的回合的任务窗口。
 
     Contract:
-      Preconditions: history 为消息 dict 列表（容忍 None/非 dict 项）
-      Postconditions: 返回 list[dict]；无 user 消息时返回 []
+      Preconditions: history 为 pre_llm_call 收到的消息列表（容忍 None/非 dict 项）
+      Postconditions: 返回 list[dict]；没有已结束的回合时返回 []
     """
-    last_user = -1
-    for i, msg in enumerate(history):
-        if isinstance(msg, dict) and msg.get("role") == "user":
-            last_user = i
-    return [m for m in history[last_user + 1:] if isinstance(m, dict)] if last_user >= 0 else []
+    return previous_turn_window(history)
 
 
 def _on_pre_llm_call(**kwargs: Any) -> Optional[dict[str, Any]]:

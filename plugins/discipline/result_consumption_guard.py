@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from plugins.discipline._turn_window import previous_turn_window
+
 logger = logging.getLogger("hermes.plugins.result_consumption_guard")
 
 _COMPLETION_WORDS = ("完成", "交付", "搞定", "收尾", "已落地")
@@ -61,19 +63,15 @@ def _msg_text(msg: Any) -> str:
 
 
 def _pending_proc_ids(history: list) -> set[str]:
-    """窗口（最近一条 user 之后）内「出现过但此后再未被 assistant 引用」的后台进程 id 集。
+    """刚结束的回合内「出现过但此后再未被 assistant 引用」的后台进程 id 集。
 
     Contract:
-      Preconditions: history 为消息 dict 列表（容忍 None/非 dict 项）
-      Postconditions: 返回 proc_ 前缀 id 的 set；无 user 消息返回空集
+      Preconditions: history 为 pre_llm_call 收到的消息 dict 列表（容忍 None/非 dict 项）
+      Postconditions: 返回 proc_ 前缀 id 的 set；没有已结束的回合时返回空集
     """
-    last_user = -1
-    for i, msg in enumerate(history):
-        if isinstance(msg, dict) and msg.get("role") == "user":
-            last_user = i
-    if last_user < 0:
+    window = previous_turn_window(history)
+    if not window:
         return set()
-    window = [m for m in history[last_user + 1:] if isinstance(m, dict)]
     seen: set[str] = set()
     consumed: set[str] = set()
     for msg in window:
@@ -110,11 +108,11 @@ def _on_pre_llm_call(**kwargs: Any) -> Optional[dict[str, Any]]:
         injected.extend(fresh)
         return {
             "context": (
-                f"【结果消费守卫】以下后台任务的结果你还没有看过就准备收尾："
-                f"{', '.join(fresh)}。完成声明只覆盖本轮重新验证过的范围——先用 "
+                f"【结果消费守卫】上一回合收尾时，以下后台任务的结果你还没有看过："
+                f"{', '.join(fresh)}。完成声明只覆盖本轮重新验证过的范围——现在先用 "
                 f"process_manage 轮询/取回这些进程的输出（或确认其已退出并给出"
-                f"退出证据），再把结论写进回复；取不回就如实写「未查证」并留下"
-                f"消费路径，禁止凭想象补结果。"
+                f"退出证据），把结论补进回复，再继续手上的事；取不回就如实写「未查证」"
+                f"并留下消费路径，禁止凭想象补结果。"
             )
         }
     except Exception:

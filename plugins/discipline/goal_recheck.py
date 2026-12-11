@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from plugins.discipline._turn_window import previous_turn_window
+
 logger = logging.getLogger("hermes.plugins.goal_recheck")
 
 _NAMESPACE = "goal_recheck"
@@ -49,21 +51,17 @@ def _msg_text(msg: Any) -> str:
     return ""
 
 
-def _failure_turns_since_last_user(history: list) -> int:
-    """最近一条 user 消息之后，含失败痕迹的工具回合数（每个 assistant
+def _failed_tool_turns(history: list) -> int:
+    """刚结束的回合内，含失败痕迹的工具回合数（每个 assistant
     工具调用回合最多计一次）。窗口内 assistant 文本出现「判据」视为已复核。
 
     Contract:
-      Preconditions: history 为消息 dict 列表（容忍 None/非 dict 项）
-      Postconditions: 返回 int >= 0；无 user 消息或已复核时返回 0
+      Preconditions: history 为 pre_llm_call 收到的消息列表（容忍 None/非 dict 项）
+      Postconditions: 返回 int >= 0；没有已结束的回合或已复核时返回 0
     """
-    last_user = -1
-    for i, msg in enumerate(history):
-        if isinstance(msg, dict) and msg.get("role") == "user":
-            last_user = i
-    if last_user < 0:
+    window = previous_turn_window(history)
+    if not window:
         return 0
-    window = [m for m in history[last_user + 1:] if isinstance(m, dict)]
     if any("判据" in _msg_text(m) for m in window if m.get("role") == "assistant"):
         return 0
     failed = 0
@@ -83,7 +81,7 @@ def _failure_turns_since_last_user(history: list) -> int:
 def _build_injection(failed_turns: int) -> dict[str, str]:
     return {
         "context": (
-            f"【目标复核 goal-recheck】同一任务里已有 {failed_turns} 个回合出现"
+            f"【目标复核 goal-recheck】上一回合里已有 {failed_turns} 个回合出现"
             "拦截或报错，尚未取得新进展。原地加码前先停下来，用两三句重述："
             "当前目标是什么、成功判据是什么（做到什么算成、看到什么算错、最后"
             "一步怎么核实），并明确『继续/调整目标/放弃』三者选哪个。若继续，"
@@ -100,7 +98,7 @@ def _on_pre_llm_call(**kwargs: Any) -> Optional[dict[str, Any]]:
         state = get_session_state(sid, _NAMESPACE)
         if state.get("injected_count", 0) >= _MAX_INJECTS:
             return None
-        failed_turns = _failure_turns_since_last_user(kwargs.get("conversation_history") or [])
+        failed_turns = _failed_tool_turns(kwargs.get("conversation_history") or [])
         if failed_turns < _TRIGGER_TURNS:
             return None
         state["injected_count"] = state.get("injected_count", 0) + 1

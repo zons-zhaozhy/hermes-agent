@@ -10,7 +10,7 @@
 |---|---|---|---|
 | L0 | `guards.tool_blacklist` | 必败调用机械黑名单——拦的不是「错」，而是「注定失败」 | — |
 | L2 | `guards` | 写入质量护栏：写前功课 + 写动作合规 | pre_write / four_axis / duplicate_check / source_write / coding_standards / diff_debt / casebook_gate / batch_write / scope_gate / groundbreaking_gate / slow_search / db_target_audit / plain_vocab / experience_gate（2026-10-26 实测共 17 子模块） |
-| L3 | `discipline` | 执行纪律护栏：怎么跑命令、怎么面对错误 | no_guessing / db_safety / error_discipline / curl_safety / log_first / tool_safety / no_bypass / no_pushback / blame_shield / failure_preflight / declare_act_guard / negative_conclusion_guard / jspace_guard / persistence_enforcer / test_discipline + 注入通道 rule_reinjection / section_reinjection / workflow_router / goal_recheck / result_consumption_guard / blocked_debt_rescue（2026-11-30 实测共 21 子模块） |
+| L3 | `discipline` | 执行纪律护栏：怎么跑命令、怎么面对错误 | no_guessing / db_safety / error_discipline / error_ack_guard / curl_safety / log_first / tool_safety / no_bypass / no_pushback / blame_shield / failure_preflight / declare_act_guard / negative_conclusion_guard / jspace_guard / persistence_enforcer / test_discipline + 注入通道 rule_reinjection / section_reinjection / workflow_router / goal_recheck / result_consumption_guard / blocked_debt_rescue（2026-12-11 实测共 22 子模块） |
 | 独立 | scientific-programming-guard；terminology-guard；enterprise-quality-gate；requirement-interview | 专项规范（写码预算、用词一致、企业级对表、需求歧义） | — |
 
 裁定原则：同一层同性质才收拢进同一套件；跨层不合并。子模块 register 逐个调用，
@@ -50,6 +50,12 @@ Gate Plane 证据面覆盖 enforcement 与 observer hooks。observer 回调失�
      超预算的段被跳过并告警（fail-open，不阻断会话）。
    - 渲染器返回空串即该段不注入（子代理/批处理会话按平台排除，段体诱导空转）。
 2. **重注入通道**（`pre_llm_call`，追加到当前用户消息，不动缓存前缀）
+   - 时序事实：`pre_llm_call` 每个回合只咨询一次，而且在本轮用户消息已经追加进历史之后
+     （`agent/turn_context.py` 的 `build_turn_context`）。守卫拿到的历史最后一条是本轮 user
+     消息，「最后一条用户消息之后」恒为空。要看「刚结束的那个回合」，一律用
+     `plugins.discipline._turn_window.previous_turn_window`。2026-12-11 实测：按后者取窗口的
+     goal_recheck / result_consumption_guard / blocked_debt_rescue 在运行时触发次数均为 0，
+     近 7 天 2592 个真实会话回放，本该触发 265 次；判据源=tests/plugins/test_closing_guards_runtime_window.py
    - `rule_reinjection`：`.hermes-rules.md` 摘要，首注 + 内容变更即注 + 每 10 轮补注。
    - `section_reinjection`：段库版本指纹变更即注 + 每 10 轮补注 + **首轮不注入**
      （起点已由 system prompt 段承载同一内容，首轮再注入=纯重复）。
@@ -71,12 +77,24 @@ Gate Plane 证据面覆盖 enforcement 与 observer hooks。observer 回调失�
 
 - `transform_llm_output` 只允许语义改写（脱敏、过滤、明确要求的格式转换），不允许
   追加守卫纪律、健康状态或审查提示；策略诊断写日志。
-- 影响下一轮 agent 行为的提醒走 request-scoped `pre_llm_call`；不能执行时走
-  `pre_tool_call(block)` / `pre_verify(continue)`，不得伪造用户可见文本。
+- `pre_llm_call` 每个回合只咨询一次，送达时机是下一回合开头；要在收尾当轮把回复打回，走
+  `pre_verify(continue)`；要在调用前拦下，走 `pre_tool_call(block)`。不得伪造用户可见文本。
+
 - `pre_verify` 续跑必须挂在执行欠账上：有改动/有本会话 active TODO 才触发；
-  零编辑、无 TODO 的状态问答与解释直接放行。
+  零编辑、无 TODO 的状态问答与解释直接放行。「失败的工具调用没有下文」同属执行欠账
+  （见二之二），零写入回合经 `pre_verify_zero_edit` 声明后同样被咨询。
 - 审计 judge 不可用是插件健康诊断：记录 WARNING、进入会话熔断，不改写答案，
   也不向下一轮注入内部 UNKNOWN。
+
+## 二之二、收尾检查（pre_verify，当轮打回）
+
+`error_ack_guard`（2026-12-11）：工具调用失败后既没补救、最终回复也没交代的回合，把回复
+打回续跑一次。补救 = 同回合里之后有一次成功的调用，且它是改对后重发（同名工具、去掉通用
+参数后相似度 ≥ 0.7）或换通道重查（参数里带着失败调用的同一个目标）。仍未了结的失败交语义
+判定（回复是否逐条交代），判定器不可用时退回认领词。守卫拦截（status blocked）与 grep 无
+匹配不算失败；定时任务与子代理不续跑；续跑次数到顶或同一批失败已打过回即放行。
+近 7 天实测：2500 次失败调用里 986 次无补救，289 个回合的最终回复对失败只字未提。
+判据源=tests/plugins/test_error_ack_guard.py
 
 ## 三、段预算纪律（用户裁定：只给「高频 × 可预判」的加段）
 
