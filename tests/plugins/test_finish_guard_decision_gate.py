@@ -150,6 +150,50 @@ def test_user_asked_verbatim_without_words_is_false() -> None:
     assert fg._user_asked_verbatim("") is False  # 期望: 无原话=不确认
 
 
+_CRON_WORDS = (
+    "[IMPORTANT: You are running as a scheduled cron job. DELIVERY: Your final response "
+    "will be automatically delivered to the user.]\n\n"
+    "[CURRENT RUN TIME: Friday, 2026-12-11 21:00 CST (UTC+08:00)]\n\n"
+    "只回复一句话：fallback端到端验证消息"
+)
+
+
+def test_cron_task_words_used_for_verbatim(tmp_path, monkeypatch) -> None:
+    """定时任务会话没有人在场：任务提示词要求只回一句话时，同样走照录放行。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from plugins._message_intent import record_turn_intent
+
+    record_turn_intent("s_cron_verbatim", _CRON_WORDS)
+    # 被打回后的续跑提醒不带机器标记，会被记成「用户原话」；定时任务原话须排在它前面
+    record_turn_intent("s_cron_verbatim", "[finish_guard] 拍板请求没带你自己的建议，重写收尾。")
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    seen: list = []
+
+    def always_hit(**kwargs):
+        if kwargs.get("true_key") == "verbatim":
+            seen.append(kwargs.get("text"))
+        return TypedDecision(True, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", always_hit)
+    r = fg._on_pre_verify(
+        session_id="s_cron_verbatim", attempt=1,
+        final_response="fallback端到端验证消息", changed_paths=[],
+    )
+    assert r == {}  # 期望: 定时任务的只回一句话要求下不打回
+    assert seen == [_CRON_WORDS]  # 期望: 用定时任务提示词做照录确认
+
+
+def test_cron_marker_matches_scheduler_template() -> None:
+    """定时任务标记与调度器提示词模板同源，模板改了开头这里先红。"""
+    from cron.scheduler_prompt import _CRON_HINT
+
+    from plugins import _message_intent as mi
+
+    assert _CRON_HINT.startswith(mi.CRON_ORIGIN_PREFIX)  # 期望: 调度器模板以该标记开头
+
+
 def test_only_block_tier_counts_as_hit(monkeypatch) -> None:
     """判定为真但置信度只到「提醒」档 → 不算命中；判不出来 → None。"""
     from plugins import _llm_judge

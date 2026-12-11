@@ -393,12 +393,17 @@ def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict
     deadline = time.monotonic() + _JUDGE_DEADLINE_SECS
     if not text or _decision_lacks_advice(text, deadline) is not True:
         return {}
-    from plugins._message_intent import standing_user_words
+    sid = str(session_id or "")
+    from plugins._message_intent import cron_task_words, standing_user_words
 
-    if _user_asked_verbatim(standing_user_words(str(session_id or "")), deadline):
+    # 定时任务会话没有人在场，任务提示词才是本轮指令；被打回后的续跑提醒不带机器标记、
+    # 会被记成「用户原话」，所以定时任务原话排在前面。
+    # shortcut: 照录确认把整段定时任务提示词交给判定件（判定件自截前 4000 字）,
+    # 升级触发条件=任务正文前带长上下文块的定时任务照录放行失效
+    if _user_asked_verbatim(cron_task_words(sid) or standing_user_words(sid), deadline):
         from plugins._shared_state import get_session_state
 
-        get_session_state(str(session_id or ""), "finish_guard")["verbatim_this_turn"] = True
+        get_session_state(sid, "finish_guard")["verbatim_this_turn"] = True
         return {}
     logger.warning(
         "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt
