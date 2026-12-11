@@ -51,6 +51,7 @@ _EXCERPT_CHARS = 160
 _REPLY_CHARS = 2400
 _REPLY_HEAD_CHARS = 1700
 _REPLY_TAIL_CHARS = 700
+_JUDGE_TIMEOUT_SECONDS = 2.5  # 收尾回调整体预算 5 秒；判定超时按「判不出」退回认领词，不拖住收尾
 
 _EXCLUDED_PLATFORMS = frozenset({"cron", "subagent", "batch", "kanban"})
 # 每次调用都一样的通用参数不参与「改对后重发」的相似度比较：两条毫不相干的命令只要工作目录
@@ -283,6 +284,7 @@ def _judge_accounted(items: list[tuple[str, str]], reply: str) -> Optional[bool]
     try:
         return llm_judge_bool(
             task="判定助手最终回复是否交代了工具调用失败", system=_JUDGE_SYSTEM, text=text,
+            timeout=_JUDGE_TIMEOUT_SECONDS,
         )
     except Exception:  # 判定器故障不能挡住收尾，退回认领词判断
         logger.warning("error_ack_guard: 语义判定异常，改用认领词判断", exc_info=True)
