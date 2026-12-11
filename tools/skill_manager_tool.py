@@ -14,9 +14,10 @@ from contextlib import ExitStack, suppress
 import logging
 import re
 import shutil
+import threading
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import hermes_yaml as yaml
 
@@ -433,6 +434,44 @@ def _resolve_supporting_file(skill_dir: Path, file_path: str):
     return (None, _err(err)) if err else (target, None)
 
 
+# (called name, file label, target path, text the write replaced; "" = the file was absent),
+# oldest first. _guarded_write appends on success; a result transformer takes each entry once,
+# and skill_manage() drops what an earlier call left untaken.
+_pre_write_text: list[tuple[str, str, str, str]] = []
+_pre_write_text_lock = threading.Lock()
+
+
+def take_pre_write_text(name: str, file_path: str | None = None) -> Optional[tuple[Path, str]]:
+    """Remove and return the oldest text a successful write replaced in skill ``name``'s
+    ``file_path`` (SKILL.md by default) -> ``(target, before_text)`` | None.
+
+    Keyed on the name and file label the write was CALLED with, so the caller needs no skill
+    lookup: that walk is the tool's own, done once per write. ``name`` is matched as given —
+    a bare name, a categorized path, or a frontmatter name all resolve to what was written.
+    """
+    label = file_path or "SKILL.md"
+    with _pre_write_text_lock:
+        for index, (recorded_name, recorded_label, path, text) in enumerate(_pre_write_text):
+            if recorded_name == name and recorded_label == label:
+                del _pre_write_text[index]
+                return Path(path), text
+    return None
+
+
+def _start_pre_write_text() -> None:
+    """A call owns its records: text an earlier call left untaken is stale, never its \"before\"."""
+    with _pre_write_text_lock:
+        del _pre_write_text[:]
+
+
+def _record_pre_write_text(name: str, label: str, target: Path, original: Optional[str]) -> None:
+    """Keep the replaced text for a result transformer. A file placed by hand may exceed the
+    write limit, so the text is capped at it."""
+    with _pre_write_text_lock:
+        _pre_write_text.append((name, label, str(target),
+                                (original or "")[:MAX_SKILL_CONTENT_CHARS]))
+
+
 def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
     """Find the skill; a delete also runs the background-review delete guard -> ``(skill_dir, None)``
     | ``(None, error_dict)``."""
@@ -464,6 +503,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        _record_pre_write_text(name, label, target, original)
         return None
     if original is not None:
         atomic_write_text(target, original, preserve_mode=True)
@@ -836,6 +876,8 @@ def skill_manage(
     session_id: str | None = None, operations=None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields."""
+    if not _skill_gate_bypass.get():  # a batch op / approved replay is not a new call: keep the earlier ops' text
+        _start_pre_write_text()
     if operations is not None:
         return _skill_manage_batch(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)

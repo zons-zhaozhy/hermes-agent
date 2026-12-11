@@ -1,12 +1,16 @@
 """skill_manage result diff echo (v2: unified diff from disk before/after).
 
 Hooks:
-  pre_tool_call          snapshot target file contents on disk BEFORE skill_manage runs
   transform_tool_result  on success, append a standard unified diff (difflib, @@ hunks)
                          of what actually changed on disk
 
-v1 behavior (old/new string echo rebuilt from call args) survives as the
-fallback when no snapshot is available (hook miss, unresolvable skill path).
+The "before" text is the one skill_manage read before writing
+(``tools.skill_manager_tool.take_pre_write_text``), keyed on the name and file the write was
+called with. This plugin never resolves a skill name: that lookup walks the skill dirs, and
+the tool has already done it for the very write being echoed.
+
+The v1 behavior (old/new string echo rebuilt from call args) is the fallback when no text
+was recorded (write that never reached the disk, unresolvable skill).
 Fail-open: any internal error leaves the original result untouched.
 """
 
@@ -21,36 +25,12 @@ from typing import Any
 logger = logging.getLogger("plugins.skill_diff_echo")
 
 _MAX_CHARS_PER_OP = 2000
-_WRITE_ACTIONS = {"patch", "edit", "create", "write_file", "remove_file", "delete"}  # tools-ok: skill diff 动作名词典（动作语义非 guard 工具拦截面）
+# create/edit/patch/write_file replace text and record what they replaced; the removals have
+# no "after" text to diff and get a marker instead.
+_TEXT_WRITE_ACTIONS = {"patch", "edit", "create", "write_file"}  # tools-ok: skill diff 动作名词典（动作语义非 guard 工具拦截面）
+_REMOVAL_ACTIONS = {"remove_file", "delete"}
 _OP_KEYS = ("action", "name", "content", "file_path", "file_content",
             "old_string", "new_string", "replace_all")
-
-# (op_index, resolved_target_path) -> disk content before the call ("" = file
-# absent). Populated by on_tool_start, consumed once by transform_tool_result.
-_snapshots: dict[tuple[int, str], str] = {}
-
-
-def on_tool_start(**kwargs: Any) -> None:
-    """Snapshot target files on disk before skill_manage mutates them.
-
-    Rides the fail-open ``on_tool_start`` observer on purpose: resolving a skill by
-    name walks the skill dirs, and on a loaded host that outran the 5s pre_tool_call
-    budget — which failed the call closed and benched the callback for every tool.
-
-    Contract:
-        Preconditions — kwargs carry tool_name/args; only skill_manage write actions snapshot.
-        Postconditions — _snapshots holds pre-call disk text (or "" for absent files);
-        resolution failure stores nothing (transform falls back to v1 echo).
-    """
-    try:
-        if kwargs.get("tool_name") != "skill_manage":
-            return
-        ops = _collect_ops(kwargs.get("args") or {})
-        for idx, target in _targets(ops).items():
-            _snapshots[(idx, str(target))] = (target.read_text(encoding="utf-8-sig")
-                                              if target.exists() else "")
-    except Exception:
-        logger.warning("skill_diff_echo pre-snapshot failed", exc_info=True)
 
 
 def transform_tool_result(tool_name: str, args: dict[str, Any], result: Any, **_: Any) -> str | None:
@@ -58,7 +38,7 @@ def transform_tool_result(tool_name: str, args: dict[str, Any], result: Any, **_
 
     Contract:
         Postconditions — success result keeps its prefix and gains one diff section
-        per write op; ops without a snapshot fall back to the v1 args echo; any
+        per write op; ops without recorded text fall back to the v1 args echo; any
         failure returns None (original result untouched).
     """
     try:
@@ -67,9 +47,7 @@ def transform_tool_result(tool_name: str, args: dict[str, Any], result: Any, **_
         parsed = json.loads(result)
         if not (isinstance(parsed, dict) and parsed.get("success")):
             return None
-        ops = _collect_ops(args)
-        targets = _targets(ops)
-        sections = [s for s in (_diff_for_op(op, idx, targets.get(idx)) for idx, op in enumerate(ops)) if s]
+        sections = [s for s in (_diff_for_op(op) for op in _collect_ops(args)) if s]
         if not sections:
             return None
         return result + "\n\n[skill_diff] " + str(len(sections)) + " op(s):\n" + "\n".join(sections)
@@ -85,54 +63,25 @@ def _collect_ops(args: dict[str, Any]) -> list[dict[str, Any]]:
     return [{k: args.get(k) for k in _OP_KEYS if k in args}]
 
 
-def _targets(ops: list[dict[str, Any]]) -> dict[int, Path]:
-    """Write-op index -> on-disk target, resolved through the skill lookup's batch form.
+def _take_replaced_text(op: dict[str, Any]) -> tuple[Path, str] | None:
+    """The text this op's write replaced, as the tool recorded it; None when nothing was.
 
     Contract:
-        Postconditions — every resolvable write op maps to skill_dir/SKILL.md or its
-        supporting file; unresolvable names are absent. The bare names of a batch are
-        answered by one walk of the skill dirs (``_find_skills``); a lone name and a
-        categorized path each go to the single-name lookup they always used.
-
-    The lookup rules live in ``tools.skill_manager_tool`` only — a copy here would
-    silently stop covering a tier added there.
+        Preconditions — op is a skill_manage write op; the tool ran it in this process.
+        Postconditions — the record is removed (one op, one take); a nameless op takes nothing.
     """
-    from tools.skill_manager_tool import _find_skill, _find_skills
+    from tools.skill_manager_tool import take_pre_write_text
 
-    write_ops = [(idx, op) for idx, op in enumerate(ops) if op.get("action") in _WRITE_ACTIONS]
-    bare = {op["name"] for _, op in write_ops
-            if op.get("name") and "/" not in op["name"] and "\\" not in op["name"]}
-    # A lone name pays exactly the single lookup it always did; one walk answers a batch.
-    found = _find_skills(sorted(bare)) if len(bare) > 1 else {}
-    targets: dict[int, Path] = {}
-    for idx, op in write_ops:
-        name = op.get("name") or ""
-        hit = found.get(name)
-        if hit is None and name not in found:
-            hit = _find_skill(name) if name else None
-        if hit and hit.get("path"):
-            targets[idx] = _target_under(Path(hit["path"]), op)
-    return targets
+    name = op.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    return take_pre_write_text(name, op.get("file_path"))
 
 
-def _target_under(skill_dir: Path, op: dict[str, Any]) -> Path:
-    """A write op's file inside its skill dir: the supporting file, or SKILL.md.
-
-    Contract:
-        Preconditions — skill_dir is the op's resolved skill directory.
-        Postconditions — a create action targets SKILL.md; any other action with a
-        file_path targets that supporting file, else SKILL.md.
-    """
-    rel = op.get("file_path")
-    if rel and op.get("action") != "create":
-        return skill_dir / rel
-    return skill_dir / "SKILL.md"
-
-
-def _unified(snapshot: str, current: str, label: str) -> str:
+def _unified(before: str, current: str, label: str) -> str:
     """Render difflib.unified_diff without the ---/+++ header lines (label shown separately)."""
     lines = list(difflib.unified_diff(
-        snapshot.splitlines(keepends=False),
+        before.splitlines(keepends=False),
         current.splitlines(keepends=False),
         fromfile=label + " (before)",
         tofile=label + " (after)",
@@ -149,18 +98,23 @@ def _clip(text: str, limit: int = _MAX_CHARS_PER_OP) -> str:
     return text[:limit] + f"...(+{len(text) - limit} chars)"
 
 
-def _diff_for_op(op: dict[str, Any], idx: int, target: Path | None = None) -> str:
-    """One op -> unified diff from its pre-call snapshot, or the v1 args echo."""
+def _diff_for_op(op: dict[str, Any]) -> str:
+    """One op -> unified diff from the text its write replaced, or the v1 args echo.
+
+    Contract:
+        Preconditions — op is one skill_manage operation of a successful call.
+        Postconditions — a text write with a record yields the disk before/after diff;
+        every other op yields the args echo or a removal marker; an op with nothing
+        to show returns "".
+    """
     action = op.get("action") or "?"
     label = op.get("name") or op.get("file_path") or "?"
-    if action in _WRITE_ACTIONS:
-        snap = None
-        if target is not None:
-            snap = _snapshots.pop((idx, str(target)), None)
-            if snap is not None:
-                current = (target.read_text(encoding="utf-8-sig") if target.exists() else "")
-                body = _unified(snap, current, str(target))
-                return f"--- {label} ({action}, unified diff disk before/after)\n{_clip(body)}"
+    if action in _TEXT_WRITE_ACTIONS:
+        taken = _take_replaced_text(op)
+        if taken is not None:
+            target, before = taken
+            current = (target.read_text(encoding="utf-8-sig") if target.exists() else "")
+            return f"--- {label} ({action}, unified diff disk before/after)\n{_clip(_unified(before, current, str(target)))}"
     return _fallback_echo(op, action, label)
 
 
@@ -174,7 +128,7 @@ def _echo_full_file(text: str) -> str:
 
 
 def _fallback_echo(op: dict[str, Any], action: str, label: str) -> str:
-    """v1 behavior: echo the call args when no disk snapshot is available."""
+    """v1 behavior: echo the call args when the tool recorded no replaced text."""
     old, new = op.get("old_string"), op.get("new_string")
     if isinstance(old, str) and isinstance(new, str):
         body = "".join(f"-{ln}\n" for ln in old.splitlines()) + \
@@ -184,13 +138,12 @@ def _fallback_echo(op: dict[str, Any], action: str, label: str) -> str:
         if isinstance(op.get(key), str):
             n = len(op[key].splitlines())
             return f"--- {label} ({action}, {n} lines, fallback full-file echo)\n{_clip(_echo_full_file(op[key]))}"
-    if action in ("remove_file", "delete"):
+    if action in _REMOVAL_ACTIONS:
         return f"--- {label} ({action}, file removed, no snapshot)"
     return ""
 
 
 def register(ctx: Any) -> None:
-    """Plugin entry: register the tool-start snapshot and tool-result transform hooks."""
-    ctx.register_hook("on_tool_start", on_tool_start)
+    """Plugin entry: register the tool-result transform hook."""
     ctx.register_hook("transform_tool_result", transform_tool_result)
     logger.info("skill_diff_echo v2 registered: skill_manage results carry unified diffs")
