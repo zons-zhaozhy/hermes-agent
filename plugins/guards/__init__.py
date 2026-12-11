@@ -4,8 +4,8 @@
 duplicate-check / source_code_write_guard / coding-standards-guard)收拢为
 单一套件:一个 plugin.yaml、config 里一个开关 ``guards``。子模块职责:
 
-  tool_blacklist  L0 必败工具机械黑名单(vision_analyze→glm_vision、
-                  codegraph 非 hermes 仓→gitnexus、memory 批量 op→逐条)
+  tool_blacklist  L0 必败工具机械黑名单(codegraph 非 hermes 仓→gitnexus、
+                  memory 批量 op→逐条)
   four_axis       四轴闸门副防线(marker 与主闸门 ReadThinkGate 对齐)
   pre_write       先读后写门禁(write/patch/execute_code 前必须 read_file)
   branch_gate     分支/工作树创建门禁(登记表 docs/BRANCH_REGISTRY.yaml 未启用则零行为)

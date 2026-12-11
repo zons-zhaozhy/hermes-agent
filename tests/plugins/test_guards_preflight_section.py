@@ -102,8 +102,8 @@ def test_guards_sections_read_library_content() -> None:
     assert "新开目录" in text  # 期望: 新目录树需用户当轮授权
     assert "拦截信息" in text  # 期望: 被拦时先读拦截信息, 不重复试探
     blacklist = ctx.sections["tool_blacklist"]({"platform": "cli"})
-    assert "vision_analyze" in blacklist  # 期望: 必败调用在段内
-    assert "mcp__glm_vision__analyze_image" in blacklist  # 期望: 段内给出正解工具
+    assert "vision_analyze" not in blacklist  # 期望: 已修复的视觉路径不再列为必败调用
+    assert "mcp__codegraph__" in blacklist  # 期望: 仍有效的 codegraph 拦截在段内
 
 
 def test_guards_preflight_text_stays_compact() -> None:

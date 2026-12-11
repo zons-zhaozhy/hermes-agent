@@ -1,8 +1,9 @@
-"""tool_blacklist 负例契约测试——必败工具黑名单必须真拦（违规必红）。
+"""tool_blacklist 契约测试——有效黑名单必拦，已修复的视觉路径放行。
 
 Contract:
     Preconditions: plugins/guards/tool_blacklist.py 存在
-    Postconditions: 三条黑名单规则对违规输入均返回 {"action": "block"}
+    Postconditions: 两条有效黑名单规则返回 {"action": "block"}；
+    vision_analyze 走已关闭 thinking 的辅助视觉路径，不再被拦截。
 """
 import importlib.util
 from pathlib import Path
@@ -18,10 +19,10 @@ def _load_guard() -> ModuleType:
     return mod
 
 
-def test_negative_vision_analyze_blocked():
+def test_negative_vision_analyze_passes():
     guard = _load_guard()
     out = guard._on_pre_tool_call(tool_name="vision_analyze", args={})
-    assert out.get("action") == "block"  # 期望: block=B1 黑名单必拦
+    assert out == {}  # 期望: {}=视觉辅助路径已修复，允许调用
 
 
 def test_negative_memory_batch_operations_blocked():
