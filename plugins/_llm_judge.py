@@ -431,6 +431,30 @@ _CRED_UNAVAILABLE_LOG_EVERY_SECONDS = 60.0
 _CRED_UNAVAILABLE_LAST_LOG: dict[str, float] = {}
 
 
+def _secret_scope_state() -> str:
+    """此刻密钥作用域的状态：只报「是否」，不含任何变量名与取值。
+
+    多配置档主机上取密钥必须先绑定配置档；凭据不可用时，这一串把「没绑定」和
+    「绑定了但表里没有」分开，日志才能直接指出是哪一种。
+
+    Contract:
+      Postconditions: 返回 ``multiplex=<bool> scope=<ambient|bound|unbound|unknown>``；永不 raise。
+    """
+    try:
+        from agent import secret_scope
+
+        if not secret_scope.is_multiplex_active():
+            return "multiplex=False scope=ambient"
+        # A name nothing defines: only whether the read is refused for want of a bound scope matters.
+        secret_scope.get_secret("_hermes_scope_probe_")
+        return "multiplex=True scope=bound"
+    except secret_scope.UnscopedSecretError:
+        return "multiplex=True scope=unbound"
+    except Exception:
+        logger.warning("secret scope probe failed", exc_info=True)
+        return "multiplex=True scope=unknown"
+
+
 def _note_credentials_unavailable(task: str, exc: BaseException) -> None:
     """凭据不可用只记节流日志，不触碰熔断表。
 
@@ -442,8 +466,8 @@ def _note_credentials_unavailable(task: str, exc: BaseException) -> None:
         return
     _CRED_UNAVAILABLE_LAST_LOG[task] = now
     logger.warning(
-        "llm_judge(%s): 判定通道凭据此刻不可用（%s）——按判不出处理，不计熔断；凭据恢复后下一次判定即可运行",
-        task, exc,
+        "llm_judge(%s): 判定通道凭据此刻不可用（%s）[%s]——按判不出处理，不计熔断；凭据恢复后下一次判定即可运行",
+        task, exc, _secret_scope_state(),
     )
 
 
