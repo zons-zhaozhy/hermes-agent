@@ -21,6 +21,10 @@ requires_env:
     url: "https://open-dev.dingtalk.com"
     password: true
 optional_env:
+  - name: DINGTALK_ROBOT_CODE
+    description: "Robot code used by proactive OpenAPI pushes (cron delivery, startup notice); learned automatically from the first inbound message when unset"
+    prompt: "DingTalk robot code (optional)"
+    password: false
   - name: DINGTALK_WEBHOOK_URL
     description: "Static robot webhook URL for cross-platform / cron delivery"
     prompt: "DingTalk robot webhook URL (optional)"

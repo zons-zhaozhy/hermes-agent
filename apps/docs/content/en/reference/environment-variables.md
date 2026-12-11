@@ -447,6 +447,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `EMAIL_ALLOW_ALL_USERS` | Allow all inbound email senders |
 | `DINGTALK_CLIENT_ID` | DingTalk plugin: bot AppKey from developer portal ([open.dingtalk.com](https://open.dingtalk.com)); requires the `dingtalk` Hermes Labs plugin, see [DingTalk](../user-guide/messaging/dingtalk.md) |
 | `DINGTALK_CLIENT_SECRET` | DingTalk plugin: bot AppSecret from developer portal |
+| `DINGTALK_ROBOT_CODE` | DingTalk plugin: robot code for proactive pushes (cron delivery, startup notice). Optional: when unset the client id stands in, and the first inbound message's real robot code is learned and written here. |
 | `DINGTALK_ALLOWED_USERS` | DingTalk plugin: comma-separated DingTalk user IDs allowed to message the bot |
 | `DINGTALK_WEBHOOK_URL` | DingTalk plugin: static robot webhook URL for cross-platform / cron delivery. |
 | `DINGTALK_HOME_CHANNEL` | DingTalk plugin: default conversation ID for cron / notification delivery. |

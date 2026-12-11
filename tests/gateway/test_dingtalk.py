@@ -855,6 +855,77 @@ class TestCardLifecycle:
 # Proactive OpenAPI push (no session webhook — cron delivery)
 # ---------------------------------------------------------------------------
 
+class TestInboundRobotCodeLearning:
+    """The app client id stands in for robotCode until an inbound message carries the real one."""
+
+    @staticmethod
+    def _fallback_adapter(monkeypatch, saved: list):
+        from plugins.platforms.dingtalk import adapter as module
+        monkeypatch.setattr(module, "_pin_robot_code", saved.append, raising=False)
+        adapter, _ = TestProactiveOpenAPIPush._push_ready_adapter()
+        adapter._robot_code_pinned = False
+        return adapter
+
+    @staticmethod
+    def _message(robot_code: str):
+        from types import SimpleNamespace
+        return SimpleNamespace(robot_code=robot_code)
+
+    def test_inbound_robot_code_is_adopted_once_and_pinned(self, monkeypatch):
+        saved: list = []
+        adapter = self._fallback_adapter(monkeypatch, saved)
+
+        first = adapter._adopt_inbound_robot_code(self._message("ding-real"))
+        again = adapter._adopt_inbound_robot_code(self._message("ding-real"))
+
+        assert first is True
+        assert adapter._robot_code == "ding-real"
+        assert again is False
+        assert saved == ["ding-real"]
+
+    def test_explicitly_configured_robot_code_is_never_overridden(self, monkeypatch):
+        saved: list = []
+        adapter = self._fallback_adapter(monkeypatch, saved)
+        adapter._robot_code, adapter._robot_code_pinned = "configured", True
+
+        adopted = adapter._adopt_inbound_robot_code(self._message("ding-other"))
+
+        assert adopted is False
+        assert adapter._robot_code == "configured"
+        assert saved == []
+
+    @pytest.mark.asyncio
+    async def test_push_after_adoption_sends_the_adopted_robot_code(self, monkeypatch):
+        adapter = self._fallback_adapter(monkeypatch, [])
+        adapter._adopt_inbound_robot_code(self._message("ding-real"))
+
+        result = await adapter.send(
+            "cidaABBCC==", "夜巡报告",
+            metadata={"user_id": "186218630535684769"},
+        )
+
+        assert result.success is True
+        payload = adapter._http_client.post.call_args[1]["json"]
+        assert payload["robotCode"] == "ding-real"
+
+    def test_robot_code_setting_precedence(self, monkeypatch):
+        from plugins.platforms.dingtalk.adapter import _robot_code_setting
+
+        seen: list[str] = []
+        monkeypatch.setattr(
+            "plugins.platforms.dingtalk.adapter._get_scoped_secret",
+            lambda name, default=None: seen.append(name) or "env-code",
+        )
+        assert _robot_code_setting({"robot_code": "explicit"}, "app") == ("explicit", True)
+        assert _robot_code_setting({}, "app") == ("env-code", True)
+        assert seen == ["DINGTALK_ROBOT_CODE"]
+        monkeypatch.setattr(
+            "plugins.platforms.dingtalk.adapter._get_scoped_secret",
+            lambda name, default=None: "",
+        )
+        assert _robot_code_setting({}, "app") == ("app", False)
+
+
 class TestProactiveOpenAPIPush:
 
     @staticmethod

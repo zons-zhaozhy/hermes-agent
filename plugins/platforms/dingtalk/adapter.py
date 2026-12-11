@@ -1,7 +1,9 @@
 """DingTalk platform adapter (Stream Mode via dingtalk-stream >=0.20; replies via session webhook markdown or AI Cards).
 Requires ``pip install "dingtalk-stream>=0.20" httpx``. config.yaml ``platforms.dingtalk``: ``enabled``, group gating
 (``require_mention``, ``free_response_chats``, ``mention_patterns``, ``allowed_users``/``allowed_chats``) and
-``extra.client_id`` / ``extra.client_secret`` (or DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET)."""
+``extra.client_id`` / ``extra.client_secret`` (or DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET). The robot is named
+on OpenAPI pushes by ``extra.robot_code`` / DINGTALK_ROBOT_CODE; with neither set the client id stands in until the
+first allowlisted inbound message supplies the real one, which is then pinned to DINGTALK_ROBOT_CODE."""
 
 import asyncio
 import hashlib
@@ -334,6 +336,37 @@ def _credentials(extra: Optional[dict]) -> tuple:
             extra.get("client_secret") or _get_scoped_secret("DINGTALK_CLIENT_SECRET", ""))
 
 
+# idsrc: 钉钉入站消息的 robotCode 字段（ChatbotMessage.robot_code），与 DINGTALK_CLIENT_ID 同处 .env
+ROBOT_CODE_ENV_KEY = "DINGTALK_ROBOT_CODE"
+
+
+def _robot_code_setting(extra: Optional[dict], client_id: str) -> tuple[str, bool]:
+    """``(robot_code, pinned)``: an explicit ``extra.robot_code`` / DINGTALK_ROBOT_CODE wins; otherwise the
+    client id stands in — OpenAPI pushes name the robot by ``robotCode``, and for some apps the client id
+    is not accepted there (``resource.not.found: robot 不存在``).
+
+    Contract:
+      Preconditions: client_id 为 str
+      Postconditions: 返回 (非空 robot_code, 是否显式配置)；显式配置存在时 robot_code 即该配置
+    """
+    configured = (extra or {}).get("robot_code") or _get_scoped_secret(ROBOT_CODE_ENV_KEY, "")
+    return (str(configured) or client_id, bool(configured))
+
+
+def _pin_robot_code(robot_code: str) -> bool:
+    """Persist a robotCode learned from an inbound message so it survives a gateway restart.
+
+    Contract:
+      Preconditions: robot_code 为非空 str
+      Postconditions: 写入成功返回 True；写入被拒或失败则抛出，由调用方决定是否只在本次进程内生效
+    """
+    from hermes_cli.config import save_env_value
+
+    assert robot_code, "robot_code must be non-empty"
+    save_env_value(ROBOT_CODE_ENV_KEY, robot_code)
+    return True
+
+
 def check_dingtalk_requirements() -> bool:
     """Combined deps (lazy-installed) + credentials check for setup/status callers."""
     return ensure_dingtalk_deps() and all(_credentials(None))
@@ -368,7 +401,7 @@ class DingTalkAdapter(BasePlatformAdapter):
         self._sdk_thread_wakeup: Optional[asyncio.Event] = None
         self._fatal_pending_notify = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._robot_code: str = extra.get("robot_code") or self._client_id
+        self._robot_code, self._robot_code_pinned = _robot_code_setting(extra, self._client_id)
         self._dedup = MessageDeduplicator(max_size=1000)
         self._session_webhooks: dict[str, tuple[str, int]] = {}  # chat_id -> (webhook, expired_time_ms)
         self._message_contexts: dict[str, Any] = {}  # chat_id -> last inbound ChatbotMessage (per-chat: no clobber)
@@ -740,6 +773,32 @@ class DingTalkAdapter(BasePlatformAdapter):
             await self._send_emotion(msg_id, conversation_id, t("platform.dingtalk.emotion.done"), recall=False)
         self._spawn_bg(_swap())
 
+    def _adopt_inbound_robot_code(self, message: ChatbotMessage) -> bool:
+        """Take the ``robotCode`` an allowlisted inbound message was addressed to, once, when none is configured.
+
+        The client id stands in until then, and DingTalk rejects that stand-in on OpenAPI pushes
+        (cron delivery, startup notification). Runs only past the allowlist in ``_on_message``.
+
+        Contract:
+          Preconditions: called for an inbound message that passed ``_is_user_allowed``
+          Postconditions: returns True iff ``_robot_code`` changed; a value that fails to persist
+                         still holds for this process (the next inbound re-pins it)
+        """
+        inbound = str(getattr(message, "robot_code", None) or "")
+        if not inbound or self._robot_code_pinned or inbound == self._robot_code:
+            return False
+        self._robot_code, self._robot_code_pinned = inbound, True
+        try:
+            pinned = _pin_robot_code(inbound)
+        except Exception as exc:
+            pinned = False
+            logger.warning("[%s] Adopted robotCode from an inbound message but could not pin it to %s: %s",
+                           self.name, ROBOT_CODE_ENV_KEY, exc)
+        if pinned:
+            logger.warning("[%s] The client id was rejected as robotCode; adopted the inbound one and pinned it to %s",
+                           self.name, ROBOT_CODE_ENV_KEY)
+        return True
+
     async def _on_message(self, message: ChatbotMessage) -> None:
         """Process an incoming DingTalk chatbot message."""
         msg_id = getattr(message, "message_id", None) or uuid.uuid4().hex
@@ -756,6 +815,7 @@ class DingTalkAdapter(BasePlatformAdapter):
                     self.name, _identifier_digest(sender_staff_id or sender_id), _identifier_digest(chat_id),
                 )
             return logger.debug("[%s] Dropping message from non-allowlisted user staff_id=%s sender_id=%s", self.name, sender_staff_id, sender_id)
+        self._adopt_inbound_robot_code(message)
         if not self._should_process_message(message, self._extract_text(message) or "", is_group, chat_id):  # wake-word gate needs text early
             return logger.debug("[%s] Dropping group message that failed mention gate message_id=%s chat_id=%s", self.name, msg_id, chat_id)
         # Per-chat context; reset the Done marker so this message gets its own Thinking→Done cycle.
