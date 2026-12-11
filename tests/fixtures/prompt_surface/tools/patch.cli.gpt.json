@@ -3,24 +3,6 @@
   "name": "patch",
   "parameters": {
     "properties": {
-        "description": "Edit mode. 'replace': requires path + old_string + new_string. 'patch': requires patch content only.",
-        "enum": [
-          "replace",
-          "patch"
-        ],
-        "type": "string"
-      },
-      "new_string": {
-        "description": "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text.",
-        "type": "string"
-      },
-      "old_string": {
-        "description": "Exact text to find and replace. Must be unique in the file unless replace_all=true. Include surrounding context lines to ensure uniqueness.",
-        "type": "string"
-      },
-      "patch": {
-        "description": "REQUIRED when mode='patch'. V4A format patch content. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch",
-=======
       "new_string": {
         "description": "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text.",
         "type": "string"
