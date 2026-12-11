@@ -118,7 +118,7 @@ def check_write(tool_name: str, args: Any) -> Optional[dict[str, Any]]:
         return None
     name = os.path.basename(path)
     where = _scratch_dir() or "临时目录"
-    logger.info("guards.scratch_value: 临时区脚本判可复用 → 提醒改落点 [%s]", path)
+    logger.warning("guards.scratch_value: 临时区脚本判可复用 → 提醒改落点 [%s]", path)
     return {
         "action": "block",
         "message": (

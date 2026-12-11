@@ -203,22 +203,22 @@ def register(ctx):
             flag = merged.get("uncertain")
             if flag:
                 st["pending_reminder"] = True
-                logger.info(
+                logger.warning(
                     "reply-certainty-checker: 未验证模糊断言已标记（下轮注入提醒）"
                 )
             if merged.get("vague_reference"):
                 st["pending_vague_reference"] = True
-                logger.info(
+                logger.warning(
                     "reply-certainty-checker: 模糊指代已标记（下轮注入提醒）"
                 )
             if merged.get("relative_path"):
                 st["pending_relative_path"] = True
-                logger.info(
+                logger.warning(
                     "reply-certainty-checker: 相对路径已标记（下轮注入提醒）"
                 )
             if failures and judge_unspoken_failures(response_text, failures):
                 st["pending_unspoken_failures"] = failures[-_MAX_JUDGED_FAILURES:]
-                logger.info(
+                logger.warning(
                     "reply-certainty-checker: 工具调用失败未在回复中如实陈述（下轮注入提醒）"
                 )
             return None
