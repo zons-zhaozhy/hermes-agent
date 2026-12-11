@@ -383,6 +383,30 @@ def _user_asked_verbatim(words: str, deadline: Optional[float] = None) -> bool:
         pool.shutdown(wait=False)
 
 
+def _is_exact_verbatim(text: str, words: str) -> bool:
+    """回复与指令原话里某个冒号后的文字逐字相同——照录的结构性证据。
+
+    照录判定把整段定时任务提示词交给判定件，判真并不稳定，且结果按原话缓存，
+    原样重发恒被拦。回复恰好等于原话里冒号后面那串字，只能是照录，
+    这一步不依赖判定件。
+
+    Contract:
+      Preconditions: text 为本回合最终回复, words 为本轮指令原话（均可为空）
+      Postconditions: 两端去首尾空白后与任一行的冒号后文字相同返回 True；
+                      冒号后为空、两端任一为空、不完全相同均返回 False；绝不 raise
+    """
+    reply = text.strip()
+    if not reply or not words:
+        return False
+    for line in words.splitlines():
+        head = max(line.rfind("："), line.rfind(":"))
+        if head < 0 or head == len(line) - 1:
+            continue
+        if line[head + 1:].strip() == reply:
+            return True
+    return False
+
+
 def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict:
     """Contract: Preconditions: text 为本回合最终回复, attempt 为续跑次数,
     session_id 用于取用户本轮原话；Postconditions: 判定为「请拍板且无建议」且用户
@@ -400,7 +424,10 @@ def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict
     # 会被记成「用户原话」，所以定时任务原话排在前面。
     # shortcut: 照录确认把整段定时任务提示词交给判定件（判定件自截前 4000 字）,
     # 升级触发条件=任务正文前带长上下文块的定时任务照录放行失效
-    if _user_asked_verbatim(cron_task_words(sid) or standing_user_words(sid), deadline):
+    words = cron_task_words(sid) or standing_user_words(sid)
+    # shortcut: 逐字相同的照录按「原话里冒号后的文字」比对（判定件判否时的兜底确认）,
+    # 升级触发条件=任务要求照录的文字前面没有冒号的定时任务照录仍被拦
+    if _user_asked_verbatim(words, deadline) or _is_exact_verbatim(text, words):
         from plugins._shared_state import get_session_state
 
         get_session_state(sid, "finish_guard")["verbatim_this_turn"] = True

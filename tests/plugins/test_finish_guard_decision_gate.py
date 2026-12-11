@@ -185,6 +185,73 @@ def test_cron_task_words_used_for_verbatim(tmp_path, monkeypatch) -> None:
     assert seen == [_CRON_WORDS]  # 期望: 用定时任务提示词做照录确认
 
 
+def test_exact_verbatim_bypasses_flaky_verbatim_judge(tmp_path, monkeypatch) -> None:
+    """回复与任务原话里冒号后的文字逐字相同=照录，照录判定判否也放行。
+
+    照录判定对整段定时任务提示词判真并不稳定，判定结果又按原话缓存，
+    原样重发恒被拦；逐字相同是结构性事实，不依赖判定件。
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from plugins._message_intent import record_turn_intent
+
+    record_turn_intent("s_exact_verbatim", _CRON_WORDS)
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    def always_hit(**kwargs):
+        if kwargs.get("true_key") == "verbatim":
+            return TypedDecision(False, probability=0.95, confidence="high")
+        return TypedDecision(True, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", always_hit)
+    r = fg._on_pre_verify(
+        session_id="s_exact_verbatim", attempt=1,
+        final_response="fallback端到端验证消息", changed_paths=[],
+    )
+    assert r == {}  # 期望: 逐字相同的照录不依赖判定件
+    assert fg._verbatim_this_turn("s_exact_verbatim") is True
+
+
+def test_non_exact_reply_still_nudged_when_verbatim_judge_false(tmp_path, monkeypatch) -> None:
+    """回复与原话冒号后的文字不同，照录判定判否时照常打回（放行不外溢）。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from plugins._message_intent import record_turn_intent
+
+    record_turn_intent("s_not_exact", _CRON_WORDS)
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    def mixed(**kwargs):
+        if kwargs.get("true_key") == "verbatim":
+            return TypedDecision(False, probability=0.95, confidence="high")
+        return TypedDecision(True, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", mixed)
+    r = fg._on_pre_verify(
+        session_id="s_not_exact", attempt=1,
+        final_response="fallback端到端验证消息。", changed_paths=[],
+    )
+    assert r.get("action") == "continue"  # 期望: 不逐字相同不享受放行
+
+
+@pytest.mark.parametrize(
+    ("text", "words", "expected"),
+    [
+        ("fallback端到端验证消息", "只回复一句话：fallback端到端验证消息", True),
+        ("  fallback端到端验证消息 \n", "只回复一句话：fallback端到端验证消息", True),
+        ("fallback端到端验证消息", "只回复: fallback端到端验证消息", True),
+        ("fallback端到端验证消息", "只回复一句话：fallback端到端验证", False),
+        ("fallback端到端验证消息。", "只回复一句话：fallback端到端验证消息", False),
+        ("[SILENT]", "没事就回：[SILENT]", True),
+        ("请确认方案A还是方案B", "只回复一句话：fallback端到端验证消息", False),
+        ("fallback端到端验证消息", "只回复一句话", False),
+        ("", "只回复一句话：", False),
+    ],
+)
+def test_is_exact_verbatim(text: str, words: str, expected: bool) -> None:
+    assert fg._is_exact_verbatim(text, words) is expected
+
+
 def test_cron_marker_matches_scheduler_template() -> None:
     """定时任务标记与调度器提示词模板同源，模板改了开头这里先红。"""
     from cron.scheduler_prompt import _CRON_HINT
