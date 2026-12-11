@@ -87,8 +87,46 @@ def test_plugin_workspace_trusts_core_lock_instead_of_rechecking_release_age(lay
     policy = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["uv"]
     assert "exclude-newer" not in policy and "exclude-newer-package" not in policy
     assert "constraint-dependencies" not in policy
-    locked = {p["name"] for p in tomllib.loads((root / "uv.lock").read_text())["package"]}
+    lock = tomllib.loads((root / "uv.lock").read_text())
+    options = lock.get("options", {})
+    assert "exclude-newer" not in options  # 期望: 锁不放行发布时间截止
+    assert "exclude-newer-span" not in options  # 期望: 锁不放行相对发布时间截止
+    locked = {p["name"] for p in lock["package"]}
     assert "member-dep" in locked
+
+
+def test_seed_lock_drops_release_age_before_workspace_sync(layout):
+    """The copied seed must not reapply uv's relative release-age cutoff (#135589)."""
+    tmp, core, _, _ = layout
+    seed = tmp / "seed.lock"
+    seed.write_text(
+        'version = 1\n'
+        'revision = 3\n'
+        'requires-python = ">=3.11"\n'
+        '\n'
+        '[options]\n'
+        'exclude-newer = "0001-01-01T00:00:00Z"\n'
+        'exclude-newer-span = "P3D"\n'
+        '\n'
+        '[options.exclude-newer-package]\n'
+        'defusedxml = false\n'
+        '\n'
+        '[manifest]\n',
+        encoding="utf-8",
+    )
+
+    class NoopEnvironment:
+        python = Path(sys.executable)
+
+        def sync(self, *_args, **_kwargs) -> None:
+            pass
+
+    root = tmp / "workspace"
+    ws.lock_and_sync([], [], root=root, source=core, seed_lock=seed,
+                     environment=NoopEnvironment())
+
+    generated = (root / "uv.lock").read_text()
+    assert "exclude-newer" not in generated  # 期望: 锁内所有发布时间截止配置均已移除
 
 
 def test_plugin_workspace_solves_only_for_the_installing_interpreter(layout):

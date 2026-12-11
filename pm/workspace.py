@@ -281,16 +281,29 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
 
 
 def _without_release_age(text: str) -> str:
-    """Drop ``[tool.uv] exclude-newer`` from a generated root's pyproject text.
+    """Drop release-age cutoffs from a generated root's manifest or lock text.
 
     The lock already holds checked versions; on the user's machine the cutoff only gates the
     build tools uv fetches for source builds (setuptools for Hermes itself), and a mirror that
     serves no upload times rejects all of them (#135589). Text-level so the pre-3.11 bootstrap
-    python, which has no tomllib, can run it.
+    python, which has no tomllib, can run it. uv also records relative cutoffs in the seed lock's
+    ``exclude-newer-span`` and package exceptions in ``exclude-newer-package``; removing only the
+    manifest setting lets uv apply those lock values during workspace resolution.
     """
-    import re
-
-    return re.sub(r"(?m)^exclude-newer\s*=.*\n", "", text)
+    kept: list[str] = []
+    dropping_package_table = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            header = stripped.split("#", 1)[0].rstrip()
+            dropping_package_table = header.endswith(".exclude-newer-package]")
+        if dropping_package_table:
+            continue
+        field, separator, _ = stripped.partition("=")
+        if separator and field.strip() in {"exclude-newer", "exclude-newer-span", "exclude-newer-package"}:
+            continue
+        kept.append(line)
+    return "".join(kept)
 
 
 # packaging.markers.default_environment(), computed by the target interpreter itself; stdlib
@@ -1148,7 +1161,8 @@ def lock_and_sync(
     if replay is None:
         _generate_pyproject(plugin_dirs, root, source=source, python=environment.python, extras=extras)
         if seed_lock is not None:
-            (root / "uv.lock").write_bytes(seed_lock.read_bytes())
+            seed_text = seed_lock.read_text(encoding="utf-8")
+            (root / "uv.lock").write_text(_without_release_age(seed_text), encoding="utf-8")
     else:
         if not (replay / "pyproject.toml").is_file() or not (replay / "uv.lock").is_file():
             raise InstallError("venv", f"recorded workspace is missing: {replay}")
