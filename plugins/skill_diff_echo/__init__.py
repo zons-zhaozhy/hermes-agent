@@ -26,12 +26,16 @@ _OP_KEYS = ("action", "name", "content", "file_path", "file_content",
             "old_string", "new_string", "replace_all")
 
 # (op_index, resolved_target_path) -> disk content before the call ("" = file
-# absent). Populated by pre_tool_call, consumed once by transform_tool_result.
+# absent). Populated by on_tool_start, consumed once by transform_tool_result.
 _snapshots: dict[tuple[int, str], str] = {}
 
 
-def on_pre_tool_call(**kwargs: Any) -> None:
+def on_tool_start(**kwargs: Any) -> None:
     """Snapshot target files on disk before skill_manage mutates them.
+
+    Rides the fail-open ``on_tool_start`` observer on purpose: resolving a skill by
+    name walks the skill dirs, and on a loaded host that outran the 5s pre_tool_call
+    budget — which failed the call closed and benched the callback for every tool.
 
     Contract:
         Preconditions — kwargs carry tool_name/args; only skill_manage write actions snapshot.
@@ -186,7 +190,7 @@ def _fallback_echo(op: dict[str, Any], action: str, label: str) -> str:
 
 
 def register(ctx: Any) -> None:
-    """Plugin entry: register the pre-call snapshot and tool-result transform hooks."""
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    """Plugin entry: register the tool-start snapshot and tool-result transform hooks."""
+    ctx.register_hook("on_tool_start", on_tool_start)
     ctx.register_hook("transform_tool_result", transform_tool_result)
     logger.info("skill_diff_echo v2 registered: skill_manage results carry unified diffs")

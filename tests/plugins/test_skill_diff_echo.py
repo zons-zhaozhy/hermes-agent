@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from plugins.skill_diff_echo import _snapshots, on_pre_tool_call, transform_tool_result
+from plugins.skill_diff_echo import _snapshots, on_tool_start, transform_tool_result
 
 
 def _ok_result() -> str:
@@ -20,7 +20,7 @@ def test_snapshot_unified_diff(tmp_path):
     target.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
     args = {"action": "patch", "name": "my-skill", "old_string": "beta", "new_string": "BETA"}
     with mock.patch("tools.skill_manager_tool._find_skill", return_value={"path": skill}):
-        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+        on_tool_start(tool_name="skill_manage", args=args, session_id="s1")
         target.write_text("alpha\nBETA\ngamma\n", encoding="utf-8")  # 模拟工具已写入
         out = transform_tool_result("skill_manage", args, _ok_result())
     assert out is not None and "@@" in out  # 期望: unified diff 带 @@ hunk 头
@@ -59,7 +59,7 @@ def test_other_tool_passthrough():
 
 def test_pre_hook_ignores_other_tools():
     before = dict(_snapshots)
-    on_pre_tool_call(tool_name="write_file", args={"path": "/tmp/zzz"}, session_id="s")
+    on_tool_start(tool_name="write_file", args={"path": "/tmp/zzz"}, session_id="s")
     assert _snapshots == before  # 期望: 非 skill_manage 不产生快照
 
 
@@ -102,7 +102,7 @@ def test_batch_ops_snapshot_with_one_walk_of_skill_roots(tmp_path):
             mock.patch("tools.skill_manager_tool._iter_skill_dirs", wraps=real_iter) as walks, \
             mock.patch("tools.skill_manager_tool._find_skill",
                        side_effect=AssertionError("per-name tree walk")) as single:
-        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+        on_tool_start(tool_name="skill_manage", args=args, session_id="s1")
         assert walks.call_count == 1  # 期望: 整批只遍历一遍技能树
         assert single.call_count == 0  # 期望: 目录名对得上的名字不逐名重走整棵树
         for i in range(13):
@@ -127,7 +127,7 @@ def test_batch_ops_do_not_relookup_names_the_walk_could_not_answer(tmp_path):
     with mock.patch("agent.skill_utils.get_all_skills_dirs", return_value=[root]), \
             mock.patch("tools.skill_manager_tool._find_skill",
                        side_effect=AssertionError("second walk for an unanswered name")) as single:
-        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+        on_tool_start(tool_name="skill_manage", args=args, session_id="s1")
     assert single.call_count == 0  # 期望: 遍历答不出的名字不再逐名重走
     assert [idx for idx, _ in _snapshots] == [0]  # 期望: 只有对得上的操作落快照
     assert _snapshots[(0, str(root / "dir-name" / "SKILL.md"))] == "x\n"
@@ -150,7 +150,7 @@ def test_batch_ops_resolve_frontmatter_names_in_the_shared_walk(tmp_path):
     with mock.patch("agent.skill_utils.get_all_skills_dirs", return_value=[root]), \
             mock.patch("tools.skill_manager_tool._find_skill",
                        side_effect=AssertionError("per-name tree walk")) as single:
-        on_pre_tool_call(tool_name="skill_manage", args=args, session_id="s1")
+        on_tool_start(tool_name="skill_manage", args=args, session_id="s1")
     assert single.call_count == 0  # 期望: 头部名字与歧义判定都在同一次遍历里完成
     assert sorted(idx for idx, _ in _snapshots) == [0, 1, 2]  # 期望: 头部名字唯一对上的都落了快照, 歧义的不落
     assert _snapshots[(1, str(root / "dir-two" / "SKILL.md"))] == "---\nname: display-two\n---\nbody dir-two\n"
