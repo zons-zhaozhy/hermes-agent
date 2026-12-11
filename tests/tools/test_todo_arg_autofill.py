@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.arg_coercion import coerce_tool_args
 from tools.todo_tool import TodoStore, todo_tool
-from tools.tool_search_validation import validate_deferred_call_args
+from tools.deferral import validate_deferred_call_args
 
 
 def _store_with_two():

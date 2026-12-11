@@ -1183,7 +1183,7 @@ class TestCheckpoint:
         """``security.redact_secrets: false`` disables MODEL-output redaction only; the
         checkpoint is a disk-persistence boundary (#77484) and must mask regardless."""
         checkpoint = tmp_path / "procs.json"
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint), patch(
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint), patch(
             "agent.redact._redact_enabled", return_value=False
         ):
             secret = "sk-secret1234567890"

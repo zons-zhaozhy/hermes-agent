@@ -41,6 +41,23 @@ exec "$@"
 """
 
 
+# The same fake as a shell function (see _cached_sudo_with_typed_password). No exec: the
+# caller's remaining commands must still run after it.
+_CACHED_SUDO_FUNCTION = """sudo() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -A) return 1 ;;
+      -p) shift 2 ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 0 ] && return 0
+  "$@"
+}
+"""
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.setattr(redact_secret_sources, "_VALUES_BY_HOME", {})
@@ -67,6 +84,13 @@ def _cached_sudo_with_typed_password(tmp_path, monkeypatch):
     sudo.write_text(_CACHED_SUDO, encoding="utf-8")
     sudo.chmod(sudo.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    # A login profile may list the system dirs ahead of bindir (macOS path_helper), and the
+    # command PATH keeps that order by design (local.py _append_dropped_path_entries). Every
+    # non-interactive bash sources BASH_ENV first, so the same fake also rides in as a function
+    # that shadows whatever PATH resolves — without it the real sudo is reached and rejects.
+    shim = tmp_path / "sudo_sh.sh"
+    shim.write_text(_CACHED_SUDO_FUNCTION, encoding="utf-8")
+    monkeypatch.setenv("BASH_ENV", str(shim))
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     tt.set_sudo_password_callback(lambda: TYPED)
     # Typed at an earlier prompt of this session: cached, so no prompt and no NOPASSWD probe now.
