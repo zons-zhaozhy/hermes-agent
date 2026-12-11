@@ -128,6 +128,19 @@ def _extract_exit_code(text: str) -> int | None:
     return None
 
 
+def is_no_match_exit(command: str, exit_code: int | None) -> bool:
+    """grep/rg 退出码 1 表示「无匹配」，不是失败。
+
+    Contract:
+      Preconditions: command 为终端命令文本；exit_code 为该命令的退出码（未知为 None）。
+      Postconditions: 退出码为 1 且命令以 grep 族开头或管道里接了 grep/rg 时返回 True。
+    """
+    cmd = command.lower()
+    return exit_code == 1 and (
+        cmd.startswith(_NO_MATCH_EXIT1_PREFIXES) or "| grep" in cmd or "| rg" in cmd
+    )
+
+
 def _is_error_result(result: Any, status: str = "", error_type: str = "", tool_name: str = "") -> bool:
     """Check if a tool result indicates an error.
 
@@ -279,9 +292,7 @@ def on_post_tool_call(**kwargs) -> None:
     is_err = _is_error_result(result, status, error_type, tool_name)
     # Override: grep/rg with exit_code=1 = no match, not an error
     if is_err and tool_name == "terminal":
-        cmd = str(args.get("command", "")).lower()
-        code = _extract_exit_code(str(result))
-        if code == 1 and (cmd.startswith(_NO_MATCH_EXIT1_PREFIXES) or "| grep" in cmd or "| rg " in cmd):
+        if is_no_match_exit(str(args.get("command", "")), _extract_exit_code(str(result))):
             is_err = False
 
     # Track consecutive errors

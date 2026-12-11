@@ -1,10 +1,11 @@
 name: discipline
-version: "1.7.0"
-description: L3执行纪律护栏套件(21子模块)——瞎猜拦截/DB schema强制/错误诊断纪律/curl签名确认/日志先行/工具滥用/禁绕过/禁推责/生成前推责免责理想化自检/动手前失败预演/宣告-动手配对/否定性结论权威入口/J-Space三不变量只读诊断/复杂任务TODO落盘强制/规则常驻重注入/禁裸pytest/段库重注入/工程工作流路由/连续纠偏无效复核目标/后台结果未消费禁收尾/被拦账目捞回。分层见docs/guard-system-architecture.md。
+version: "1.8.0"
+description: L3执行纪律护栏套件(22子模块)——瞎猜拦截/DB schema强制/错误诊断纪律/工具调用失败无补救无交代禁收尾/curl签名确认/日志先行/工具滥用/禁绕过/禁推责/生成前推责免责理想化自检/动手前失败预演/宣告-动手配对/否定性结论权威入口/J-Space三不变量只读诊断/复杂任务TODO落盘强制/规则常驻重注入/禁裸pytest/段库重注入/工程工作流路由/连续纠偏无效复核目标/后台结果未消费禁收尾/被拦账目捞回。分层见docs/guard-system-architecture.md。
 author: stan
 hooks:
   - pre_tool_call
   - post_tool_call
+  - pre_verify
   - pre_llm_call
   - post_llm_call
   - transform_llm_output
@@ -15,5 +16,6 @@ gate_suites:
   - intent
   - execution
   - output
+  - completion
 gate_policy: required
 gate_kind: enforcement

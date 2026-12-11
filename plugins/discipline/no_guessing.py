@@ -206,18 +206,6 @@ _BLOCK_UNVERIFIED_NAME = (
     "先跑: bash deploy/build.sh --list （或对应 --list），确认正名后再部署。"
 )
 
-_REMINDER_AFTER_FAIL = (
-    "[瞎猜纪律提醒] 刚才的工具调用失败了。先别急着再发命令，照下面四条检查一遍：\n"
-    "1. 命令里用到的名字、路径、端口、账号、配置值，必须是这一轮工具输出里亲眼看到过的，"
-    "不能凭记忆写。\n"
-    "2. 同一条命令不要再发第二遍。先把报错从头读完，找到出错的地方；"
-    "同一种错出现两次，就换办法。\n"
-    "3. 没查过的就写「未查证」。不要把「应该是」「大概是」当事实，更不能拿它当命令参数。\n"
-    "4. 下结论说「是因为某某」之前，先把环境方面的原因一个个排除掉"
-    "（白名单没配、参数位置填错、IP 不在白名单之类）。"
-    "要把结论记进记忆，必须连着写上失败的根因和能复现的命令。"
-)
-
 # 触发服务名核验的命令片段（按子串判断，集合小且稳定）
 _NAME_CHECK_MARKERS = ("deploy.sh cloud", "cloud-svc-run", "build.sh", "deploy.sh local", "deploy.sh build")
 # 永不拦截的只读标志
@@ -718,7 +706,8 @@ def _on_post_tool_call(**kwargs):
         result = {}
     if not _is_terminal_with_command(tool_name, args):
         state = _state(kwargs.get("session_id", ""))
-        # 代码执行工具失败同样要登记：下一次模型调用前提醒先处理报错
+        # 代码执行工具失败同样登记「上次失败」：逐字相同的代码不许原样重发（规则 1）。
+        # 失败之后有没有补救、有没有交代，由 error_ack_guard 在收尾时检查。
         if _is_execute_code_with_code(tool_name, args):
             failed = (
                 kwargs.get("status") in ("error", "failed")
@@ -727,7 +716,6 @@ def _on_post_tool_call(**kwargs):
             )
             if failed:
                 state["last_failed_code"] = _normalize(args["code"])
-                state["need_fail_reminder"] = True
             else:
                 state.pop("last_failed_code", None)
             return {}
@@ -760,7 +748,6 @@ def _on_post_tool_call(**kwargs):
         fail_counts = state.setdefault("fail_counts", {})
         fail_counts[command] = fail_counts.get(command, 0) + 1
         state["last_failed_command"] = command
-        state["need_fail_reminder"] = True
     else:
         # 成功即清除该命令的失败计数与上次失败标记——任何命令成功都说明已做过处理，
         # 之后重跑先前失败的命令属于有依据的重试，不再按「原样重发」拦截。
@@ -769,17 +756,8 @@ def _on_post_tool_call(**kwargs):
     return {}
 
 
-def _on_pre_llm_call(**kwargs):
-    state = _state(kwargs.get("session_id", ""))
-    if state.pop("need_fail_reminder", None):
-        logger.info("no-guessing: 注入失败后纪律提醒")
-        return {"context": _REMINDER_AFTER_FAIL}
-    return {}
-
-
 def register(ctx):
     """插件入口。"""
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)
-    ctx.register_hook("pre_llm_call", _on_pre_llm_call)
     logger.info("no-guessing 插件已注册——瞎猜机械闸门就绪")

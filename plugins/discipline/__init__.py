@@ -8,6 +8,7 @@ curl-safety / log-first-diagnosis / tool-safety / no-bypass / no-pushback)
   no_guessing      R1失败原样重试拦/R2同错2次/R3服务名--list核验/R4日志裸奔/R5 sleep干等/R6 2>/dev/null
   db_safety        SQL 查询前必须先确认 schema(禁猜表名列名)
   error_discipline 连续错误未诊断即拦(强制读错误→读代码→追根因)
+  error_ack_guard   工具调用失败后无补救无交代禁收尾(pre_verify 收尾时打回续跑一次)
   curl_safety      HTTP 请求前强制确认 API 签名(禁瞎猜路径参数)
   log_first        修复前先读日志(log-first diagnosis)
   tool_safety      灾难删除/批量替换无验证等工具滥用拦截
@@ -50,6 +51,7 @@ _SUB_GUARD_NAMES = (
     "no_guessing",
     "db_safety",
     "error_discipline",
+    "error_ack_guard",
     "curl_safety",
     "log_first",
     "tool_safety",

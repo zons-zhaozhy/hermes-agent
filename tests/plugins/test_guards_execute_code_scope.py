@@ -140,22 +140,12 @@ def _ng_post(code: str, sid: str, status: str, error=None):
     )
 
 
-def _ng_llm(sid: str):
-    return no_guessing._on_pre_llm_call(session_id=sid)
-
-
-def test_failed_code_sets_the_reminder(monkeypatch, tmp_path):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+def test_success_clears_the_last_failed_code() -> None:
     sid = next(_SID)
     _ng_post("db.execute('SELECT nope FROM t')", sid, "error", "OperationalError: no such column: nope")
-    out = _ng_llm(sid)
-    assert out and "刚才的工具调用失败" in out["context"]  # 期望: 下一次模型调用前收到提醒
-
-
-def test_successful_code_sets_no_reminder():
-    sid = next(_SID)
     _ng_post("print(1)", sid, "ok")
-    assert _ng_llm(sid) == {}  # 期望: 无提醒
+    # 期望: 成功调用之后，先前失败过的代码不再按「原样重发」拦截
+    assert not _ng_pre("db.execute('SELECT nope FROM t')", sid)
 
 
 def test_identical_code_resent_after_failure_is_blocked(monkeypatch, tmp_path):
