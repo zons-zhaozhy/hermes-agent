@@ -206,6 +206,25 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+def _missing_name_error(position: int, raw: dict[str, Any]) -> str:
+    """Contract: returns the rejection for a ``calls[position]`` entry lacking ``name``.
+
+    Preconditions: ``raw`` is a dict whose ``name`` is empty/missing.
+    Postconditions: message contains the legacy anchor ``requires a 'name'`` (existing
+    callers/tests match on it), diagnoses the nested form when the model put ``name``
+    inside ``arguments`` (dominant real-world form, 2026-10-07 request dumps: 66 bad
+    calls/24h), and echoes the correct shape — echoing the fix unsticks models that
+    otherwise re-send the identical payload (same principle as ``local_batch_error``).
+    """
+    note = ""
+    raw_args = raw.get("arguments")
+    if isinstance(raw_args, dict) and str(raw_args.get("name") or "").strip():
+        note = (" — the 'name' key is nested inside 'arguments': it belongs at the entry "
+                "level, beside 'arguments'")
+    return (f"tool_call calls[{position}] requires a 'name'{note}. Correct shape: "
+            f'"calls":[{{"name":<tool_name>,"arguments":{{...}}}}]')
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -239,8 +258,25 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         if not isinstance(raw, dict):
             return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
         name = str(raw.get("name") or "").strip()
+        lifted_from_arguments = False
         if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
+            nested_args = raw.get("arguments")
+            candidate = str(nested_args.get("name") or "").strip() if isinstance(nested_args, dict) else ""
+            # Lift only candidates that carry a deferred-tool prefix: every bridge
+            # name is mcp__*/connectors__* by convention, and lifting a data value
+            # would silently redirect the call to a wrong tool. Unprefixed names
+            # stay rejected — the diagnostic echo unsticks the sender.
+            # Diagnostic-only rejection proved insufficient (8-19 identical
+            # calls/day for 5 consecutive days) for the prefixed dominant form.
+            if (candidate and candidate not in BRIDGE_TOOL_NAMES
+                    and candidate.startswith(("mcp__", "connectors__"))):
+                name = candidate
+                lifted_from_arguments = True
+                logger.warning(
+                    "tool_call: calls[%d] was missing 'name'; lifted nested "
+                    "arguments.name=%r (dominant malformed form)", position, candidate)
+            else:
+                return [], _missing_name_error(position, raw)
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")
@@ -257,6 +293,11 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
+        if lifted_from_arguments and isinstance(raw_args.get("name"), str) \
+                and str(raw_args["name"]).strip() == name:
+            # The lifted key is the tool selector, not an argument: strip it or
+            # downstream schema validation rejects an unexpected property.
+            raw_args = {k: v for k, v in raw_args.items() if k != "name"}
         entries.append({"name": name, "arguments": raw_args})
     return entries, None
 
