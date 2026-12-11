@@ -61,6 +61,8 @@ def serve():
 def _no_proxy(monkeypatch):
     for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
+    # macOS 上没有代理环境变量时，Python 仍会读系统代理设置（httpx 据此选代理）；本文件要求直连。
+    monkeypatch.setattr("urllib.request.getproxies_macosx_sysconf", dict, raising=False)
 
 
 def _push(monkeypatch, url: str) -> None:
