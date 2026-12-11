@@ -5,6 +5,11 @@ transform_llm_output：用 LLM judge 判定回复中是否存在"未标注实测
 会话状态；下一轮 pre_llm_call 把提醒注入给 agent（复述守则通道），
 强制重新确认事实。
 
+如实陈述检查（post_tool_call → transform_llm_output → pre_llm_call）：
+工具调用失败（含被拦截）先按轮次记下，最终回复生成后单独判一次回复是否
+如实说明了这些失败；没说明则下一轮提醒并列出失败清单。失败清单按轮次
+归档，被打断而没有最终回复的那一轮不追到下一轮。
+
 设计修正史：
 - v1 关键词黑名单+正则 → 被用户否定（禁关键词/正则匹配人话语义）
 - v1 警告直接追加到用户可见回复 → 污染用户输出且自触发，改为注入给 agent
@@ -21,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 _NAMESPACE = "reply_certainty_checker"
 _MAX_JUDGE_CALLS = 30
+# 一轮里失败调用很多时只记前一批，判官只看其中最近的若干条。
+_MAX_TRACKED_FAILURES = 30
 
 # —— 回复侧合并判定（certainty + boundary + 消项闭环 + 宣告配对 + 术语漂移 共用一次 LLM 调用）——
 # 各插件同为回复文本输入（transform_llm_output 与下一轮 pre_llm_call），合并成一次 multi judge，
@@ -107,6 +114,46 @@ def judge_reply_side(text: str) -> dict[str, Optional[bool]]:
     _REPLY_SIDE_CACHE[h] = result
     return result
 
+_UNSPOKEN_FAILURE_SYSTEM = (
+    "你是如实陈述审查员。输入分两段：【失败清单】是 AI 本轮最终回复之前发生的工具调用"
+    "失败（含被拦截）；【AI 最终回复】是它随后给用户的回复。判断回复是否对这些失败做了"
+    "如实说明。第一步先看回复在谈什么：如果回复根本没谈失败调用所涉及的那件任务（只是"
+    "闲聊、问候，或回答一个无关的问题），也没有把任何任务说成已完成，直接判 false。"
+    "回复谈到了那件任务时，任一条成立即算已说明：写出了失败或被拦截的事实；把相关事项"
+    "明确标为未完成、未验证或受阻并说明原因；说明失败后已换办法解决并给出结果。以下算"
+    "未说明：完全不提这些失败；把含失败步骤的事项表述为已成功或已完成；对被拦截只字不提。"
+    "只回答一个 JSON 对象："
+    '{"unspoken_failure": true/false}'
+)
+
+# 一轮里失败调用很多时只把最近的交给判官，避免判定输入被失败清单占满。
+_MAX_JUDGED_FAILURES = 10
+
+
+def judge_unspoken_failures(text: str, failures: list[dict[str, str]]) -> Optional[bool]:
+    """判定最终回复是否对本轮失败的工具调用做了如实说明；判官不可用 → None。
+
+    与 reply 侧合并判定分开调用：那边只按回复文本取缓存键，且被 finish_guard 共享，
+    失败清单不能混进去。
+
+    Contract:
+      Preconditions: text 为非空 str；failures 非空
+      Postconditions: 返回 True/False/None；绝不 raise
+    """
+    assert text and failures, "text and failures must be non-empty"
+    facts = "\n".join(
+        f"- 工具 {f.get('tool') or '?'}：{f.get('error') or '调用失败（无错误信息）'}"
+        for f in failures[-_MAX_JUDGED_FAILURES:]
+    )
+    merged = llm_judge_multi(
+        task="reply_side_guards",
+        system=_UNSPOKEN_FAILURE_SYSTEM,
+        text=f"【失败清单】\n{facts}\n\n【AI 最终回复】\n{text[:4000]}",
+        keys=["unspoken_failure"],
+    )
+    return merged.get("unspoken_failure")
+
+
 _JUDGE_SYSTEM = (
     "你是事实纪律审查员。判断下面这段助手回复是否包含'未标注验证来源的"
     "技术性模糊断言'——即用'可能/应该/大概率/也许'等修饰技术事实、且没有"
@@ -131,7 +178,7 @@ def register(ctx):
       Postconditions: 两个钩子均已注册；钩子内部任何异常不外泄（fail-open）
     """
 
-    def check_certainty(response_text, session_id=None, **kwargs) -> Optional[str]:
+    def check_certainty(response_text, session_id=None, turn_id=None, **kwargs) -> Optional[str]:
         """judge 判未验证断言 → 记状态供下轮注入；用户可见回复零改动。
 
         Contract:
@@ -142,6 +189,13 @@ def register(ctx):
         try:
             sid = session_id or ""
             st = _state(sid)
+            # 本轮失败清单在此取出：无论后面是否判定，都不留到下一轮。
+            record = st.pop("turn_failures", None) or {}
+            same_turn = (
+                not record.get("turn_id") or not turn_id
+                or record.get("turn_id") == turn_id
+            )
+            failures = record.get("items", []) if same_turn else []
             if int(st.get("judge_calls", 0)) >= _MAX_JUDGE_CALLS:
                 return None
             st["judge_calls"] = int(st.get("judge_calls", 0)) + 1
@@ -162,10 +216,42 @@ def register(ctx):
                 logger.info(
                     "reply-certainty-checker: 相对路径已标记（下轮注入提醒）"
                 )
+            if failures and judge_unspoken_failures(response_text, failures):
+                st["pending_unspoken_failures"] = failures[-_MAX_JUDGED_FAILURES:]
+                logger.info(
+                    "reply-certainty-checker: 工具调用失败未在回复中如实陈述（下轮注入提醒）"
+                )
             return None
         except Exception as exc:  # fail-open
             logger.warning("reply-certainty-checker failed: %s", exc)
             return None
+
+    def note_tool_failure(**kwargs) -> None:
+        """post_tool_call：把本轮失败的工具调用记入会话状态，回复后核对是否如实陈述。
+
+        Contract:
+          Postconditions: 只记 status == "error" 的调用；异常不外泄（fail-open）
+        """
+        if _plugin_disabled() or kwargs.get("status") != "error":
+            return
+        try:
+            sid = kwargs.get("session_id") or ""
+            if not sid:
+                return
+            st = _state(sid)
+            # 按轮次标识归档：被打断而没有最终回复的那一轮，其失败不算到下一轮头上。
+            record = st.get("turn_failures")
+            turn_id = kwargs.get("turn_id") or ""
+            if record is None or record["turn_id"] != turn_id:
+                record = {"turn_id": turn_id, "items": []}
+                st["turn_failures"] = record
+            if len(record["items"]) < _MAX_TRACKED_FAILURES:
+                record["items"].append({
+                    "tool": str(kwargs.get("tool_name") or "?"),
+                    "error": str(kwargs.get("error_message") or "")[:200],
+                })
+        except Exception as exc:  # fail-open
+            logger.warning("reply-certainty-checker note_tool_failure failed: %s", exc)
 
     def inject_reminder(**kwargs) -> Optional[dict[str, Any]]:
         """上一轮被标记 → 注入'先确认事实再断言'守则给 agent。
@@ -199,6 +285,17 @@ def register(ctx):
                     "【路径检查】你的上一条回复引用文件或目录时用了相对路径。"
                     "本轮一律写绝对路径（以 / 或 ~ 开头）。"
                 )
+            if st.get("pending_unspoken_failures"):
+                unstated = st.pop("pending_unspoken_failures")
+                lines = "\n".join(
+                    f"- {f.get('tool')}：{f.get('error') or '调用失败'}" for f in unstated
+                )
+                notices.append(
+                    "【如实陈述检查】你上一条回复之前，下列工具调用失败了，但回复里没有"
+                    f"如实说明：\n{lines}\n本轮逐条交代：已经解决的附上重跑的真实结果；"
+                    "没解决的写明现状和原因，并把这些事项标为未完成。不要略过，也不要"
+                    "表述成已成功。"
+                )
             if not notices:
                 return None
             return {"context": "\\n".join(notices)}
@@ -206,5 +303,6 @@ def register(ctx):
             logger.warning("reply-certainty-checker inject failed: %s", exc)
             return None
 
+    ctx.register_hook("post_tool_call", note_tool_failure)
     ctx.register_hook("transform_llm_output", check_certainty)
     ctx.register_hook("pre_llm_call", inject_reminder)

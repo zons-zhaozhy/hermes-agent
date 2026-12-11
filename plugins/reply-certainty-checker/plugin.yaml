@@ -1,5 +1,5 @@
 name: reply-certainty-checker
-version: "1.1.0"
+version: "1.2.0"
 description: |
   回复纪律检查插件（judge 版）。
   每轮回复后用 LLM judge 合并判定九个维度：未标注来源的模糊断言（uncertain）、
@@ -7,9 +7,12 @@ description: |
   命名漂移（naming_drift）、自造行话（jargon_coined）、模糊指代（vague_reference）、
   相对路径（relative_path）。命中不修改用户可见回复，只记状态，
   下一轮 pre_llm_call 注入对应提醒，强制修正后继续。
+  另有如实陈述检查：post_tool_call 记下本轮失败的工具调用，回复后单独判一次
+  回复是否如实说明了这些失败，没说明则下一轮注入提醒并列出失败清单。
   目的：将回复纪律从自觉层面提升到机制层面。
 author: hermes-agent (enforcement plugin)
 hooks:
+  - post_tool_call
   - transform_llm_output
   - pre_llm_call
 tags:
