@@ -73,6 +73,7 @@ def _judge_reusable(content: str) -> Optional[bool]:
     """
     from concurrent.futures import ThreadPoolExecutor
     from concurrent.futures import TimeoutError as FutureTimeout
+    from contextvars import copy_context
 
     from plugins._llm_judge import llm_decision_typed
 
@@ -83,7 +84,8 @@ def _judge_reusable(content: str) -> Optional[bool]:
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scratch-value-judge")
     try:
-        decision = pool.submit(_once).result(timeout=_JUDGE_DEADLINE_SECS)
+        # submit 不带上下文：多配置档主机上判定线程会丢掉配置档绑定而取不到密钥。
+        decision = pool.submit(copy_context().run, _once).result(timeout=_JUDGE_DEADLINE_SECS)
     except FutureTimeout:
         logger.warning("guards.scratch_value: 可复用判定超时，按判不出处理")
         return None

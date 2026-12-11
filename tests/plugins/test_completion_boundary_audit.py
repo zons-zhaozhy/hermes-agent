@@ -18,11 +18,14 @@ Contract:
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
 from plugins import finish_guard
 from plugins.finish_guard import completion_boundary_audit as completion_module
+# 本文件其它用例会就地替换 _judge_reply_side 且不还原：在加载时抓住真实实现。
+_real_judge_reply_side = completion_module._judge_reply_side
 
 
 def _load_plugin():
@@ -356,3 +359,23 @@ def test_finish_guard_owner_registers_boundary_resolution_reminder():
     ]
 
     assert any("【消项闭环】" in context for context in contexts)
+
+
+def test_absent_reply_side_plugin_is_reported_once_per_process(monkeypatch, caplog):
+    """reply-certainty-checker 被停用是预期状态：留一条记录即可。
+
+    期望：同一进程里连续多次取不到该插件，告警只有一条；判定结果照旧为「不可用」。
+    """
+    def _missing(name):
+        raise ModuleNotFoundError(name)
+
+    for name in ("hermes_plugins.reply_certainty_checker", "plugins.reply_certainty_checker"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(completion_module, "_import_module", _missing)
+    monkeypatch.setattr(completion_module, "_reply_side_absence_logged", False, raising=False)
+    with caplog.at_level(logging.WARNING, logger=completion_module.logger.name):
+        for _ in range(3):
+            assert _real_judge_reply_side("一段足够长的回复文本") is None
+    reports = [r for r in caplog.records
+               if r.levelno >= logging.WARNING and "reply-side" in r.getMessage()]
+    assert len(reports) == 1

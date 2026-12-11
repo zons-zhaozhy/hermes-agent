@@ -175,16 +175,27 @@ def _mark_judge_available(st: dict[str, Any]) -> None:
         logger.info("completion-boundary-audit: judge recovered; audit available again")
 
 
+# 插件缺席是该合并通道的预期状态之一（用户可停用 reply-certainty-checker），
+# 所以整个进程只留一条记录，不随每次回复重复。
+_reply_side_absence_logged = False
+
+
 def _judge_reply_side(text: str):
     # 运行时插件模块名 = hermes_plugins.<slug>（连字符转下划线，
     # 见 hermes_cli/plugins.py _directory_module_name）；依次尝试两个命名空间。
+    global _reply_side_absence_logged
+    failure: Optional[Exception] = None
     for modname in ("hermes_plugins.reply_certainty_checker",
                     "plugins.reply_certainty_checker"):
         try:
             mod = sys.modules.get(modname) or _import_module(modname)
             return mod.judge_reply_side(text)
         except Exception as e:
-            logger.warning("reply-side merge via %s unavailable: %s", modname, e)
+            failure = e
+    if not _reply_side_absence_logged:
+        _reply_side_absence_logged = True
+        logger.warning("reply-side merge unavailable: reply-certainty-checker is not loaded "
+                       "(disabled, or import failed: %s); completion audit uses its own judge", failure)
     return None
 
 

@@ -36,6 +36,7 @@ import logging
 import re  # re-ok: 中文句式模糊匹配（问句/宣言/豁免词）无 str 等价
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any, Optional
 
 from plugins._message_intent import turn_is_machine
@@ -358,7 +359,8 @@ def _decision_lacks_advice(text: str, deadline: Optional[float] = None) -> Optio
     deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
     try:
-        return _wait_hit(pool.submit(_judge_decision_once, text), deadline)
+        # submit 不带上下文：多配置档主机上判定线程会丢掉配置档绑定而取不到密钥。
+        return _wait_hit(pool.submit(copy_context().run, _judge_decision_once, text), deadline)
     finally:
         pool.shutdown(wait=False)
 
@@ -376,7 +378,7 @@ def _user_asked_verbatim(words: str, deadline: Optional[float] = None) -> bool:
     deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
     try:
-        return _wait_hit(pool.submit(_judge_verbatim_once, words), deadline) is True
+        return _wait_hit(pool.submit(copy_context().run, _judge_verbatim_once, words), deadline) is True
     finally:
         pool.shutdown(wait=False)
 
@@ -454,7 +456,7 @@ def _judge_within(system: str, key: str, text: str, deadline: float) -> Optional
     """
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
     try:
-        return _wait_hit(pool.submit(_judge_bool_once, system, key, text), deadline)
+        return _wait_hit(pool.submit(copy_context().run, _judge_bool_once, system, key, text), deadline)
     finally:
         pool.shutdown(wait=False)
 

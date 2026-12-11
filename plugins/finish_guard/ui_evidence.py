@@ -480,7 +480,8 @@ def _git_text(args: list[str], cwd: Path) -> str | None:
     Postconditions: 命令成功返回标准输出文本, 失败或 git 不可用返回 None。"""
     import subprocess
     try:
-        proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=20, check=False)
+        proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=20, check=False,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("ui_journey: git 不可用或超时, 回落到文件修改时间: %s", exc)
         return None
