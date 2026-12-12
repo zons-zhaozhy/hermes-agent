@@ -1004,6 +1004,8 @@ def register(ctx: Any) -> None:
     from . import todo_debt
     ctx.register_hook("post_tool_call", todo_debt.on_todo_write)
     ctx.register_hook("pre_llm_call", todo_debt.on_session_open)
+    from . import collab_inbox
+    ctx.register_hook("pre_llm_call", collab_inbox.on_pre_llm_call)
     from . import lazy_blocker
     ctx.register_hook("pre_llm_call", lazy_blocker._on_pre_llm_call)
     from . import completion_boundary_audit
