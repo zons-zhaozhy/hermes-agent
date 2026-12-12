@@ -527,6 +527,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             self.tree_signature = plugin_tree_signature()
             if force:
                 self.unload()  # the ledger owns teardown of process-global registries
+                # Force reloads evict each plugin's own module tree, but the repo's shared
+                # ``plugins._*`` helper modules (imported at module top by several plugins)
+                # survive in sys.modules as the boot-time version — new symbols added on disk
+                # then raise ImportError inside every consumer until restart. Drop them so the
+                # sweep re-imports from disk. Only under force: a boot-time non-force sweep must
+                # not disturb modules other code already imported.
+                for name in list(sys.modules):
+                    parts = name.split(".")
+                    if len(parts) == 2 and parts[0] == "plugins" and parts[1].startswith("_"):
+                        sys.modules.pop(name, None)
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
                 self._discovered = True

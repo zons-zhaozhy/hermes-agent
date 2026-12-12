@@ -407,30 +407,56 @@ def _is_exact_verbatim(text: str, words: str) -> bool:
     return False
 
 
+def _mark_verbatim(session_id: str) -> None:
+    """记下本回合「回复是照录」，供同一回调里靠后的闸门复用。
+
+    Contract:
+      Preconditions: session_id 为 str
+      Postconditions: 会话状态 finish_guard 命名空间的 verbatim_this_turn 置 True；绝不 raise
+    """
+    from plugins._shared_state import get_session_state
+
+    get_session_state(session_id, "finish_guard")["verbatim_this_turn"] = True
+
+
 def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict:
     """Contract: Preconditions: text 为本回合最终回复, attempt 为续跑次数,
-    session_id 用于取用户本轮原话；Postconditions: 判定为「请拍板且无建议」且用户
-    本轮没要求原样输出时返回强制重写指令，其余情况（含判定判不出）返回 {}。
-    顺序执行：主判定一次；命中后才追加一次照录确认，两次共用同一期限，整个回调的
+    session_id 用于取用户本轮原话；Postconditions: 回复与本轮指令原话逐字相同（照录）、
+    或判定不是「请拍板且无建议」时返回 {}；判定为「请拍板且无建议」且用户
+    本轮没要求原样输出时返回强制重写指令；判定判不出同样返回 {}。
+    顺序执行：先做逐字照录比对（不调判定件）；再做主判定一次；命中后才追加一次
+    照录确认，两次判定共用同一期限，整个回调的
     判定耗时不超过 _JUDGE_DEADLINE_SECS。不并发——同一判定服务上并发调用会排队变慢
     并超时，失败计入共用该判定任务的熔断计数。"""
+    sid = str(session_id or "")
+    # 热加载只逐出插件自己的模块树；plugins._message_intent 这类共享邻居模块
+    # 留在 sys.modules 里的是网关启动时的旧版本，缺新符号时重载一次跟上磁盘。
+    import importlib
+
+    from plugins import _message_intent as _intent
+    if not (hasattr(_intent, "cron_task_words") and hasattr(_intent, "standing_user_words")):
+        _intent = importlib.reload(_intent)
+    cron_task_words = _intent.cron_task_words
+    standing_user_words = _intent.standing_user_words
+
+    # 逐字相同的照录先于一切判定件：语义判定对同一句短回复时真时假，判否时轮到
+    # 停轮合法性判定，同一句照录会被判成「把决定权交还用户」。标记留给后续闸门复用。
+    # shortcut: 逐字相同的照录按「原话里冒号后的文字」比对,
+    # 升级触发条件=任务要求照录的文字前面没有冒号的定时任务照录仍被拦
+    words = cron_task_words(sid) or standing_user_words(sid)
+    if _is_exact_verbatim(text, words):
+        _mark_verbatim(sid)
+        return {}
     deadline = time.monotonic() + _JUDGE_DEADLINE_SECS
     if not text or _decision_lacks_advice(text, deadline) is not True:
         return {}
-    sid = str(session_id or "")
-    from plugins._message_intent import cron_task_words, standing_user_words
 
     # 定时任务会话没有人在场，任务提示词才是本轮指令；被打回后的续跑提醒不带机器标记、
     # 会被记成「用户原话」，所以定时任务原话排在前面。
     # shortcut: 照录确认把整段定时任务提示词交给判定件（判定件自截前 4000 字）,
     # 升级触发条件=任务正文前带长上下文块的定时任务照录放行失效
-    words = cron_task_words(sid) or standing_user_words(sid)
-    # shortcut: 逐字相同的照录按「原话里冒号后的文字」比对（判定件判否时的兜底确认）,
-    # 升级触发条件=任务要求照录的文字前面没有冒号的定时任务照录仍被拦
-    if _user_asked_verbatim(words, deadline) or _is_exact_verbatim(text, words):
-        from plugins._shared_state import get_session_state
-
-        get_session_state(sid, "finish_guard")["verbatim_this_turn"] = True
+    if _user_asked_verbatim(words, deadline):
+        _mark_verbatim(sid)
         return {}
     logger.warning(
         "finish_guard: pre_verify 检测到拍板请求无建议（attempt=%d），强制重写", attempt

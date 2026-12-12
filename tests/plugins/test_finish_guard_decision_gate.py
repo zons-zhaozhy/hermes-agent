@@ -177,9 +177,10 @@ def test_cron_task_words_used_for_verbatim(tmp_path, monkeypatch) -> None:
         return TypedDecision(True, probability=0.95, confidence="high")
 
     monkeypatch.setattr(_llm_judge, "llm_decision_typed", always_hit)
+    # 回复不与任务原话逐字相同：逐字相同的不调判定件，走不到取词这一步
     r = fg._on_pre_verify(
         session_id="s_cron_verbatim", attempt=1,
-        final_response="fallback端到端验证消息", changed_paths=[],
+        final_response="fallback端到端验证消息。", changed_paths=[],
     )
     assert r == {}  # 期望: 定时任务的只回一句话要求下不打回
     assert seen == [_CRON_WORDS]  # 期望: 用定时任务提示词做照录确认
@@ -210,6 +211,37 @@ def test_exact_verbatim_bypasses_flaky_verbatim_judge(tmp_path, monkeypatch) -> 
     )
     assert r == {}  # 期望: 逐字相同的照录不依赖判定件
     assert fg._verbatim_this_turn("s_exact_verbatim") is True
+
+
+def test_exact_verbatim_needs_no_judge(tmp_path, monkeypatch) -> None:
+    """逐字相同的照录不经过任何语义判定。
+
+    照录放行原先排在「拍板无建议」判定命中之后；该判定对同一句短回复时真时假，
+    判否时轮到停轮合法性判定，同一句照录被判成「把决定权交还用户」而被打回。
+    逐字相同是结构性事实，须先于判定件生效。
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from plugins._message_intent import record_turn_intent
+
+    record_turn_intent("s_exact_no_judge", _CRON_WORDS)
+    from plugins import _llm_judge
+    from plugins._llm_judge import TypedDecision
+
+    seen: list = []
+
+    def stop_hits(**kwargs):
+        seen.append(kwargs.get("true_key"))
+        if kwargs.get("true_key") == "decision_no_advice":
+            return TypedDecision(False, probability=0.95, confidence="high")
+        return TypedDecision(True, probability=0.95, confidence="high")
+
+    monkeypatch.setattr(_llm_judge, "llm_decision_typed", stop_hits)
+    r = fg._on_pre_verify(
+        session_id="s_exact_no_judge", attempt=1,
+        final_response="fallback端到端验证消息", changed_paths=[],
+    )
+    assert r == {}  # 期望: 逐字相同的照录在停轮判定判「拦」时也不打回
+    assert seen == []  # 期望: 逐字相同的照录不调任何判定
 
 
 def test_non_exact_reply_still_nudged_when_verbatim_judge_false(tmp_path, monkeypatch) -> None:
