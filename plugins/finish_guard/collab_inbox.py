@@ -107,8 +107,13 @@ def on_pre_llm_call(**kwargs: Any) -> dict[str, Any] | None:
         rows = _unread(session_id)
         if not rows:
             return None
+        # 签名只对待办条目计新回复数：知会条目每多一条回复就把所有人重新提醒
+        # 一遍，是各会话反复拉看板的主要来源；知会只按编号提醒一次。
         signature = ",".join(
-            "{:d}:{:d}".format(item["id"], len(fresh)) for item, fresh in rows
+            "{:d}:{:d}".format(item["id"], len(fresh))
+            if item["kind"] == "ask"
+            else str(item["id"])
+            for item, fresh in rows
         )
         from plugins._shared_state import get_session_state
 

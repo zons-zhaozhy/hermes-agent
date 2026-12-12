@@ -403,7 +403,7 @@ def build_pointer(item, author_name):
         parts.append("办完：看板工具 done {:d}".format(item["id"]))
     else:
         parts.append(
-            "详情：看板工具 inbox；已读：read {:d}；有话说：reply {:d}".format(
+            "详情按需看：看板工具 show {:d}；有话说：reply {:d}。不必回执".format(
                 item["id"], item["id"]
             )
         )
@@ -1123,13 +1123,16 @@ def render(data):
 
 
 def cmd_show(args, board, me, name, roster):
-    """打印一条的全文。
+    """打印全文：带编号打印单条（不记已读），不带编号打印整块人读视图。
 
     Returns: 退出码，0 为成功。
     """
     with board as held:
         data = held.read()
         held.write(data)
+    if getattr(args, "id", None) is not None:
+        _print_item(_find(data, args.id))
+        return 0
     sys.stdout.write(render(data))
     return 0
 
@@ -1230,7 +1233,11 @@ def build_parser():
     p.set_defaults(func=cmd_check)
 
     sub.add_parser("claims", help="列出全部认领").set_defaults(func=cmd_claims)
-    sub.add_parser("show", help="打印人读视图").set_defaults(func=cmd_show)
+    p = sub.add_parser(
+        "show", help="打印人读视图；带编号只打印该条全文（不记已读）"
+    )
+    p.add_argument("id", type=int, nargs="?")
+    p.set_defaults(func=cmd_show)
     sub.add_parser("selftest", help="自测，不连网关").set_defaults(func=cmd_selftest)
     return parser
 
