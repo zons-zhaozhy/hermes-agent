@@ -502,8 +502,12 @@ def _last_content_change_time(path: Path, root: Path) -> float:
       Preconditions: path 存在; root 为其仓库根
       Postconditions: 工作区与 HEAD 的非注释内容不同 → 返回文件 mtime（未提交的真实改动）；
                       相同 → 沿该文件提交历史回溯，返回最近一次使非注释内容变化的提交时间
-                      （只改注释的提交被跳过；提交不能让既有走查证据过期）；
+                      与文件落盘时间中较早的一个
+                      （只改注释的提交被跳过；提交不能让既有走查证据过期；
+                        内容定稿后先走查、后提交，同样不能让证据过期）；
                       未纳入版本管理 / git 不可用 / 历史取不到 → 返回文件 mtime（与改前行为一致）。
+                      取较早者的依据：落盘时间只会被检出、恢复暂存等操作推后，不会被推早，
+                      所以它不会早于当前内容真正定稿的时刻。
     """
     mtime = path.stat().st_mtime
     try:
@@ -538,8 +542,8 @@ def _last_content_change_time(path: Path, root: Path) -> float:
         this = versions[idx]
         older = versions[idx + 1] if idx + 1 < len(versions) else None
         if this is None or older is None or _strip_source_comments(this) != _strip_source_comments(older):
-            return float(committed_at)
-    return float(entries[-1][1])
+            return min(float(committed_at), mtime)
+    return min(float(entries[-1][1]), mtime)
 
 
 def _build_asset_refs(ui_files: list[str],

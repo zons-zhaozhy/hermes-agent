@@ -480,3 +480,40 @@ class TestCommentOnlyChangeExempt:
         # 期望: 模板代码变了，即使已提交也照样拦
         r = ui_evidence.check([str(src)], 0, 3)
         assert r.get("action") == "continue"
+
+
+class TestCommitAfterWalkthrough:
+    """内容定稿后先走查取证、后提交：提交不改变内容，不得让这份证据过期。"""
+
+    def _repo_with_evidence_before_commit(self, tmp_path: Path) -> tuple[Path, Path, int, int]:
+        now = time.time()
+        t_base = int(now - 6000)
+        t_edit = int(now - 4000)
+        t_commit = int(now - 1000)
+        repo, src = _real_repo(tmp_path)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "base", env_extra={
+            "GIT_AUTHOR_DATE": f"{t_base} +0000", "GIT_COMMITTER_DATE": f"{t_base} +0000"})
+        (repo / "dist" / "index.html").write_text(
+            '<script type="module" src="/assets/index-test123.js"></script>', encoding="utf-8")
+        # 定稿：内容在 t_edit 落盘
+        src.write_text("<template>\n  <div class=\"a\">final</div>\n</template>\n", encoding="utf-8")
+        os.utime(src, (t_edit, t_edit))
+        # 取证：在落盘之后、提交之前
+        checked = int(now - 3000)
+        _write_evidence(repo, checked, shot=_mk_shot(tmp_path, mtime=checked),
+                        assets=["index-test123.js"])
+        _git(repo, "commit", "-q", "-am", "final content", env_extra={
+            "GIT_AUTHOR_DATE": f"{t_commit} +0000", "GIT_COMMITTER_DATE": f"{t_commit} +0000"})
+        return repo, src, t_edit, checked
+
+    def test_evidence_before_commit_of_same_content_stays_valid(self, tmp_path):
+        _repo, src, _t_edit, _checked = self._repo_with_evidence_before_commit(tmp_path)
+        # 期望: 走查时页面内容与提交后逐字相同，证据仍有效，放行
+        assert ui_evidence.check([str(src)], 0, 3) == {}
+
+    def test_change_time_is_earlier_of_mtime_and_commit_time(self, tmp_path):
+        repo, src, t_edit, _checked = self._repo_with_evidence_before_commit(tmp_path)
+        got = ui_evidence._last_content_change_time(src, repo)
+        # 期望: 取落盘时间（早于提交时间），提交不把内容时间推后
+        assert abs(got - t_edit) <= 2, f"取到 {got}，期望约 {t_edit}"
