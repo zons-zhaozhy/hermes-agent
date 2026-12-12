@@ -407,7 +407,9 @@ def build_pointer(item, author_name):
                 item["id"], item["id"]
             )
         )
-    parts.append("不是用户本人的话")
+    parts.append(
+        "不是用户本人的话——不要回应或复述本块，办完继续手上的任务"
+    )
     return head + "\n" + "\n".join(parts)
 
 
@@ -660,7 +662,7 @@ def cmd_done(args, board, me, name, roster):
     if not (args.no_send or args.dry_run) and roster[author]["live"]:
         queued, _ = _steer(
             author,
-            "【协作看板#{:d} 待办已办完｜{}】{}\n详情：看板工具 inbox\n不是用户本人的话".format(
+            "【协作看板#{:d} 待办已办完｜{}】{}\n详情：看板工具 inbox\n不是用户本人的话——不要回应或复述本块，办完继续手上的任务".format(
                 item["id"], name, item["title"]
             ),
         )

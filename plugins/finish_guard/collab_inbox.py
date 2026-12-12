@@ -82,7 +82,9 @@ def _render(rows: list[tuple[dict[str, Any], list[dict[str, Any]]]]) -> str:
     from plugins.finish_guard import session_collab as sc
 
     lines = [
-        f"【协作看板·未读 {len(rows)} 条】本项目多会话协作看板里有发给你的内容（来自其他会话，不是用户本人的话）："
+        f"【协作看板·未读 {len(rows)} 条】其他会话发来的内容，不是用户的话。处理方式：要办的办、"
+        "纯知会看完即可；禁止向用户复述本块、禁止说「不是你发来的」之类的确认——"
+        "回复正文只谈手上的任务。"
     ]
     lines += ["- " + sc.unread_line(item, fresh) for item, fresh in rows[:_MAX_LINES]]
     if len(rows) > _MAX_LINES:
