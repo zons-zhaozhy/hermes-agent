@@ -2236,6 +2236,7 @@ class ContextCompressor(
         if persistence is None and session_db is not None and session_db is getattr(self, "_session_db", None):
             persistence = getattr(self, "_persistence", None)
         self._session_db, self._persistence = session_db, persistence
+        rebound = bool(session_id) and session_id == self._session_id
         self._session_id = session_id or ""
         self._summary_failure_cooldown_until = 0.0
         self._cooldown_persist_failed = False
@@ -2247,6 +2248,7 @@ class ContextCompressor(
         self._reset_proactive_prune_rearm()
         self.get_active_compression_failure_cooldown()
         self._load_fallback_compression_streak()
+        self._load_compression_count(rebound)
         self._load_ineffective_compression_count()
         self._load_anti_thrash_recovery_deadline()
         self._load_fallback_probe_at()
@@ -2266,8 +2268,10 @@ class ContextCompressor(
         previous_ineffective_count = self._ineffective_compression_count
         previous_overload_aborts = self._consecutive_overload_aborts
         previous_probe_at = self._fallback_probe_at
+        previous_compression_count = self.compression_count
         if boundary_reason == "compression" and old_session_id:
             # Parent row carries the streak/strike state across the rotation.
+            previous_compression_count = self._compression_count_for_parent(old_session_id, session_db, persistence)
             def _parent(method: str, label: str, current: int) -> int:
                 found, value = self._durable_read(method, label, int, 0, session_db=session_db, session_id=old_session_id,
                                                   persistence=persistence)
@@ -2296,6 +2300,8 @@ class ContextCompressor(
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
                 self._persist_consecutive_overload_aborts()
+            # Same for the session's compaction total: nothing else writes the child row's copy.
+            self._carry_compression_count(previous_compression_count)
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
         """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
@@ -2336,13 +2342,6 @@ class ContextCompressor(
             "increment_compression_overload_streak", "compression overload streak increment", int, 0,
         )
         self._consecutive_overload_aborts = streak if found and streak else self._consecutive_overload_aborts + 1
-
-    def _load_ineffective_compression_count(self) -> None:
-        """Load the durable anti-thrash strike count so a restart never disarms a guard."""
-        self._load_durable("_ineffective_compression_count", "get_compression_ineffective_count", "compression ineffective count", int, 0)
-
-    def _persist_ineffective_compression_count(self) -> None:
-        self._durable_write("set_compression_ineffective_count", "compression ineffective count", self._ineffective_compression_count)
 
     def _load_anti_thrash_recovery_deadline(self) -> None:
         """Restore the durable recovery deadline (wall-clock epoch); missing storage leaves it disarmed.
@@ -2393,6 +2392,7 @@ class ContextCompressor(
         # A completed boundary proves compressibility: lift any structural no-op backoff.
         self._structural_no_op_backoff_until = 0.0
         self._verify_compaction_cleared_threshold = True
+        self._persist_compression_count()
         if feasibility_skip:
             # A deliberate pre-LLM summary skip (#60451, benched model) is not a summary-quality verdict: it must
             # neither extend a fallback streak (the streak decides whether the summary model is called)

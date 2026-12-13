@@ -212,3 +212,61 @@ class TestCompressionBoundaryCarry:
         # Persisted onto the child row so a restart right after rotation
         # still inherits the armed guard.
         assert db.lineage.compression_ineffective_count("child") == 1
+
+
+class TestCompressionCountSurvivesRestart:
+    """``compression_count`` feeds the "Session compressed N times" warning and the
+    usage readouts. In-memory only, it restarted at 0 on every process restart or
+    agent eviction, so a session compacted dozens of times warned "compressed 2
+    times" and advised on that number."""
+
+    def test_resumed_session_reports_its_own_compactions(self, tmp_path):
+        db = _db(tmp_path)
+        seed_session(db, "s1", "cli")
+
+        first = _compressor(db, "s1")
+        first.compression_count = 63
+        first.record_completed_compaction()
+        assert first.compression_count == 63  # recording a boundary never counts one
+
+        # Process restart: a brand-new compressor binds the same session.
+        second = _compressor(db, "s1")
+        assert second.compression_count == 63, (
+            "a fresh compressor on a resumed session must inherit the session's "
+            "compaction count instead of restarting at 0"
+        )
+
+        second.compression_count = 64
+        second.record_completed_compaction(feasibility_skip=True)
+        assert _compressor(db, "s1").compression_count == 64
+
+    def test_new_conversation_starts_from_zero(self, tmp_path):
+        db = _db(tmp_path)
+        seed_session(db, "s1", "cli")
+        seed_session(db, "s2", "cli")
+
+        first = _compressor(db, "s1")
+        first.compression_count = 40
+        first.record_completed_compaction()
+
+        assert _compressor(db, "s2").compression_count == 0
+        assert _compressor().compression_count == 0  # unbound: nothing stored
+
+    def test_rotation_boundary_carries_count_onto_child_row(self, tmp_path):
+        db = _db(tmp_path)
+        seed_session(db, "parent", "cli")
+        cc = _compressor(db, "parent")
+        cc.compression_count = 7
+        cc.record_completed_compaction()
+
+        seed_session(db, "child", "cli", parent_session_id="parent")
+        cc.on_session_start(
+            "child",
+            boundary_reason="compression",
+            old_session_id="parent",
+            session_db=db,
+            persistence=db,
+        )
+
+        assert cc.compression_count == 7
+        assert _compressor(db, "child").compression_count == 7

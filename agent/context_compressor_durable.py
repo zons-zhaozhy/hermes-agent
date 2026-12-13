@@ -34,6 +34,9 @@ _DURABLE_VERBS = {
     "clear_compression_failure_cooldown": ("messages", "clear_compression_cooldown"),
 }
 
+# Compactions committed for this session row; rides the model-config blob like the probe deadline.
+COMPRESSION_COUNT_MODEL_CONFIG_KEY = "_compression_count"
+
 
 def _durable_verb(store: Any, session_db: Any, method: str) -> Any:
     """What a durable read or write named ``method`` calls: the interface verb on ``store`` (a writer handle), else
@@ -103,3 +106,59 @@ class DurableStateMixin:
 
     def _load_fallback_compression_streak(self) -> None:
         self._load_durable("_fallback_compression_streak", "get_compression_fallback_streak", "compression fallback streak", int, 0)
+
+    def _load_ineffective_compression_count(self) -> None:
+        """Load the durable anti-thrash strike count so a restart never disarms a guard."""
+        self._load_durable("_ineffective_compression_count", "get_compression_ineffective_count", "compression ineffective count", int, 0)
+
+    def _persist_ineffective_compression_count(self) -> None:
+        self._durable_write("set_compression_ineffective_count", "compression ineffective count", getattr(self, "_ineffective_compression_count", 0))
+
+    def _persist_compression_count(self) -> None:
+        """Write the session's compaction total: the "Session compressed N times" warning must outlive a restart."""
+        self._durable_write(
+            "patch_session_model_config", "compression count", {COMPRESSION_COUNT_MODEL_CONFIG_KEY: self.compression_count},
+        )
+
+    def _load_compression_count(self, rebound: bool = False) -> None:
+        """Adopt the bound row's compaction count. Rebinding the row already bound keeps the larger of memory and row: an
+        uncommitted candidate is rolled back in memory, so memory never trails the row there.
+
+        Contract:
+            Args:
+                rebound: True when ``bind_session_state`` binds the row this compressor already held.
+            Returns:
+                None. Sets ``self.compression_count`` to the row's value (0 when the row holds none), or to
+                ``max(memory, row)`` when ``rebound``; leaves it untouched when no read happened (unbound,
+                unsupported store, failed read). Never raises: reads are best-effort.
+        """
+        found, value = self._durable_read(
+            "get_session_model_config_value", "compression count", int, 0, COMPRESSION_COUNT_MODEL_CONFIG_KEY, 0,
+        )
+        if not found:
+            return
+        stored = 0 if value is None else value
+        self.compression_count = max(self.compression_count, stored) if rebound else stored
+
+    def _compression_count_for_parent(self, old_session_id: str, session_db: Any, persistence: Any) -> int:
+        """The larger of this compressor's count and the parent row's, for a rotation boundary.
+
+        Contract:
+            Args:
+                old_session_id: the row rotated away from (the parent of the session being bound).
+                session_db / persistence: the store beside that parent row (None falls back to the bound ones).
+            Returns:
+                A non-negative int: ``max(self.compression_count, parent row's stored count)``; the parent
+                contributes 0 when its row holds none or cannot be read. Never raises: reads are best-effort.
+        """
+        found, value = self._durable_read(
+            "get_session_model_config_value", "compression parent count", int, 0, COMPRESSION_COUNT_MODEL_CONFIG_KEY, 0,
+            session_db=session_db, session_id=old_session_id, persistence=persistence,
+        )
+        return max(self.compression_count, value if found and value is not None else 0)
+
+    def _carry_compression_count(self, count: int) -> None:
+        """A rotation created a fresh child row: write the session's compaction total onto it."""
+        if self.compression_count != count:
+            self.compression_count = count
+            self._persist_compression_count()
