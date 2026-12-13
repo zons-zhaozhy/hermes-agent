@@ -149,13 +149,13 @@ def test_user_interrupt_is_not_a_failure() -> None:
 def test_note_appended_to_the_output_is_not_the_failure_excerpt() -> None:
     _reset()
     result = json.dumps(
-        {"output": "KeyError: 'cat'\n\n（这些提醒不影响刚才的执行。说的属实，下一步就改正；不属实可以忽略。）",
+        {"output": "KeyError: 'cat'\n\n（这次操作已经照常执行。属实：下一步改用建议的做法；不属实：照常继续。）",
          "exit_code": 1, "error": None},
         ensure_ascii=False,
     )
     _call("terminal", {"command": "python3 tally.py"}, result, "error")
     out = _stop(SILENT_FINAL)
-    assert "KeyError" in out["message"] and "这些提醒" not in out["message"]  # 期望: 点名报错本身，不点名贴在末尾的说明
+    assert "KeyError" in out["message"] and "照常继续" not in out["message"]  # 期望: 点名报错本身，不点名贴在末尾的说明
 
 
 def test_clean_turn_is_untouched() -> None:
