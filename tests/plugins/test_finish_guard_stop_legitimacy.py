@@ -129,3 +129,16 @@ def test_plain_answer_without_stop_untouched(tmp_path, monkeypatch) -> None:
     )
     assert r == {}
     assert "needs_user" not in keys
+
+
+def test_cron_silent_token_skips_no_advice_judge(tmp_path, monkeypatch) -> None:
+    """定时任务静默标记不是拍板请求：不调判定件、不强制重写。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    calls: list = []
+    monkeypatch.setattr(
+        fg, "_decision_lacks_advice",
+        lambda text, deadline=None: calls.append(text) or True,
+    )
+    r = fg._no_advice_nudge("[SILENT]", attempt=0, session_id="s_silent")
+    assert r == {}
+    assert calls == []

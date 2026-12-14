@@ -419,6 +419,9 @@ def _mark_verbatim(session_id: str) -> None:
     get_session_state(session_id, "finish_guard")["verbatim_this_turn"] = True
 
 
+_CRON_CONTROL_TOKENS = frozenset({"[SILENT]", "[CRON_FAILURE]"})
+
+
 def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict:
     """Contract: Preconditions: text 为本回合最终回复, attempt 为续跑次数,
     session_id 用于取用户本轮原话；Postconditions: 回复与本轮指令原话逐字相同（照录）、
@@ -448,7 +451,10 @@ def _no_advice_nudge(text: str, attempt: int, session_id: object = None) -> dict
         _mark_verbatim(sid)
         return {}
     deadline = time.monotonic() + _JUDGE_DEADLINE_SECS
-    if not text or _decision_lacks_advice(text, deadline) is not True:
+    # 定时任务的静默控制标记不带任何内容，交给判定件只会得到随机的真/假。
+    if not text or text.strip() in _CRON_CONTROL_TOKENS:
+        return {}
+    if _decision_lacks_advice(text, deadline) is not True:
         return {}
 
     # 定时任务会话没有人在场，任务提示词才是本轮指令；被打回后的续跑提醒不带机器标记、
