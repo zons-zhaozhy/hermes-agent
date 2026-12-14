@@ -68,6 +68,32 @@ def test_no_roles_declared_passes() -> None:
     assert ue._validate_role_coverage(data, data["walkthroughs"]) is None  # 期望: 单角色项目不误拦
 
 
+def _w(app: str, role: str) -> dict:
+    return {"app": app, "url": "http://x/", "role": role, "checked_at": 9e18,
+            "assertions": [{"claim": "导航可达", "result": "pass"}]}
+
+
+def test_role_coverage_other_app_roles_not_demanded() -> None:
+    # 多应用共用一本账: 改 A 应用界面时, 只属于 B 应用的角色不牵连
+    data = {"roles": ["public", "staff", "analyst", "approver"],
+            "walkthroughs": [_w("other_app", "analyst"), _w("other_app", "approver"),
+                             _w("app_a", "public"), _w("app_a", "staff")]}
+    valid = data["walkthroughs"][2:]
+    assert ue._validate_role_coverage(data, valid, data["walkthroughs"]) is None  # 期望: 他应用角色不拦
+
+
+def test_role_coverage_same_app_missing_role_still_rejected() -> None:
+    # 本应用历史上走过的角色, 本次没重走 -> 照拦
+    data = {"roles": ["public", "staff"], "walkthroughs": [_w("app_a", "staff"), _w("app_a", "public")]}
+    assert "staff" in str(ue._validate_role_coverage(data, [_w("app_a", "public")], data["walkthroughs"]))  # 期望: 本应用缺角色被拦
+
+
+def test_role_coverage_never_walked_role_stays_required() -> None:
+    # 声明了却从未走过任何记录的角色无法归属应用 -> 保持必查
+    data = {"roles": ["public", "auditor"], "walkthroughs": [_w("app_a", "public")]}
+    assert "auditor" in str(ue._validate_role_coverage(data, data["walkthroughs"], data["walkthroughs"]))  # 期望: 未走过角色被拦
+
+
 def _make_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     return tmp_path

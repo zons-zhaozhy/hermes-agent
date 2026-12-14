@@ -254,19 +254,35 @@ def _validate_walkthrough(idx: int, w: Any, min_checked_at: float,
     return _validate_assertions(idx, w)
 
 
-def _validate_role_coverage(data: dict, walkthroughs: list) -> str | None:
-    """Contract: Preconditions: data 为证据顶层 dict, walkthroughs 为已过结构校验的列表;
+def _validate_role_coverage(data: dict, walkthroughs: list,
+                            ledger: list | None = None) -> str | None:
+    """Contract: Preconditions: data 为证据顶层 dict, walkthroughs 为已过结构校验的列表,
+    ledger 为账本内全部走查记录（缺省等于 walkthroughs）;
     Postconditions: 顶层 "roles" 声明项目全部用户角色时, 每个声明角色被
     至少一条 walkthrough 的 role 覆盖则返回 None, 否则返回缺陷说明;
     未声明 roles 的单角色项目返回 None（不误拦）。
+    多应用共用一本账时（记录带 "app"）, 只属于其他应用的角色不牵连本次改动;
+    本次涉及应用历史上走过的角色、以及从未走过任何记录的角色（无法归属应用）仍必查。
     """
     declared = data.get("roles")
     if not isinstance(declared, list) or not declared:
         return None
     covered = {str(w.get("role") or "") for w in walkthroughs if isinstance(w, dict)}
-    missing = [r for r in declared if str(r) not in covered]
-    if missing:
-        return (f"多角色走查未覆盖: 声明 roles={declared} 但缺角色 {missing}"
+    changed_apps = {str(w.get("app") or "") for w in walkthroughs
+                    if isinstance(w, dict) and w.get("app")}
+    required: list = []
+    for role in declared:
+        name = str(role)
+        if name in covered:
+            continue
+        apps_of_role = {str(w.get("app") or "") for w in (ledger or walkthroughs)
+                        if isinstance(w, dict) and str(w.get("role") or "") == name and w.get("app")}
+        # 角色有归属记录且全部属于其他应用 -> 不属于本次改动的应用, 不要求重走
+        if apps_of_role and not (apps_of_role & changed_apps):
+            continue
+        required.append(role)
+    if required:
+        return (f"多角色走查未覆盖: 声明 roles={declared} 但缺角色 {required}"
                 "——每个角色须以该身份各走一遍并各留至少 1 条 walkthrough(role=…)")
     return None
 
@@ -605,7 +621,7 @@ def _validate_evidence(data: Any, min_checked_at: float,
             valid.append(w)
     if not valid:
         return first_defect or "全部 walkthrough 校验失败"
-    return _validate_role_coverage(data, valid)
+    return _validate_role_coverage(data, valid, walkthroughs)
 
 
 def _check_evidence(ui_files: list[str]) -> str | None:
