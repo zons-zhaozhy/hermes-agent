@@ -8,6 +8,7 @@ duplicate-check / source_code_write_guard / coding-standards-guard)收拢为
                   memory 批量 op→逐条)
   four_axis       四轴闸门副防线(marker 与主闸门 ReadThinkGate 对齐)
   pre_write       先读后写门禁(write/patch/execute_code 前必须 read_file)
+  test_probe      写测试前先探测门禁(测试导入的仓库内模块须在本会话跑成功过)
   branch_gate     分支/工作树创建门禁(登记表 docs/BRANCH_REGISTRY.yaml 未启用则零行为)
   duplicate_check 新建文件前置查重
   source_write    terminal 绕过 patch 直写源码拦截(sed -i/cat >/python -c)
@@ -48,7 +49,7 @@ _SUB_GUARD_NAMES = ("tool_blacklist", "four_axis", "pre_write", "duplicate_check
                     "patch_first", "coding_standards", "diff_debt", "casebook_gate", "batch_write",
                     "scope_gate", "groundbreaking_gate", "slow_search", "db_target_audit",
                     "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
-                    "scratch_value", "branch_gate")
+                    "scratch_value", "branch_gate", "test_probe")
 _LOADED: list[tuple[str, Any]] = []
 for _name in _SUB_GUARD_NAMES:
     try:
@@ -64,7 +65,7 @@ _ADVISORY_SUB_GUARDS = frozenset({
     "tool_blacklist", "four_axis", "pre_write", "duplicate_check", "source_write", "patch_first",
     "coding_standards", "diff_debt", "casebook_gate", "batch_write", "groundbreaking_gate",
     "slow_search", "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
-    "scratch_value",
+    "scratch_value", "test_probe",
 })
 
 # 事前注入段:六个子护栏与必败黑名单此前只有拦截、无前置提示——实测同一轮里
