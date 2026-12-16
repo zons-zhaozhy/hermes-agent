@@ -596,7 +596,9 @@ def cmd_reply(args, board, me, name, roster):
         if args.dry_run:
             print(
                 "—— 给 {}（{}）的提示语（预演：不落看板、不投递）——\n{}".format(
-                    short(item["author"]), roster[item["author"]]["name"], pointer
+                    short(item["author"]),
+                    roster.get(item["author"], {}).get("name") or short(item["author"]),
+                    pointer
                 )
             )
             return 0
@@ -614,7 +616,7 @@ def cmd_reply(args, board, me, name, roster):
     target = item["author"]
     if args.no_send:
         print("回复已记在#{:d} 下，按要求没投递。".format(item["id"]))
-    elif not roster[target]["live"]:
+    elif not roster.get(target, {}).get("live"):
         print(
             "回复已记在#{:d} 下；{}此刻没有在跑的回合，没投递，对方下次 inbox 能看到。".format(
                 item["id"], short(target)
@@ -647,7 +649,7 @@ def cmd_done(args, board, me, name, roster):
                     item["id"]
                 )
             )
-        if me not in item["to"]:
+        if not _can_see(item, me):
             raise Usage("#{:d} 不是发给你的待办".format(item["id"]))
         item["state"] = "done"
         item.setdefault("done_by", []).append(
@@ -659,7 +661,7 @@ def cmd_done(args, board, me, name, roster):
     Returns: 退出码，0 为成功。
     """
     author = item["author"]
-    if not (args.no_send or args.dry_run) and roster[author]["live"]:
+    if not (args.no_send or args.dry_run) and roster.get(author, {}).get("live"):
         queued, _ = _steer(
             author,
             "【协作看板#{:d} 待办已办完｜{}】{}\n详情：看板工具 inbox\n不是用户本人的话——不要回应或复述本块，办完继续手上的任务".format(
