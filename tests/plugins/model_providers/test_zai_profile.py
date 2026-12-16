@@ -202,6 +202,26 @@ class TestZaiGLM53ReasoningEffort:
         assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
         assert top_level == {"reasoning_effort": "low"}
 
+    def test_coding_endpoint_takes_a_real_disabled_for_glm_5_3(self, zai_profile):
+        """The coding-plan endpoint does not share the standard endpoint's 400 / 1210: "off" is a
+        real ``thinking.type=disabled`` there, with no effort tier riding along."""
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="glm-5.3-flash",
+            base_url="https://open.bigmodel.cn/api/coding/paas/v4",
+        )
+        assert extra_body == {"thinking": {"type": "disabled"}}
+        assert top_level == {}
+
+    def test_standard_endpoint_keeps_enabled_plus_low(self, zai_profile):
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="glm-5.3-flash",
+            base_url="https://open.bigmodel.cn/api/paas/v4",
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {"reasoning_effort": "low"}
+
 
 
 class TestZaiModelGating:

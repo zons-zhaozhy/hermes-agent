@@ -1281,7 +1281,7 @@ auxiliary:
     reasoning_off_all_routes: true
 ```
 
-With the switch on, every route the summary lands on receives the same non-reasoning request, and each provider profile still translates it into that endpoint's own shape — a model that accepts a real "off" gets one (Ollama: `reasoning_effort: none` + `think: false`); a model whose endpoint rejects switching thinking off gets its cheapest tier instead (GLM 5.3 and later: `thinking` enabled + `reasoning_effort: low`). The default (`false`) keeps the per-route behavior.
+With the switch on, every route the summary lands on receives the same non-reasoning request, and each provider profile still translates it into that endpoint's own shape — a model that accepts a real "off" gets one (Ollama: `reasoning_effort: none` + `think: false`; GLM 5.3 and later on the Z.AI coding-plan endpoint: `thinking.type: disabled`); a model whose endpoint rejects switching thinking off gets its cheapest tier instead (GLM 5.3 and later on the standard endpoint: `thinking` enabled + `reasoning_effort: low`). The default (`false`) keeps the per-route behavior.
 
 Use it when the main model is a thinking model: a fallback onto that model with no reasoning control spends its whole output budget on reasoning, the summary ends `finish_reason=length`, and the session — now latched onto the main model — fails every later compression.
 

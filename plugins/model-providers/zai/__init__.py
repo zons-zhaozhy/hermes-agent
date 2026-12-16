@@ -46,14 +46,27 @@ def _is_glm_5_2(model: str | None) -> bool:
     return version is not None and version >= _GLM_5_2_MIN
 
 
-def _glm_native_reasoning_effort(reasoning_config: dict | None, *, model: str | None = None) -> str | None:
+def _coding_endpoint_takes_disabled(model: str | None, base_url: str | None) -> bool:
+    """GLM-5.3+ on the coding-plan endpoint answers a real ``thinking.type=disabled``; the standard
+    endpoint rejects it (HTTP 400 / 1210) and gets "enabled + lowest tier" instead."""
+    return _is_glm_5_3(model) and "/coding/" in str(base_url or "")
+
+
+def _glm_native_reasoning_effort(
+    reasoning_config: dict | None, *, model: str | None = None, base_url: str | None = None,
+) -> str | None:
     """Hermes effort -> GLM vocabulary (5.2: high/max; 5.3: low..max). Below-floor
-    efforts clamp to the floor; disabled/unset leaves the server default."""
+    efforts clamp to the floor; disabled/unset leaves the server default.
+    Contract:
+      Preconditions: reasoning_config is None or a dict with an optional "enabled" flag
+      Postconditions: a disabled request on the coding-plan endpoint returns None; on the
+        standard endpoint for GLM-5.3+ it returns "low"; any other result is None or a legal tier
+    """
     is_5_3 = _is_glm_5_3(model)
     if isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
-        # GLM-5.3 cannot disable thinking: map "off" to the cheapest legal
-        # tier (low) instead of leaving the server-default effort in place.
-        return "low" if is_5_3 else None
+        # GLM-5.3 on the standard endpoint cannot disable thinking: map "off" to the cheapest
+        # legal tier (low) instead of leaving the server-default effort in place.
+        return "low" if is_5_3 and not _coding_endpoint_takes_disabled(model, base_url) else None
     effort = re_.requested_effort(reasoning_config)
     if effort is None or effort == "none":
         return None
@@ -85,16 +98,16 @@ class ZaiProfile(ProviderProfile):
         # Only emit when the user expressed a preference (server default = enabled).
         if isinstance(reasoning_config, dict):
             enabled = reasoning_config.get("enabled") is not False
-            if not enabled and _is_glm_5_3(model):
-                # GLM-5.3 rejects thinking.type=disabled outright; send the
-                # official migration shape and let the effort knob above
-                # select the cheapest tier (low).
+            if not enabled and _is_glm_5_3(model) and not _coding_endpoint_takes_disabled(model, context.get("base_url")):
+                # The standard endpoint rejects thinking.type=disabled outright; send the
+                # official migration shape and let the effort knob above select the cheapest
+                # tier (low). The coding-plan endpoint takes the real "disabled".
                 enabled = True
             # Preserved Thinking: with thinking on, the standard endpoint drops replayed prior-turn
             # reasoning_content unless clear_thinking is false (docs.z.ai/guides/capabilities/thinking-mode).
             extra_body["thinking"] = {"type": "enabled", "clear_thinking": False} if enabled else {"type": "disabled"}
         if is_5_2:
-            effort = _glm_native_reasoning_effort(reasoning_config, model=model)
+            effort = _glm_native_reasoning_effort(reasoning_config, model=model, base_url=context.get("base_url"))
             if effort is not None:
                 top_level["reasoning_effort"] = effort
         return extra_body, top_level

@@ -486,8 +486,8 @@ def test_task_level_switch_keeps_the_summary_non_reasoning_on_fallback_routes():
     Without the switch a fallback destination that declares no ``reasoning_effort`` of its own gets
     no reasoning control (independent certification, test above). A thinking model there spends the
     whole output budget on reasoning and every summary truncates; a session that fell back to the
-    main model never compresses again. The provider profile still owns the wire shape: Ollama takes
-    a real "off", a GLM 5.x model cannot switch thinking off and takes the cheapest tier.
+    main model never compresses again. The provider profile still owns the wire shape per endpoint:
+    Ollama and the GLM coding-plan endpoint take a real "off".
     """
     from agent.auxiliary_client import _call_fallback_candidate_sync, call_llm
     from agent.auxiliary_task_config import AuthoritativeAuxiliaryTask
@@ -540,10 +540,11 @@ def test_task_level_switch_keeps_the_summary_non_reasoning_on_fallback_routes():
     off = _main_model_retry(True, "qwen3:14b", "http://127.0.0.1:11434/v1", "ollama")
     assert off["reasoning_effort"] == "none"
     assert off["extra_body"]["think"] is False
-    # A model that cannot switch thinking off takes its cheapest tier instead of nothing.
+    # A GLM 5.x model takes a real "off" on the coding-plan endpoint (the standard endpoint would
+    # get its cheapest tier instead).
     glm = _main_model_retry(True, "glm-5.4", "https://open.bigmodel.cn/api/coding/paas/v4", "zai")
-    assert glm["reasoning_effort"] == "low"
-    assert glm["extra_body"]["thinking"] == {"type": "enabled", "clear_thinking": False}
+    assert "reasoning_effort" not in glm
+    assert glm["extra_body"]["thinking"] == {"type": "disabled"}
     chain = _chain_entry(True)
     assert chain["reasoning_effort"] == "none"
     assert chain["extra_body"]["think"] is False
