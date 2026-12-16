@@ -477,3 +477,81 @@ def test_explicit_caller_max_tokens_keeps_provider_quirk_handling():
     request = client.chat.completions.create.call_args.kwargs
     assert "max_tokens" not in request
     assert "max_completion_tokens" not in request
+
+
+def test_task_level_switch_keeps_the_summary_non_reasoning_on_fallback_routes():
+    """``auxiliary.compression.reasoning_off_all_routes: true``: the summary never thinks, whichever
+    route it lands on.
+
+    Without the switch a fallback destination that declares no ``reasoning_effort`` of its own gets
+    no reasoning control (independent certification, test above). A thinking model there spends the
+    whole output budget on reasoning and every summary truncates; a session that fell back to the
+    main model never compresses again. The provider profile still owns the wire shape: Ollama takes
+    a real "off", a GLM 5.x model cannot switch thinking off and takes the cheapest tier.
+    """
+    from agent.auxiliary_client import _call_fallback_candidate_sync, call_llm
+    from agent.auxiliary_task_config import AuthoritativeAuxiliaryTask
+
+    switch = {"on": False}
+
+    def _config(task, _seen=frozenset()):
+        config = {"provider": "ollama", "model": "qwen3:8b", "reasoning_effort": "none", "reasoning_off_all_routes": switch["on"]}
+        if getattr(task, "route_authoritative", False):
+            return {k: v for k, v in config.items() if k != "reasoning_effort"}
+        return config
+
+    def _client(base_url="http://127.0.0.1:11434/v1"):
+        client = MagicMock()
+        client.base_url = base_url
+        response = object()
+        client.chat.completions.create.return_value = response
+        return client, response
+
+    def _main_model_retry(flag, model, base_url, provider):
+        switch["on"] = flag
+        client, response = _client(base_url)
+        with (
+            patch("agent.auxiliary_client._get_auxiliary_task_config", _config),
+            patch("agent.auxiliary_client._get_cached_client", return_value=(client, model)),
+            patch("agent.auxiliary_client._validate_llm_response", return_value=response),
+        ):
+            call_llm(
+                task=AuthoritativeAuxiliaryTask("compression"), provider=provider,
+                model=model, base_url=base_url, messages=[{"role": "user", "content": "summary request"}],
+            )
+        return client.chat.completions.create.call_args.kwargs
+
+    def _chain_entry(flag):
+        switch["on"] = flag
+        client, response = _client()
+        with (
+            patch("agent.auxiliary_client._get_auxiliary_task_config", _config),
+            patch("agent.auxiliary_client._validate_llm_response", return_value=response),
+        ):
+            assert _call_fallback_candidate_sync(
+                client, "qwen3:14b", "fallback_chain[0](ollama)", task="compression",
+                messages=[{"role": "user", "content": "summary request"}], temperature=None, max_tokens=None,
+                tools=None, effective_timeout=300, effective_extra_body={"reasoning": {"enabled": False}},
+                reasoning_config=None,
+            ) is response
+        return client.chat.completions.create.call_args.kwargs
+
+    # Main-model retry: the task block it reads is authoritative (route keys, incl. reasoning_effort, stripped).
+    off = _main_model_retry(True, "qwen3:14b", "http://127.0.0.1:11434/v1", "ollama")
+    assert off["reasoning_effort"] == "none"
+    assert off["extra_body"]["think"] is False
+    # A model that cannot switch thinking off takes its cheapest tier instead of nothing.
+    glm = _main_model_retry(True, "glm-5.4", "https://open.bigmodel.cn/api/coding/paas/v4", "zai")
+    assert glm["reasoning_effort"] == "low"
+    assert glm["extra_body"]["thinking"] == {"type": "enabled", "clear_thinking": False}
+    chain = _chain_entry(True)
+    assert chain["reasoning_effort"] == "none"
+    assert chain["extra_body"]["think"] is False
+
+    # Switch off: independent certification holds, the fallback route gets no reasoning control.
+    for inherited in (
+        _main_model_retry(False, "qwen3:14b", "http://127.0.0.1:11434/v1", "ollama"),
+        _chain_entry(False),
+    ):
+        assert "reasoning_effort" not in inherited
+        assert "think" not in inherited.get("extra_body", {})

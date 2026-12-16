@@ -1266,6 +1266,25 @@ Points at a custom OpenAI-compatible endpoint, authenticated with `api_key`. Wit
 | `nous` / `openrouter` / etc. | not set | Force that provider, use its auth |
 | any | set | Use the custom endpoint directly (provider ignored) |
 
+### Non-reasoning summary on every route
+
+`auxiliary.compression.reasoning_effort: none` asks the summary model not to think. By default that setting belongs to the route you declared: when the summary call lands somewhere else (an `auxiliary.compression.fallback_chain` entry, or the main-model retry after the summary model failed), that route gets no reasoning control unless it declares `reasoning_effort` itself.
+
+Set `auxiliary.compression.reasoning_off_all_routes: true` to make "the summary does not think" a rule of the task instead of one route:
+
+```yaml
+auxiliary:
+  compression:
+    provider: zai
+    model: glm-5.3-flash
+    reasoning_effort: none
+    reasoning_off_all_routes: true
+```
+
+With the switch on, every route the summary lands on receives the same non-reasoning request, and each provider profile still translates it into that endpoint's own shape — a model that accepts a real "off" gets one (Ollama: `reasoning_effort: none` + `think: false`); a model whose endpoint rejects switching thinking off gets its cheapest tier instead (GLM 5.3 and later: `thinking` enabled + `reasoning_effort: low`). The default (`false`) keeps the per-route behavior.
+
+Use it when the main model is a thinking model: a fallback onto that model with no reasoning control spends its whole output budget on reasoning, the summary ends `finish_reason=length`, and the session — now latched onto the main model — fails every later compression.
+
 ### Stream progress timeout
 
 When the summary streams (compression always streams over chat-completions and Responses routes, e.g. `openai-codex` or a custom OpenAI-compatible endpoint), two timeouts apply, and they are independent:

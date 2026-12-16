@@ -6109,9 +6109,8 @@ def _compression_fast_lane_controls(
     lane = resolve_compression_fast_lane(
         actual_provider, actual_model, requested_provider=requested_provider, requested_model=requested_model, route_config=route_config,
     )
-    if lane.reasoning_config is not None:
-        if "reasoning" not in body:
-            body["reasoning"] = lane.reasoning_config
+    if lane.reasoning_config is not None or leak_guard_config.get("reasoning_off_all_routes") is True:
+        body.setdefault("reasoning", lane.reasoning_config or {"enabled": False})  # task-level: no thinking on fallback routes either
     elif _compression_config_claims_fast_lane(leak_guard_config):
         body.pop("reasoning", None)
     return max_tokens, body

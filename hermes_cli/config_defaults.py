@@ -749,8 +749,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # web_extract, session_search, skills_hub: no aux LLM any more, leftover blocks are ignored.
         # Compression: raise timeout for local models. no_progress_timeout: seconds a streamed call
         # goes without a substantive chunk before it fails fast into retry/fallback; None = built-in
-        # 60s default. Independent of "timeout" (the overall request budget). See #108104.
-        "compression": _aux(120, no_progress_timeout=None),
+        # 60s default. Independent of "timeout" (the overall request budget). See #108104. reasoning_off_all_routes: a non-reasoning summary stays non-reasoning on fallback routes too.
+        "compression": _aux(120, no_progress_timeout=None, reasoning_off_all_routes=False),
         "approval": _aux(30),   # classifier — a fast/cheap model is recommended
         # /review reviewer: a full subagent on the async delegation rail, credentials resolved like
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
