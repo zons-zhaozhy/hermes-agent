@@ -4,6 +4,7 @@
 duplicate-check / source_code_write_guard / coding-standards-guard)收拢为
 单一套件:一个 plugin.yaml、config 里一个开关 ``guards``。子模块职责:
 
+  write_run_split 改完先检查——带语法错误的文件不拿去跑(运行类命令 block)
   tool_blacklist  L0 必败工具机械黑名单(codegraph 非 hermes 仓→gitnexus、
                   memory 批量 op→逐条)
   four_axis       四轴闸门副防线(marker 与主闸门 ReadThinkGate 对齐)
@@ -49,7 +50,7 @@ _SUB_GUARD_NAMES = ("tool_blacklist", "four_axis", "pre_write", "duplicate_check
                     "patch_first", "coding_standards", "diff_debt", "casebook_gate", "batch_write",
                     "scope_gate", "groundbreaking_gate", "slow_search", "db_target_audit",
                     "plain_vocab", "experience_gate", "skill_pruned_gate", "watch_pattern",
-                    "scratch_value", "branch_gate", "test_probe")
+                    "scratch_value", "branch_gate", "test_probe", "write_run_split")
 _LOADED: list[tuple[str, Any]] = []
 for _name in _SUB_GUARD_NAMES:
     try:

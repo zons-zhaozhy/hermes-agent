@@ -9,7 +9,7 @@
 | 层 | 套件 / 插件 | 职责 | 子守卫 |
 |---|---|---|---|
 | L0 | `guards.tool_blacklist` | 必败调用机械黑名单——拦的不是「错」，而是「注定失败」 | — |
-| L2 | `guards` | 写入质量护栏：写前功课 + 写动作合规 | pre_write / four_axis / duplicate_check / source_write / coding_standards / diff_debt / casebook_gate / batch_write / scope_gate / groundbreaking_gate / slow_search / db_target_audit / plain_vocab / experience_gate（2026-10-26 实测共 17 子模块） |
+| L2 | `guards` | 写入质量护栏：写前功课 + 写动作合规 + 改完先检查才准跑 | pre_write / four_axis / duplicate_check / source_write / coding_standards / diff_debt / casebook_gate / batch_write / scope_gate / groundbreaking_gate / slow_search / db_target_audit / plain_vocab / experience_gate / write_run_split 等（子模块清单以 `plugins/guards/__init__.py` 的 `_SUB_GUARD_NAMES` 为准，在岗数看会话里「guards 在岗 N/N」状态行） |
 | L3 | `discipline` | 执行纪律护栏：怎么跑命令、怎么面对错误 | no_guessing / db_safety / error_discipline / error_ack_guard / curl_safety / log_first / tool_safety / no_bypass / no_pushback / blame_shield / failure_preflight / declare_act_guard / negative_conclusion_guard / jspace_guard / persistence_enforcer / test_discipline + 注入通道 rule_reinjection / section_reinjection / workflow_router / goal_recheck / result_consumption_guard / blocked_debt_rescue（2026-12-11 实测共 22 子模块） |
 | 独立 | scientific-programming-guard；terminology-guard；enterprise-quality-gate；requirement-interview | 专项规范（写码预算、用词一致、企业级对表、需求歧义） | — |
 
