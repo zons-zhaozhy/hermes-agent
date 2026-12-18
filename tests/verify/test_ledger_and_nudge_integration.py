@@ -199,6 +199,71 @@ def test_nudge_keeps_plain_wording_without_recipe_start(hermes_home):
     assert "hermes verify" not in nudge
 
 
+def _jvm_root_workspace(tmp_path):
+    """A marker-rooted workspace whose only manifest is pom.xml (registered: ``mvn test``)."""
+    project = tmp_path / "jvm"
+    project.mkdir()
+    (project / "pom.xml").write_text("<project/>", encoding="utf-8")
+    return project
+
+
+def _nudge_for(project, *relpaths):
+    changed = []
+    for rel in relpaths:
+        path = project / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+        changed.append(str(path))
+    mark_workspace_edited(session_id="s1", cwd=project, paths=changed)
+    return build_verify_on_stop_nudge(session_id="s1", changed_paths=changed) or ""
+
+
+def test_nudge_for_python_edit_does_not_push_jvm_suite(hermes_home, tmp_path):
+    # Registered command is mvn test; the edit is Python: the nudge names the Python suite
+    # and no longer asks for a report explaining why the registered one does not cover.
+    project = _jvm_root_workspace(tmp_path)
+    nudge = _nudge_for(project, "python/tool.py")
+    assert "pytest" in nudge
+    assert "`mvn test`" not in nudge
+    assert "写明" not in nudge
+
+
+def test_nudge_for_java_edit_keeps_registered_suite(hermes_home, tmp_path):
+    project = _jvm_root_workspace(tmp_path)
+    nudge = _nudge_for(project, "src/A.java")
+    assert "`mvn test`" in nudge
+    assert "子项目" not in nudge  # nothing about running another language's suite
+
+
+def test_nudge_for_mixed_edit_names_both(hermes_home, tmp_path):
+    project = _jvm_root_workspace(tmp_path)
+    nudge = _nudge_for(project, "src/A.java", "python/tool.py")
+    assert "`mvn test`" in nudge
+    assert "pytest" in nudge
+
+
+@pytest.mark.parametrize(
+    ("command", "path", "covers"),
+    [
+        ("mvn test", "a/B.java", True),
+        ("mvn test", "pom.xml", True),
+        ("mvn test", "python/tool.py", False),
+        ("mvn test", "ui/page.vue", False),
+        ("pytest", "python/tool.py", True),
+        ("pytest", "src/B.java", False),
+        ("./gradlew test", "a/B.kt", True),
+        ("./gradlew test", "python/tool.py", False),
+        ("scripts/run_tests.sh", "python/tool.py", True),
+        ("npm run test", "ui/page.vue", True),
+        ("make test", "src/B.java", True),
+    ],
+)
+def test_command_covers_path_by_language(command, path, covers):
+    from agent.verification_stop import _command_covers_path
+
+    assert _command_covers_path(command, path) is covers
+
+
 def test_nudge_recipe_detection_failure_is_silent(hermes_home, monkeypatch):
     # A broken recipe detector must never break the nudge path.
     from agent.verify import recipes

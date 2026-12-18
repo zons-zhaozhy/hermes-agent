@@ -31,6 +31,56 @@ _UNATTRIBUTED_RUN_WARNING = (
 _FALSY_TOKENS = {"0", "false", "no", "off"}
 _TRUTHY_TOKENS = {"1", "true", "yes", "on"}
 
+# File types each language-specific verify command can run tests for. A command not listed
+# here (``scripts/run_tests.sh``, ``npm run test``, ``make test``) is language-neutral.
+_PYTHON_TOKENS = frozenset({"pytest", "tox", "nox"})
+_JVM_TOOLS = frozenset({"mvn", "gradle", "gradlew"})
+_JVM_SUFFIXES = frozenset({".java", ".kt", ".kts", ".groovy", ".scala"})
+_JVM_MANIFESTS = frozenset({"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle"})
+
+
+def _command_covers_path(command: str, path: str) -> bool:
+    """Whether verify command ``command`` can run tests for a file of ``path``'s kind.
+
+    The registered commands come from the manifests at the workspace root (``pom.xml`` ->
+    ``mvn test``), so a workspace holding several languages registers commands that cannot
+    reach files of the other languages. Python suites cover ``.py``; Maven and Gradle cover
+    JVM sources and their own manifests; everything else is treated as covering any file.
+
+    Contract:
+      Preconditions: ``command`` is a registered verify command; ``path`` is a changed file path.
+      Postconditions: ``True`` when running ``command`` can test ``path``'s kind of file, else
+      ``False``; a command with no tokens covers nothing.
+    """
+    tokens = str(command).split()
+    if not tokens:
+        return False
+    tool = tokens[0].rsplit("/", 1)[-1].lower()
+    name = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in _JVM_MANIFESTS:
+        return tool in _JVM_TOOLS
+    suffix = name[name.rfind(".") :].lower() if "." in name else ""
+    if "pytest" in tokens or tool in _PYTHON_TOKENS:
+        return suffix == ".py"
+    if tool in _JVM_TOOLS:
+        return suffix in _JVM_SUFFIXES
+    return True
+
+
+def _split_by_coverage(verify_commands: list[str], paths: list[str]) -> tuple[list[str], list[str]]:
+    """``(commands covering some changed path, changed paths no command covers)``.
+
+    Contract:
+      Preconditions: ``verify_commands`` are the workspace's registered commands; ``paths``
+      are the changed code files. Every path appears in the second result exactly when no
+      command covers it, and every command appears in the first exactly when it covers one.
+      Postconditions: two lists with no duplicates, each keeping its input order.
+    """
+    covering = [cmd for cmd in verify_commands if any(_command_covers_path(cmd, p) for p in paths)]
+    uncovered = [p for p in paths if not any(_command_covers_path(cmd, p) for cmd in verify_commands)]
+    assert len(covering) <= len(verify_commands) and len(uncovered) <= len(paths)
+    return covering, uncovered
+
 
 def _session_is_messaging_surface() -> bool:
     """Whether this turn is delivered over a human messaging channel. An
@@ -186,17 +236,42 @@ def build_verify_on_stop_nudge(
     addendum = f"\n\n{guidance}" if guidance else ""
 
     if verify_commands:
-        command_instruction = (
-            "现在就跑对应的验证命令（"
-            + ", ".join(f"`{cmd}`" for cmd in verify_commands[:3])
-            + (", ..." if len(verify_commands) > 3 else "")
-            + "），读清楚失败在哪里，修好代码，再说明哪些通过了。"
-            "登记的命令按仓库根目录的清单识别，改的文件可能不在它的覆盖范围"
-            "（例如 Java 仓库里另一种语言的子项目）：那就跑该子项目自己的测试命令，"
-            "在汇报里写明用的是哪条命令、登记的命令为什么不覆盖，"
-            "不要为了让这条提示消失去跑与改动无关的命令。"
-            f"这条提示最多提示 {max_attempts} 次，之后不再出现。"
-        )
+        # Pick the registered commands by the kind of file that changed: a Python edit in a
+        # Maven-rooted workspace is not served by ``mvn test``, and nudging it sends the agent
+        # to explain the mismatch on every turn instead of running the suite that applies.
+        covering, uncovered = _split_by_coverage(verify_commands, paths)
+        if covering:
+            command_instruction = (
+                "现在就跑对应的验证命令（"
+                + ", ".join(f"`{cmd}`" for cmd in covering[:3])
+                + (", ..." if len(covering) > 3 else "")
+                + "），读清楚失败在哪里，修好代码，再说明哪些通过了。"
+            )
+        else:
+            command_instruction = ""
+        if uncovered:
+            if all(str(p).replace("\\", "/").lower().endswith(".py") for p in uncovered):
+                own = (
+                    "改的是 Python 文件，仓库根目录清单登记的验证命令覆盖不到它们。"
+                    "跑这些文件所在 Python 子项目自己的测试：单独一条终端命令，"
+                    "`python -m pytest <改动的用例文件或它所在的用例目录>`，"
+                    "点名仓库里的用例文件——通过的那一次会记为验证证据；"
+                    "裸的 `pytest` 和排在管道里的不算。"
+                )
+            else:
+                own = (
+                    "有改动的文件不在登记命令的覆盖范围：跑它们所在子项目自己的测试命令，"
+                    "单独一条终端命令、点名改动的用例文件，通过的那一次会记为验证证据。"
+                )
+            command_instruction += own + (
+                "不要为了让这条提示消失去跑与改动无关的命令。"
+                f"这条提示最多提示 {max_attempts} 次，之后不再出现。"
+            )
+        else:
+            command_instruction += (
+                "不要为了让这条提示消失去跑与改动无关的命令。"
+                f"这条提示最多提示 {max_attempts} 次，之后不再出现。"
+            )
         if has_recipe:
             command_instruction += (
                 " 要做包含启动运行的全套检查（构建、测试、启动、等它就绪），"

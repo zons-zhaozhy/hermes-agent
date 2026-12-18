@@ -253,8 +253,10 @@ def test_nudge_for_file_a_root_suite_does_not_cover_says_so(tmp_path, monkeypatc
 
     nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[changed])
     assert nudge is not None
-    assert "`mvn test`" in nudge
-    assert "不在它的覆盖范围" in nudge
+    # The nudge names the edited file's own suite and never the unrelated one.
+    assert "`mvn test`" not in nudge
+    assert "覆盖不到" in nudge and "pytest" in nudge
+    assert "写明" not in nudge
     assert "最多提示" in nudge and "次" in nudge
 
 
