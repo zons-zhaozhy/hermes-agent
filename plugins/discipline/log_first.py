@@ -45,8 +45,18 @@ _REMINDER = """\
 4. 如果是 HTTP/进程报错，或日志/堆栈里带 traceback：
    先跑聚合，不要肉眼通读原始堆栈——`logblade <日志文件> -a`
    （同类型错误折叠 + 每类给 Top 入口帧与 Root 根因帧；加 -j 出 JSON）
-   然后提取文件名:行号 → 读代码 → 沿调用链追踪根因。
-   Hermes 自身日志：~/.hermes/logs/errors.log、agent.log、gateway.log
+   然后读**最内层应用帧**（最后一条 Caused by 里、非 JDK/框架的那一帧）的 file:line 对应代码。
+   堆栈给了 file:line 就直接去读那一行；没读那一行就去反编译包、比对框架版本、
+   怀疑源码改动、翻更早一次日志——都是弯路。
+   堆栈行号与当前源码对不上 = 跑的不是当前源码所编的产物：先去 ps / 启动命令 /
+   控制台日志第一行看 -jar 实际指向哪个文件和时间戳，别怀疑堆栈、也别改源码。
+   忘了日志在哪就按顺序找（换新应用照走）：① 启动输出/控制台日志里打出的路径；
+   ② `lsof -p <pid> | grep -i log`（运行实例实际写的文件最准）；③ 配置里的
+   logging.file / log_dir / --log-file 及 ps eww 里的环境变量；④ 约定目录
+   ~/.<项目>-local/logs/<服务名>/、.dev-logs/、/var/log/<服务名>/、容器日志。
+   已知：Hermes 自身 ~/.hermes/logs/errors.log、agent.log、gateway.log；
+   成都农商 aml 服务 ~/.aml-local/logs/{服务名}/{服务名}.log。找不到就停下说
+   「没找到、试了哪几步」，别硬猜一个路径跑。
 
 5. 通用铁律：
    禁穷举curl/猜配置/绕弯路。连续2次相同失败→切换策略。
