@@ -76,3 +76,38 @@ async def test_the_per_tool_republish_reads_its_snapshot_off_the_loop(monkeypatc
     publish_control_if_changed(turn)  # nothing changed: revision-gated, nothing published
     await asyncio.gather(*scheduled)
     assert published == ['r1']
+
+
+@pytest.mark.asyncio
+async def test_subgoal_control_publishes_its_snapshot_off_the_loop(monkeypatch):
+    """The async control RPC must not regain a synchronous three-row state_meta read."""
+    import gateway.session_ancillary as ancillary
+
+    published = []
+    authority, _live = _session(published)
+    loop_thread = threading.get_ident()
+    read_threads = []
+
+    def read_snapshot(_authority, _sid, *, scoped=False):
+        read_threads.append(threading.get_ident())
+        return {'revision': 'r1'}
+
+    async def subgoal(*_args, **_kwargs):
+        return {'type': 'exec', 'output': 'ok'}
+
+    async def read(*_args, **_kwargs):
+        return {'control': {'revision': 'r1'}, 'dispatch': {'type': 'exec', 'output': 'ok'}}
+
+    monkeypatch.setattr(actions, '_read_control_snapshot', read_snapshot)
+    monkeypatch.setattr(actions, '_subgoal', subgoal)
+    monkeypatch.setattr(ancillary, 'read', read)
+
+    connection = SimpleNamespace(authority=authority)
+    ref = SimpleNamespace(session_id='s1')
+    await actions.control(
+        connection, ref,
+        {'session_id': 's1', 'action': 'subgoal.add', 'args': {'text': 'tests pass'}},
+    )
+
+    assert published == ['r1']
+    assert read_threads and loop_thread not in read_threads, 'the snapshot was read on the event loop'

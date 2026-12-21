@@ -6,6 +6,7 @@ A producer ACK means committed input, not successful inference or outbound deliv
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import asyncio
 import json
 import logging
 import re
@@ -91,7 +92,7 @@ async def deliver_heartbeat(runner, event):
                 return False
             if delivered is False and prepared is not event:
                 event['_refusal_permanent'] = prepared.get('_refusal_permanent')  # the drain requeues the original
-            if delivered is not False or not _replaced_tick_claimed(runner, prepared):
+            if delivered is not False or not await asyncio.to_thread(_replaced_tick_claimed, runner, prepared):
                 return delivered
             # The tick it replaced started first and runs with its own output: admit this one alone.
         return False

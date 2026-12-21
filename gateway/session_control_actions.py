@@ -185,10 +185,10 @@ async def control(connection, ref, params):
     # reply: execute_command publishes it for the automation commands, the criterion buttons here.
     if action in _SUBGOAL_ACTIONS:
         result = await _subgoal(connection, ref, scope, action, args)
-        publish(connection.authority, ref.session_id)
+        await publish_async(connection.authority, ref.session_id)
     elif action in _HEARTBEAT_ACTIONS:
         result = await _heartbeat(connection, ref, scope, action)
-        publish(connection.authority, ref.session_id)
+        await publish_async(connection.authority, ref.session_id)
     else:
         from gateway.session_commands import execute_command
         name, arg = _ACTION_COMMANDS[action]

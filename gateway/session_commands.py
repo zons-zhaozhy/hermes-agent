@@ -565,8 +565,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         live.controls.snapshot(ref.session_id, handle.execution_generation
                                if handle.execution_state == 'running' else None)
     if canonical in _AUTOMATION_COMMANDS:
-        from gateway.session_control_actions import publish
-        publish(authority, ref.session_id)
+        from gateway.session_control_actions import publish_async
+        await publish_async(authority, ref.session_id)
     prompt = prompt if prompt is not None else sink.prompt
     if prompt:
         # The client submits the turn with its own durable input id; the gateway never does.

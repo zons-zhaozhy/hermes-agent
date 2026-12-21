@@ -47,6 +47,54 @@ async def owner(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('call', 'args'), [('state', ()), ('set', ('ship it',))])
+async def test_automation_state_and_publish_reads_stay_off_the_event_loop(owner, monkeypatch, call, args):
+    """A contended state_meta read must not freeze gateway heartbeats and platform I/O."""
+    import asyncio
+    import threading
+
+    meta = owner.db.state_meta
+    original_get = meta.get
+    read_started = threading.Event()
+    release_read = threading.Event()
+    probe_ran = threading.Event()
+    loop_was_blocked = threading.Event()
+
+    def blocked_get(key):
+        read_started.set()
+        if not release_read.wait(timeout=10):
+            raise RuntimeError('test watchdog did not release the state_meta read')
+        return original_get(key)
+
+    monkeypatch.setattr(meta, 'get', blocked_get)
+
+    def watch_event_loop():
+        if not read_started.wait(timeout=2):
+            loop_was_blocked.set()
+            release_read.set()
+            return
+        if not probe_ran.wait(timeout=2):
+            loop_was_blocked.set()
+        release_read.set()
+
+    watchdog = threading.Thread(target=watch_event_loop, name='state-meta-loop-watchdog', daemon=True)
+    watchdog.start()
+
+    async def probe():
+        probe_ran.set()
+
+    read = asyncio.create_task(owner.call('goal', call, *args))
+    assert await asyncio.to_thread(read_started.wait, 5), 'state_meta.get was never called'
+    probe_task = asyncio.create_task(probe())
+    await read
+    await probe_task
+    watchdog.join(timeout=3)
+
+    assert not watchdog.is_alive(), 'event-loop probe watchdog did not finish'
+    assert not loop_was_blocked.is_set(), 'state_meta.get blocked the gateway event loop'
+
+
+@pytest.mark.asyncio
 async def test_goal_mutations_land_in_the_owners_row(owner):
     reply = await owner.call('goal', 'set', 'ship it', max_turns=5)
     state = json.loads(reply['state'])

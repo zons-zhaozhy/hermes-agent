@@ -1,5 +1,6 @@
 """Heartbeat watches follow their route and profile, not the poller's creator."""
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -77,3 +78,40 @@ async def test_watch_tracks_rotated_route_owner_without_reviving_parent():
     runner.session_store.peek_session_id = lambda key: None
     await runner._heartbeat_poll_once(watch)
     assert not watch  # a departed route never falls back to its stale heartbeat
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_retry_claim_read_stays_off_the_event_loop(monkeypatch):
+    from gateway import run as gateway_run
+    from gateway import session_automation as automation
+    from gateway import session_authorities
+
+    loop_thread = threading.get_ident()
+    read_threads = []
+
+    class Admissions:
+        def get(self, admission_id):
+            read_threads.append(threading.get_ident())
+            return SimpleNamespace(status="started")
+
+    authority = object()
+    monkeypatch.setattr(session_authorities, "active_authority", lambda _runner: authority)
+    monkeypatch.setattr(automation, "authority_persistence",
+                        lambda _authority: SimpleNamespace(admissions=Admissions()))
+
+    prepared = {"type": "heartbeat", "_replaces": "old-admission"}
+
+    async def prepare(_runner, _event):
+        return prepared
+
+    monkeypatch.setattr(automation, "prepare_heartbeat", prepare)
+    monkeypatch.setattr(gateway_run, "_format_gateway_process_notification",
+                        lambda _prepared: "still running")
+    deliveries = iter((False, True))
+
+    async def inject(_text, _prepared):
+        return next(deliveries)
+
+    runner = SimpleNamespace(_inject_watch_notification=inject)
+    assert await automation.deliver_heartbeat(runner, {"type": "heartbeat"}) is True
+    assert read_threads and loop_thread not in read_threads
