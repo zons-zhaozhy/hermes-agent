@@ -17,6 +17,7 @@ history and each turn submits only the new user message), so:
 """
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 
@@ -125,16 +126,24 @@ def _gateway(tmp_path, session_key="tg:123", agent=None):
 # Core no-op regression: hermes mode + live thread => thread/compact runs
 # ---------------------------------------------------------------------------
 
-def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path):
+def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path, monkeypatch):
     agent = LiveCodexAgent(mode="hermes")
     key = "tg:123"
     gw, db = _gateway(tmp_path, key, agent)
     # Pre-arm a persisted failure streak so success provably resets it
     # through the real store (hygiene path involves the DB).
     assert db.coordination.increment_hygiene_failure_streak(session_key=key) == 1
+    reset_threads = []
+    reset = db.coordination.reset_hygiene_failure_streak
 
-    outcome = asyncio.run(
-        run_codex_hygiene_compaction(
+    def recording_reset(**kwargs):
+        reset_threads.append(threading.get_ident())
+        return reset(**kwargs)
+
+    monkeypatch.setattr(db.coordination, "reset_hygiene_failure_streak", recording_reset)
+
+    async def compact():
+        return threading.get_ident(), await run_codex_hygiene_compaction(
             gw,
             key,
             agent.session_id,
@@ -143,7 +152,8 @@ def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path):
             approx_tokens=345_000,
             timeout_seconds=30.0,
         )
-    )
+
+    loop_thread, outcome = asyncio.run(compact())
 
     assert outcome == "compacted"
     # The no-op is gone: the thread genuinely shrank via the app-server's own
@@ -155,6 +165,7 @@ def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path):
     assert gw._agent_cache[key][0] is agent
     # Success reset the persisted hygiene failure streak.
     assert db.coordination.increment_hygiene_failure_streak(session_key=key) == 1  # was cleared to 0
+    assert reset_threads and loop_thread not in reset_threads
 
 
 def test_hermes_mode_without_cached_agent_skips_without_local_compression(tmp_path):
@@ -276,7 +287,7 @@ def test_force_without_live_thread_does_not_run_local_compressor(mode):
 # Failure handling: a wedged compaction records a DB cooldown (real store)
 # ---------------------------------------------------------------------------
 
-def test_timeout_records_persistent_cooldown(tmp_path):
+def test_timeout_records_persistent_cooldown(tmp_path, monkeypatch):
     class HangingSession(FakeCodexSession):
         def compact_thread(self):
             self.compact_calls += 1
@@ -289,9 +300,17 @@ def test_timeout_records_persistent_cooldown(tmp_path):
     key = "tg:123"
     gw, db = _gateway(tmp_path, key, agent)
     seed_session(db, agent.session_id, "gateway")
+    write_threads = []
+    record = db.messages.record_compression_cooldown
 
-    outcome = asyncio.run(
-        run_codex_hygiene_compaction(
+    def recording_record(*args, **kwargs):
+        write_threads.append(threading.get_ident())
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(db.messages, "record_compression_cooldown", recording_record)
+
+    async def compact():
+        return threading.get_ident(), await run_codex_hygiene_compaction(
             gw,
             key,
             agent.session_id,
@@ -301,7 +320,8 @@ def test_timeout_records_persistent_cooldown(tmp_path):
             timeout_seconds=1.0,
             failure_cooldown_seconds=300.0,
         )
-    )
+
+    loop_thread, outcome = asyncio.run(compact())
 
     assert outcome == "failed:timeout"
     now = time.time()
@@ -310,6 +330,7 @@ def test_timeout_records_persistent_cooldown(tmp_path):
     # Even on failure the live agent stays cached — its thread still holds
     # the only real context.
     assert gw._agent_cache[key][0] is agent
+    assert write_threads and loop_thread not in write_threads
 
 
 # ---------------------------------------------------------------------------

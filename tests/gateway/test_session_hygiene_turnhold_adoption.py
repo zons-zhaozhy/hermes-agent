@@ -177,6 +177,8 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
     release_worker = threading.Event()
     committed = threading.Event()
     cleanup_done = threading.Event()
+    loop_thread = threading.get_ident()
+    reset_threads = []
     fake_db = MagicMock()
     fake_db.get_compression_failure_cooldown.return_value = None
 
@@ -238,6 +240,9 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
     adapter = _CaptureAdapter()
     runner = _build_runner(gateway_run, adapter, fake_db)
     handle = _install_handle(monkeypatch, gateway_run, fake_db)
+    handle.coordination.reset_hygiene_failure_streak.side_effect = (
+        lambda **_kwargs: reset_threads.append(threading.get_ident())
+    )
 
     started = time.monotonic()
     result = await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15)
@@ -278,6 +283,7 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
     # advances it (the deferral is not a failure).
     assert not handle.coordination.increment_hygiene_failure_streak.called
     assert handle.coordination.reset_hygiene_failure_streak.called
+    assert reset_threads and loop_thread not in reset_threads
     # Deferral notice still reaches the user.
     sent = [m["content"] for m in adapter.sent]
     assert any(
@@ -296,6 +302,8 @@ async def test_turn_hold_kept_admission_arms_flat_retry_only_when_nothing_commit
     """
     worker_started = threading.Event()
     release_worker = threading.Event()
+    loop_thread = threading.get_ident()
+    write_threads = []
     fake_db = MagicMock()
     fake_db.get_compression_failure_cooldown.return_value = None
 
@@ -335,6 +343,9 @@ async def test_turn_hold_kept_admission_arms_flat_retry_only_when_nothing_commit
     adapter = _CaptureAdapter()
     runner = _build_runner(gateway_run, adapter, fake_db)
     handle = _install_handle(monkeypatch, gateway_run, fake_db)
+    handle.messages.record_compression_cooldown.side_effect = (
+        lambda *_args: write_threads.append(threading.get_ident())
+    )
 
     result = await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15)
     assert result == "ok"
@@ -362,6 +373,7 @@ async def test_turn_hold_kept_admission_arms_flat_retry_only_when_nothing_commit
         f"retry-after must stay flat (~60s), got {retry:.0f}s"
     )
     assert "turn-hold" in (args[2] or "")
+    assert write_threads and loop_thread not in write_threads
     assert not handle.coordination.increment_hygiene_failure_streak.called, (
         "turn-hold deferral must never advance the failure streak"
     )
@@ -379,6 +391,8 @@ async def test_turn_hold_without_watermark_fence_still_cancels(
     """
     worker_started = threading.Event()
     release_worker = threading.Event()
+    loop_thread = threading.get_ident()
+    write_threads = []
     fake_db = MagicMock()
     fake_db.get_compression_failure_cooldown.return_value = None
 
@@ -426,6 +440,9 @@ async def test_turn_hold_without_watermark_fence_still_cancels(
     adapter = _CaptureAdapter()
     runner = _build_runner(gateway_run, adapter, fake_db)
     handle = _install_handle(monkeypatch, gateway_run, fake_db)
+    handle.messages.record_compression_cooldown.side_effect = (
+        lambda *_args: write_threads.append(threading.get_ident())
+    )
 
     result = await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15)
     assert result == "ok"
@@ -438,4 +455,5 @@ async def test_turn_hold_without_watermark_fence_still_cancels(
     fake_db.archive_and_compact.assert_not_called()
     # Legacy path still records the flat retry-after immediately.
     assert handle.messages.record_compression_cooldown.called
+    assert write_threads and loop_thread not in write_threads
     assert not handle.coordination.increment_hygiene_failure_streak.called

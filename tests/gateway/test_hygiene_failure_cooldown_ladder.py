@@ -18,6 +18,7 @@ streak is always 0 there. These tests pin the streak to ``PersistentState``
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -63,6 +64,66 @@ KEY = "agent:main:telegram:private:123"
 # ---------------------------------------------------------------------------
 # The ladder
 # ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_failure_cooldown_persistence_runs_off_the_event_loop(monkeypatch):
+    from gateway import run as gateway_run
+
+    loop_thread = threading.get_ident()
+    write_threads = []
+
+    class Messages:
+        def record_compression_cooldown(self, session_id, until, error=None):
+            write_threads.append(threading.get_ident())
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr(GatewayRunner, "persistence", SimpleNamespace(messages=Messages()))
+    monkeypatch.setattr(gateway_run, "_hygiene_cooldown_for_failure", lambda *_args: BASE)
+
+    await runner._hmwa_hygiene_record_failure_cooldown(
+        SimpleNamespace(failure_cooldown_seconds=BASE), KEY, "sid-1", "summary model timed out",
+    )
+
+    assert write_threads and loop_thread not in write_threads
+
+
+@pytest.mark.asyncio
+async def test_unwind_cooldown_persistence_runs_off_the_event_loop(monkeypatch):
+    from gateway import run as gateway_run
+
+    loop_thread = threading.get_ident()
+    calculate_threads = []
+    write_threads = []
+
+    class Messages:
+        def record_compression_cooldown(self, session_id, until, error=None):
+            write_threads.append(threading.get_ident())
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr(GatewayRunner, "persistence", SimpleNamespace(messages=Messages()))
+
+    def cooldown_for_failure(*_args):
+        calculate_threads.append(threading.get_ident())
+        return BASE
+
+    monkeypatch.setattr(gateway_run, "_hygiene_cooldown_for_failure", cooldown_for_failure)
+    revoke = []
+    attempt = SimpleNamespace(
+        commit_fence=SimpleNamespace(revoke_commit_admission=lambda: revoke.append(True)),
+        cleanup_deferred=True,
+    )
+
+    await runner._hmwa_hygiene_on_unwind(
+        attempt,
+        SimpleNamespace(failure_cooldown_seconds=BASE),
+        SimpleNamespace(session_id="sid-1"),
+        KEY,
+    )
+
+    assert revoke == [True]
+    assert calculate_threads and loop_thread not in calculate_threads
+    assert write_threads and loop_thread not in write_threads
+
 
 class TestCooldownLadder:
     def test_first_failure_uses_the_configured_base(self):
