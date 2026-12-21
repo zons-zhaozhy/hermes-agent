@@ -34,6 +34,8 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
 }
 
+_AUXILIARY_RUNTIME_FIELDS = frozenset({"fallback_chain"})
+
 
 def _covered(key: str, paths: Iterable[str]) -> bool:
     return any(key == path or key.startswith(path + ".") for path in paths)
@@ -106,7 +108,8 @@ def plugin_declared_config_keys() -> frozenset[str]:
 
 def is_runtime_read_key(parts: list[str]) -> bool:
     """True when the split key ``parts`` is a MoA preset field, a core selection key, a core runtime key,
-    or sits at/under a path an active plugin declares. Call only for a key the schema walk refused.
+    an ``auxiliary.<task>.fallback_chain`` route policy, or sits at/under a path an active plugin
+    declares. Call only for a key the schema walk refused.
 
     The MoA rule needs the segments (a preset name may contain a dot); the other owners match the
     dotted join."""
@@ -114,6 +117,9 @@ def is_runtime_read_key(parts: list[str]) -> bool:
     from tools.tool_backend_helpers import selection_config_keys
 
     if is_preset_field_path(parts):
+        return True
+    if (len(parts) == 3 and parts[0] == "auxiliary" and parts[1]
+            and parts[2] in _AUXILIARY_RUNTIME_FIELDS):
         return True
     dotted = ".".join(parts)
     if dotted in selection_config_keys() or _covered(dotted, CORE_RUNTIME_KEYS):

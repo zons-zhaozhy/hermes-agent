@@ -65,6 +65,29 @@ def test_config_set_runtime_read_key_is_silent(key, value, hermes_home, capsys):
     assert not _set_notice(key, value, capsys)
 
 
+def test_auxiliary_fallback_chain_set_and_get_without_notice(hermes_home, capsys):
+    from hermes_cli.config import get_config_value, read_raw_config
+
+    chain = [{"provider": "deepseek", "model": "deepseek-flash"}]
+    key = "auxiliary.compression.fallback_chain"
+
+    assert not _set_notice(key, json.dumps(chain), capsys)
+    assert read_raw_config()["auxiliary"]["compression"]["fallback_chain"] == chain
+
+    get_config_value(key, as_json=True)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == chain
+    assert NOTICE not in captured.err
+
+
+@pytest.mark.parametrize("key", [
+    "auxiliary.compression.fallback_chian",
+    "auxiliary.compression.fallback_chain.provider",
+])
+def test_auxiliary_fallback_chain_runtime_rule_does_not_accept_non_fields(key, hermes_home, capsys):
+    assert _set_notice(key, "deepseek", capsys)
+
+
 def _moa_key(name, field):
     return "moa.presets." + name.replace(".", r"\.") + "." + field
 
