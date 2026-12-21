@@ -7,6 +7,7 @@ is a stand-in exposing only what the idle predicate reads.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -93,3 +94,23 @@ async def test_pending_restart_never_drops_a_duty_nothing_would_restart(tmp_path
     assert not watcher.done() and stops == []
     assert runner.session_runtime_descriptor["state"] == "ready"
     watcher.cancel()
+
+
+@pytest.mark.asyncio
+async def test_restart_final_recheck_does_not_read_storage_on_the_event_loop(tmp_path, monkeypatch):
+    work = [0, 0]
+    runner, stops = _runner(tmp_path, monkeypatch, work=work)
+    loop_thread = threading.get_ident()
+    probe_threads = []
+
+    def ledger_busy(_runner):
+        probe_threads.append(threading.get_ident())
+
+    monkeypatch.setattr(run_idle_exit, "_ledger_busy", ledger_busy)
+    environments_adopt.note_restart_pending("anthropic installed")
+
+    assert await run_idle_exit._retired_for_restart(runner, 600.0)
+    await runner._idle_exit_stop_task
+
+    assert stops == [True]
+    assert probe_threads and loop_thread not in probe_threads

@@ -181,13 +181,15 @@ def _client_busy(runner, window: float) -> str | None:
     return None
 
 
-def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | None:
+def busy_reason(runner, *, window: float, count_clients: bool = True,
+                include_storage: bool = True) -> str | None:
     """Why the gateway must stay up, or None when it may exit. Fails closed on any error.
 
     ``count_clients=False``: a restart is pending, and an attached or returning client is exactly who
     needs the fresh gateway; every duty nothing would restart (adapters, cron, admissions) still counts.
     A client mid-attach (unredeemed ticket) still holds it: its first connect would be refused with
     no rediscovery, while an attached client waits out the drain and starts the fresh gateway.
+    ``include_storage=False`` reruns only the in-memory checks after the off-loop storage probe.
     """
     try:
         if count_clients and (reason := _client_busy(runner, window)):
@@ -200,9 +202,13 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
             return "agent work in flight"
         if runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
+        if (reason := _messaging_busy(runner)):
+            return reason
+        if not include_storage:
+            return _profile_start_busy(runner)
         homes = _served_homes(runner)
         from gateway.run_sessions_only import runner_sessions_only
-        return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
+        return (_ledger_busy(runner) or _profile_start_busy(runner)
                 or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
                 or _store_gates_busy(homes))
     except Exception as exc:
@@ -242,7 +248,7 @@ async def _retired_for_restart(runner, window: float) -> bool:
         return False
     if await asyncio.to_thread(busy_reason, runner, window=window, count_clients=False) is not None:
         return False
-    if busy_reason(runner, window=window, count_clients=False) is not None:
+    if busy_reason(runner, window=window, count_clients=False, include_storage=False) is not None:
         return False
     _begin_idle_exit(runner, window, restart=restart)
     return True
@@ -274,7 +280,7 @@ async def unmanaged_idle_exit_watcher(runner) -> None:
         idle_since = idle_since or time.monotonic()
         if time.monotonic() - idle_since < interval and window > interval:
             continue  # two consecutive idle readings, so one racing write cannot slip between them
-        if busy_reason(runner, window=window) is None:
+        if busy_reason(runner, window=window, include_storage=False) is None:
             _begin_idle_exit(runner, window)
             return
 

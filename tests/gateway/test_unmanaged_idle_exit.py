@@ -6,6 +6,7 @@ only what the idle predicate reads.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 
@@ -135,6 +136,8 @@ def test_a_profile_still_starting_keeps_an_otherwise_idle_gateway_up(tmp_path, m
         assert run_idle_exit.busy_reason(runner, window=0.2) is None
         registry.add(starting, None, name="starting")  # as serve_profile_runtime does
         assert "profile starting" in run_idle_exit.busy_reason(runner, window=0.2)
+        assert "profile starting" in run_idle_exit.busy_reason(
+            runner, window=0.2, include_storage=False)
         registry.remove(starting)  # the build failed
         assert run_idle_exit.busy_reason(runner, window=0.2) is None
         registry.add(starting, None, name="starting")
@@ -142,6 +145,25 @@ def test_a_profile_still_starting_keeps_an_otherwise_idle_gateway_up(tmp_path, m
         assert run_idle_exit.busy_reason(runner, window=0.2) is None
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_idle_exit_storage_probes_stay_off_the_event_loop(tmp_path, monkeypatch):
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    loop_thread = threading.get_ident()
+    probe_threads = []
+
+    def ledger_busy(_runner):
+        probe_threads.append(threading.get_ident())
+
+    monkeypatch.setattr(run_idle_exit, "_ledger_busy", ledger_busy)
+    try:
+        await asyncio.wait_for(run_idle_exit.unmanaged_idle_exit_watcher(runner), 10)
+        await runner._idle_exit_stop_task
+    finally:
+        db.close()
+
+    assert probe_threads and loop_thread not in probe_threads
 
 
 def test_secondary_local_session_adapter_does_not_count_as_messaging(tmp_path, monkeypatch):
