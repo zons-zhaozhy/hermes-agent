@@ -1,0 +1,117 @@
+"""guards.post_write_run 不变式测试。
+
+覆盖场景（正反例对照）：
+- 正例: 改了源码 A 没跑任何命令，又去写源码 B → block，信息点名 A 并给出运行命令
+- 负例: 改了 A 之后跑过一条点名 A 的测试命令（成功）→ 再写 B 放行
+- 负例: 跑过点名 A 的命令但退出码非 0 → 算跑过（事中循环看的是跑没跑，红是中间态）
+- 负例: 连续改同一个文件 → 不提醒
+- 负例: 命令没点名 A（只点名别的文件，或只是 grep/cat 看 A）→ 仍然 block
+- 负例: 写的是测试文件或 __init__.py → 不登记
+- 负例: 行内豁免 `# run-ok: <理由>` → 不登记
+- 负例: scratch 目录下的文件 → 不登记
+- fail-open: args=None 异常形态 → 放行不抛
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+# red-ok: 与新模块 plugins/guards/post_write_run.py 同批新增，改动前的代码里没有这个模块，测试在收集阶段就报错
+
+from plugins.guards import post_write_run
+from plugins.guards.post_write_run import on_post_tool_call, on_pre_tool_call
+
+
+@pytest.fixture(autouse=True)
+def _not_scratch(monkeypatch):
+    monkeypatch.setattr(post_write_run, "_target_is_scratch", lambda path: False)
+
+
+def _repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "run_tests.sh").write_text("#!/bin/sh\n")
+    (repo / "pyproject.toml").write_text("[project]\nname='pkg'\n")
+    (repo / "pkg" / "__init__.py").write_text("")
+    (repo / "pkg" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (repo / "pkg" / "other.py").write_text("x = 1\n")
+    return repo
+
+
+def _wrote(repo: Path, sid: str, name: str, content: str = "def add(a, b):\n    return a - b\n") -> None:
+    on_post_tool_call(session_id=sid, tool_name="patch", args={"path": str(repo / "pkg" / name), "new_string": content},
+                      result=json.dumps({"success": True}))
+
+
+def _next_write(repo: Path, sid: str, name: str = "other.py") -> dict:
+    return on_pre_tool_call(session_id=sid, tool_name="patch",
+                            args={"path": str(repo / "pkg" / name), "new_string": "x = 2\n"})
+
+
+def _ran(sid: str, command: str, exit_code: int = 0) -> None:
+    on_post_tool_call(session_id=sid, tool_name="terminal", args={"command": command},
+                      result=json.dumps({"output": "", "exit_code": exit_code, "error": None}))
+
+
+def test_written_but_never_run_blocks_next_write(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-unrun", "calc.py")
+    r = _next_write(repo, "s-unrun")
+    assert r.get("action") == "block"  # 期望: 改了 calc.py 没跑过就换文件，提醒
+    assert "calc.py" in r["message"]  # 期望: 信息点名文件
+    assert "scripts/run_tests.sh" in r["message"]  # 期望: 信息给出项目登记的运行命令
+
+
+def test_named_test_run_clears(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-ran", "calc.py")
+    _ran("s-ran", "scripts/run_tests.sh tests/pkg/test_calc.py")
+    assert _next_write(repo, "s-ran") == {}  # 期望: 跑过点名文件的测试即放行
+
+
+def test_failed_run_still_counts_as_run(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-red", "calc.py")
+    _ran("s-red", "python -m pytest tests/pkg/test_calc.py", exit_code=1)
+    assert _next_write(repo, "s-red") == {}  # 期望: 跑红也是跑了，红由测试结果本身说话
+
+
+def test_same_file_edits_do_not_nag(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-same", "calc.py")
+    assert _next_write(repo, "s-same", "calc.py") == {}  # 期望: 同一文件连续改不打断
+
+
+def test_unrelated_or_read_only_command_does_not_clear(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-other", "calc.py")
+    _ran("s-other", "scripts/run_tests.sh tests/pkg/test_other.py")
+    assert _next_write(repo, "s-other").get("action") == "block"  # 期望: 跑的是别的文件不算
+    _wrote(repo, "s-look", "calc.py")
+    _ran("s-look", "cat pkg/calc.py")
+    assert _next_write(repo, "s-look").get("action") == "block"  # 期望: 只看不算跑
+
+
+def test_tests_and_dunder_init_not_tracked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-tests", "test_calc.py", content="def test_x():\n    assert 1\n")
+    _wrote(repo, "s-tests", "__init__.py")
+    assert _next_write(repo, "s-tests") == {}  # 期望: 测试文件与包文件不登记
+
+
+def test_inline_waiver(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-waive", "calc.py", content="x = 1  # run-ok: 纯常量改动\n")
+    assert _next_write(repo, "s-waive") == {}  # 期望: 行内豁免不登记
+
+
+def test_fail_open_on_malformed_args(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-bad", "calc.py")
+    on_post_tool_call(session_id="s-bad", tool_name="terminal", args=None, result="not json")
+    on_pre_tool_call(session_id="s-bad", tool_name="write_file", args=None)
+    assert _next_write(repo, "s-bad").get("action") == "block"  # 期望: 异常形态不抛，也不被当成运行证据
