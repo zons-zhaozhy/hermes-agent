@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
-from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult
+from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult, nearest_existing_dir_hint
 
 _MACOS_TCC_PROTECTED_HOME_DIRS = (
     "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
@@ -920,21 +920,37 @@ class SearchMixin:
         return self._search_content(pattern, path, file_glob, limit, offset, output_mode, context)
 
     def _path_not_found_result(self, path: str) -> SearchResult:
-        """Error result for a missing search root, with nearby-entry suggestions."""
+        """Error result for a missing search root: nearby-entry suggestions when the parent
+        exists, otherwise the nearest existing ancestor and its entries."""
         parent = os.path.dirname(path) or "."
         basename_query = os.path.basename(path)
         hint_parts = [f"Path not found: {path}"]
         lookup_cwd = self._lookup_cwd()  # a missing absolute root: its parent listing needs no session directory
         parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no", cwd=lookup_cwd)
-        if "yes" in parent_check.stdout and basename_query:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20", cwd=lookup_cwd)
-            if ls_result.exit_code == 0 and ls_result.stdout.strip():
-                lq = basename_query.lower()
-                candidates = [
-                    os.path.join(parent, e) for e in ls_result.stdout.strip().split('\n')
-                    if e and (lq in e.lower() or e.lower() in lq or e.lower().startswith(lq[:3]))]
-                if candidates:
-                    hint_parts.append("Similar paths: " + ", ".join(candidates[:5]))
+        if "yes" not in parent_check.stdout:
+            # A missing parent directory has no same-directory neighbours: name the nearest
+            # existing ancestor so a wrong intermediate segment shows itself.
+            ancestor_hint = nearest_existing_dir_hint(self._exec, path, cwd=lookup_cwd)
+            if ancestor_hint:
+                hint_parts.append(ancestor_hint)
+            return SearchResult(error=". ".join(hint_parts), total_count=0)
+        # Whole listing: the similarity test must see every entry (a head-truncated listing of a
+        # large directory never contains the near-miss); only what is shown gets capped.
+        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -5000", cwd=lookup_cwd)
+        entries = ([e for e in ls_result.stdout.split("\n") if e.strip()]
+                   if ls_result.exit_code == 0 else [])
+        if not entries:
+            return SearchResult(error=". ".join(hint_parts), total_count=0)
+        if basename_query:
+            lq = basename_query.lower()
+            candidates = [
+                os.path.join(parent, e) for e in entries
+                if lq in e.lower() or e.lower() in lq or e.lower().startswith(lq[:3])]
+            if candidates:
+                hint_parts.append("Similar paths: " + ", ".join(candidates[:5]))
+                return SearchResult(error=". ".join(hint_parts), total_count=0)
+        # No similar name: show what the parent does hold, so a guessed segment names itself.
+        hint_parts.append(f"Directory {parent} has: {', '.join(entries[:20])}")
         return SearchResult(error=". ".join(hint_parts), total_count=0)
 
     def _try_multi_path_search(self, pattern: str, path: str, target: str,

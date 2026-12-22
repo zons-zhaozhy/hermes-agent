@@ -358,6 +358,48 @@ def tail_start(total_lines: int, lines: int | None, offset: int) -> int:
     return offset if lines is None else max(1, (total_lines or 0) - lines + 1)
 
 
+_ANCESTOR_WALK_LIMIT = 16
+_ANCESTOR_ENTRIES_LIMIT = 20
+
+
+def nearest_existing_dir_hint(exec_fn, path: str, *, cwd: Optional[str] = None) -> str:
+    """Why ``path`` cannot exist when its parent directory is missing.
+
+    Walks up from ``dirname(path)`` to the nearest existing directory and returns its path,
+    the missing tail (``path`` included) and its entries, so a wrong intermediate segment
+    (``…/com/ibp/dqs/X.java`` when ``…/com/ibp`` holds ``web`` and ``common``) names itself
+    instead of "not found". ``exec_fn(command, cwd=...) -> ExecuteResult`` is the backend's
+    shell (remote backends must be asked, not ``os.path``); every path reaches it single-quoted.
+    Empty string when nothing can be listed.
+    """
+    import shlex
+
+    def is_dir(candidate: str) -> bool:
+        return exec_fn(f"test -d {shlex.quote(candidate)} && echo yes || echo no", cwd=cwd).stdout.strip() == "yes"
+
+    ancestor, tail = os.path.dirname(path) or ".", "/" + os.path.basename(path)
+    if is_dir(ancestor):
+        return ""  # the directory exists and is simply empty: nothing is "missing"
+    for _ in range(_ANCESTOR_WALK_LIMIT):
+        grandparent = os.path.dirname(ancestor) or os.sep
+        tail = "/" + os.path.basename(ancestor) + tail
+        # The filesystem root is never a useful hint ("/ has: Applications, Library, …").
+        if grandparent == ancestor or not os.path.basename(grandparent.rstrip(os.sep)):
+            return ""
+        if is_dir(grandparent):
+            ancestor = grandparent
+            break
+        ancestor = grandparent
+    else:
+        return ""
+    listing = exec_fn(f"ls -1 -- {shlex.quote(ancestor)} 2>/dev/null | head -{_ANCESTOR_ENTRIES_LIMIT}", cwd=cwd)
+    entries = [e for e in listing.stdout.split("\n") if e.strip()] if listing.exit_code == 0 else []
+    if not entries:
+        return ""
+    return (f"Nearest existing directory: {ancestor} (missing: {tail}); "
+            f"its entries: {', '.join(entries)}")
+
+
 def cell_read_fields(content: str, programmatic: bool) -> dict[str, str]:
     """Extra fields for a cell's read: ``text``, the page without its ``N|`` gutter, so code can
     parse or rewrite it without stripping prefixes. The model's own reads get none."""

@@ -27,7 +27,7 @@ from agent.file_safety import get_write_denied_error
 from tools.file_operations_common import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
-    _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    _strip_terminal_fence_leaks, filename_match_key, nearest_existing_dir_hint, normalize_read_pagination,
     normalize_search_pagination)
 from tools.file_operations_lint import LINTERS_INPROC, LintMixin, _FAIL_CLOSED_INPROC_EXTS
 from tools.file_operations_search import SearchMixin
@@ -1236,7 +1236,16 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         basename_no_ext = os.path.splitext(filename)[0].lower()
         ext = os.path.splitext(filename)[1].lower()
         lower_name = filename.lower()
-        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null | head -50")
+        # Whole listing: the similarity scoring must see every entry (a head-truncated listing
+        # of a large directory never contains the near-miss); only what is shown gets capped.
+        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null | head -5000")
+        if not ls_result.stdout.strip():
+            # The directory itself is missing: no neighbours to suggest. Name the nearest existing
+            # ancestor so a wrong intermediate segment shows itself (runs only on this branch).
+            ancestor_hint = nearest_existing_dir_hint(self._exec, path)
+            if ancestor_hint:
+                return ReadResult(error=f"File not found: {path}. {ancestor_hint}", not_found=True)
+            return ReadResult(error=f"File not found: {path}", not_found=True)
         scored: list = []  # (score, filepath) — higher is better
         if ls_result.exit_code == 0 and ls_result.stdout.strip():
             for f in ls_result.stdout.strip().split('\n'):
@@ -1264,6 +1273,12 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                 if score > 0:
                     scored.append((score, os.path.join(dir_path, f)))
         scored.sort(key=lambda x: -x[0])
+        if not scored:
+            # No similar name: show what the directory does hold, so a guessed file name names itself.
+            entries = [f for f in ls_result.stdout.split("\n") if f.strip()] if ls_result.exit_code == 0 else []
+            if entries:
+                return ReadResult(error=f"File not found: {path}. Directory {dir_path} has: {', '.join(entries[:20])}",
+                                  not_found=True)
         return ReadResult(error=f"File not found: {path}", not_found=True,
                           similar_files=[fp for _, fp in scored[:5]])
 

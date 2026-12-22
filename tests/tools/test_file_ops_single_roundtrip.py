@@ -338,10 +338,11 @@ class TestNativeRead:
         r = ops.read_file(f"~; echo PWNED > {marker}")
         assert r.error and not marker.exists()
         # The text reaches the shell only single-quoted, inside the missing-
-        # file recovery's directory listing; the tilde probe is a fixed
-        # ``echo $HOME`` that never embeds the path. Nothing else runs.
+        # file recovery's directory listing (and its nearest-existing-ancestor walk, whose
+        # ``test -d`` probes carry prefixes of the same single-quoted text); the tilde probe
+        # is a fixed ``echo $HOME`` that never embeds the path. Nothing else runs.
         for c in calls:
-            assert c == "echo $HOME" or c.startswith("ls -1 -- '~; echo PWNED"), c
+            assert c == "echo $HOME" or c.startswith(("ls -1 -- '~; echo PWNED", "test -d '~; echo PWNED")), c
 
     def test_fifo_refused_without_a_shell_and_without_blocking(self, native, tmp_path):
         if not hasattr(os, "mkfifo"):
