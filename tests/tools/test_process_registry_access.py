@@ -37,9 +37,9 @@ def reg(monkeypatch):
     return registry
 
 
-def _call(monkeypatch, action, task_id, session_key, **args):
+def _call(monkeypatch, action, task_id, session_key, session_id="proc_owned1", **args):
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": session_key)
-    return json.loads(pm._handle_process({"action": action, "session_id": "proc_owned1", **args}, task_id=task_id))
+    return json.loads(pm._handle_process({"action": action, "session_id": session_id, **args}, task_id=task_id))
 
 
 def _finished(reg, **kw):
@@ -56,13 +56,15 @@ def test_owner_task_id_may_poll(reg, monkeypatch):
 def test_foreign_task_gets_not_found_identical_to_missing(reg, monkeypatch):
     _finished(reg)
     out = _call(monkeypatch, "poll", "task-b", "key-b")
-    assert out == pr._not_found("proc_owned1")
+    assert out == pm._not_found("proc_owned1", "task-b")
+    assert out == {**_call(monkeypatch, "poll", "task-b", "key-b", session_id="proc_never_existed"),
+                   "error": out["error"]}
     assert "secret-out" not in json.dumps(out)
 
 
 def test_foreign_task_cannot_read_log(reg, monkeypatch):
     _finished(reg)
-    assert _call(monkeypatch, "log", "task-b", "key-b") == pr._not_found("proc_owned1")
+    assert _call(monkeypatch, "log", "task-b", "key-b") == pm._not_found("proc_owned1", "task-b")
 
 
 def test_same_session_key_may_poll_across_tasks(reg, monkeypatch):
@@ -92,13 +94,13 @@ def test_resumed_api_run_keeps_access_after_compression(monkeypatch):
         seed_session(store, "api-conv-tip", "api_server", parent_session_id="api-conv")
     registry._finished["proc_owned1"] = _session(owner_task_id="api-conv", session_key="run-1", task_id="api-conv")
     assert _call(monkeypatch, "poll", "api-conv-tip", "run-2")["status"] != "not_found"
-    assert _call(monkeypatch, "poll", "other-conv", "run-3") == pr._not_found("proc_owned1")
+    assert _call(monkeypatch, "poll", "other-conv", "run-3") == pm._not_found("proc_owned1", "other-conv")
 
 
 def test_shared_container_key_is_not_process_owner(reg, monkeypatch):
     """A default-profile container is shared; its key is not a conversation's raw owner."""
     _finished(reg, task_id="default")
-    assert _call(monkeypatch, "poll", "default", "key-b") == pr._not_found("proc_owned1")
+    assert _call(monkeypatch, "poll", "default", "key-b") == pm._not_found("proc_owned1", "default")
 
 
 def test_unidentified_caller_passes(reg, monkeypatch):
@@ -117,7 +119,7 @@ def test_foreign_task_cannot_kill_running_process(reg, monkeypatch):
     reg._running[sess.id] = sess
     killed = []
     monkeypatch.setattr(reg, "kill_process", lambda sid, **kw: killed.append(sid) or {"status": "killed"})
-    assert _call(monkeypatch, "kill", "task-b", "key-b") == pr._not_found("proc_owned1")
+    assert _call(monkeypatch, "kill", "task-b", "key-b") == pm._not_found("proc_owned1", "task-b")
     assert killed == []
     assert _call(monkeypatch, "kill", "task-a", "")["status"] == "killed"
     assert killed == ["proc_owned1"]
@@ -128,7 +130,7 @@ def test_foreign_task_cannot_touch_stdin(reg, monkeypatch, action):
     sess = _session(exited=False)
     sess.process = MagicMock()
     reg._running[sess.id] = sess
-    assert _call(monkeypatch, action, "task-b", "key-b", data="x") == pr._not_found("proc_owned1")
+    assert _call(monkeypatch, action, "task-b", "key-b", data="x") == pm._not_found("proc_owned1", "task-b")
     sess.process.stdin.write.assert_not_called()
     sess.process.stdin.close.assert_not_called()
 
@@ -157,5 +159,5 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
     monkeypatch.setitem(pm._SESSION_ACTIONS, "kill", (lambda sid, args: seen.append(sid) or {"status": "killed"}, False))
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": "")
     out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
-    assert out == pr._not_found("abcd1111")
+    assert out == pm._not_found("abcd1111", "task-a")
     assert seen == []
