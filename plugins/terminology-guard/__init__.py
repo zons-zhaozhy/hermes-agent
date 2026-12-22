@@ -1,19 +1,21 @@
-"""terminology-guard — 术语一致性守护（治 LLM 用词漂移）。
+"""terminology-guard — 术语一致性守护（治 LLM 用词漂移与自造词）。
 
-理论基础与三层结构（对齐记忆科学 standard model of memory consolidation,
-McGaugh 2000; 词汇锚定见 Hoey, Lexical Priming, 2005; 晋升判定见 W-TinyLFU
-admission control, Einziger et al. 2017）:
+三层结构：
 
   策展层 curated lexicon（~/.hermes/terminology.yaml）
     人工维护的规范名+禁用别名 SSOT。每次注入全部锚定（预算内）。
   情景层 session working lexicon（会话内）
     每轮回复抽取关键用词，首见即锁——把开放集问题在会话内转化为封闭集。
-  语义层 consolidated lexicon（~/.hermes/terminology_consolidated.json）
-    跨会话 admission：词出现于 ≥3 个不同会话（持久化计数，进程重启不丢）
-    即固化为全局锚定词；last_seen 超期标 stale 不再注入（老化衰减）。
+  自造词禁用集 coined terms（会话内）
+    judge 判回复含自造词时取回具体词；命中轮不入账本，下轮注入点名，
+    之后每轮确定性扫描，再出现即再点名。
 
-  每轮注入（pre_llm_call）三层合并锚定 + 时态纪律；transform_llm_output
-  做确定性别名检测 + judge 开放集判定，命中不改用户可见文本，下轮注入纠正。
+  机器不把任何词自动认定为规范词：回复里的词由模型自己选，模型自造的词
+  同样会被抽取，自动晋升等于把自造词写成全局规范（曾实测固化出「兜底线」
+  「判停双证」等 100 条）。规范词只来自人工登记。
+
+  每轮注入（pre_llm_call）锚定术语表 + 消费上轮标记；transform_llm_output
+  做确定性别名检测 + judge 判定，命中不改用户可见文本，下轮注入纠正。
 """
 
 from __future__ import annotations
@@ -224,14 +226,57 @@ def _budgeted_terms(entries: list[dict[str, Any]]) -> list[str]:
     return pieces
 
 
-def _coined_correction_line() -> str:
-    """生造压缩复合词纠正行（语义独立便于单测）。
+_COINED_SYSTEM = (
+    "你是用词审查员。下面这段 AI 回复被判定含有自造词。请逐字摘出其中的自造词："
+    "把完整词组硬压成的含糊缩写或压缩复合词、自造的代号、未定义就使用的行业行话"
+    "（如'判停双证''兜底线''五锚''打桩'）。不摘：代码标识符、文件路径、引号内的原文、"
+    "通用中文词、已在本段定义清楚后继续使用的术语。只回答一个 JSON 对象，值为字符串数组："
+    '{"coined_terms": ["自造词1", "自造词2"]}'
+)
+_COINED_TERMS_CAP = 24
+
+
+def _extract_coined_terms(text: str) -> list[str]:
+    """取回判定命中的具体自造词；判定不可用 → 空列表。
+
+    Contract:
+      Preconditions: text 为非空 str
+      Postconditions: 返回去重后的 list[str]（≤_COINED_TERMS_CAP）；绝不 raise
+    """
+    result = llm_judge_json(
+        task="terminology_coined_terms",
+        system=_COINED_SYSTEM,
+        text=text,
+        keys=["coined_terms"],
+    )
+    raw = result.get("coined_terms") or []
+    seen: list[str] = []
+    for item in raw:
+        term = str(item).strip()
+        if term and term not in seen:
+            seen.append(term)
+    return seen[:_COINED_TERMS_CAP]
+
+
+def _rescanned_coined_terms(text: str, known: list[str]) -> list[str]:
+    """确定性扫描：已记录的自造词在本段回复里再次出现。
+
+    Contract:
+      Preconditions: text 为 str；known 为会话已记录的自造词列表
+      Postconditions: 返回 known 中在 text 里出现的词（保持顺序）；无副作用
+    """
+    return [term for term in known if term and term in text]
+
+
+def _coined_correction_line(terms: list[str]) -> str:
+    """自造压缩复合词纠正行（点名具体词；语义独立便于单测）。
 
     Contract: Postconditions: 返回含「生造压缩复合词」与「完整形式」双要求 str。
     """
+    named = "、".join(f"「{t}」" for t in terms)
     return (
-        "你上一条回复存在生造压缩复合词/未定义先行词（完整词组被硬压成含糊缩写、"
-        "或首次出现的术语无定义直接使用）。本轮起：首次使用的术语必须伴随一句定义"
+        f"你之前的回复存在生造压缩复合词/未定义先行词：{named}。这些不是标准名称，"
+        "禁再用；改用读者从字面能懂的标准说法。本轮起：首次使用的术语必须伴随一句定义"
         "或完整形式，禁把完整词组压成读者无法自解释的缩写。"
     )
 
@@ -274,6 +319,7 @@ def build_injection(
     ledger: Optional[list[str]] = None,
     coined_drift: bool = False,
     compact: bool = False,
+    coined_terms: Optional[list[str]] = None,
 ) -> Optional[str]:
     """组装注入文本：术语表（预算内）+ 漂移纠正行 + 会话账本行 + 语体纪律行。
 
@@ -300,7 +346,7 @@ def build_injection(
     if drift_line:
         lines.append(drift_line)
     if coined_drift:
-        lines.append(_coined_correction_line())
+        lines.append(_coined_correction_line(coined_terms or []))
     ledger_text = _ledger_line(ledger or [])
     if ledger_text:
         lines.append(ledger_text)
@@ -308,7 +354,10 @@ def build_injection(
 
 
 def _collect_reply(response_text: str, sid: str, st: dict[str, Any]) -> None:
-    """别名检测 + judge 判定 + 会话用词账本记账 → 写会话状态。
+    """别名检测 + 自造词检测 + 会话用词账本记账 → 写会话状态。
+
+    命中自造词的那一轮不入账本：账本会把本轮抽取的词锁成「已确立用词」，
+    自造词一旦入账，下一轮就被当作规范写法沿用。
 
     Contract: Postconditions: 绝不 raise。
     """
@@ -316,6 +365,7 @@ def _collect_reply(response_text: str, sid: str, st: dict[str, Any]) -> None:
     if drifts:
         st["pending_drifts"] = drifts
         logger.info("terminology-guard: 别名漂移已标记（下轮注入纠正）: %s", drifts)
+    coined: list[str] = []
     if int(st.get("judge_calls", 0)) < _MAX_JUDGE_CALLS:
         st["judge_calls"] = int(st.get("judge_calls", 0)) + 1
         judged = _judge_output_quality(response_text)
@@ -326,9 +376,25 @@ def _collect_reply(response_text: str, sid: str, st: dict[str, Any]) -> None:
                 logger.info("terminology-guard: 开放集称谓漂移已标记（下轮注入纠正）")
             if judged.get("jargon_coined"):
                 st.setdefault("pending_flags", []).append("jargon_coined")
+                coined = _extract_coined_terms(response_text)
                 st["coined_drift"] = True
-                logger.info("terminology-guard: 生造压缩复合词已标记（下轮注入纠正）")
-        _update_ledger(response_text, sid, st)
+                logger.info(
+                    "terminology-guard: 生造压缩复合词已标记（下轮注入点名纠正）: %s", coined
+                )
+    known: list[str] = list(st.get("coined_terms") or [])
+    repeated = _rescanned_coined_terms(response_text, known)
+    if repeated:
+        logger.warning("terminology-guard: 已点名的自造词再次出现: %s", repeated)
+    if coined or repeated:
+        st["coined_drift"] = True
+    if coined:
+        for term in coined:
+            if term not in known:
+                known.append(term)
+        st["coined_terms"] = known[-_COINED_TERMS_CAP:]
+    if st.get("coined_drift"):
+        return
+    _update_ledger(response_text, sid, st)
 
 
 _LEDGER_SYSTEM = (
@@ -347,8 +413,7 @@ def _update_ledger(response_text: str, sid: str, st: dict[str, Any]) -> None:
 
     L2 会话用词账本：开放集漂移的根治件——会话内首次用词即成为契约，
     每轮注入「已确立用词」，把开放集问题在会话内转化为封闭集。
-    跨会话固化（consolidation）：词出现于 ≥3 个不同会话 → 固化入
-    terminology_consolidated.json，新会话开局即有锚，不再从零。
+    跨会话出现记录（_consolidate）：词 → 出现过的会话，持久化供人工审阅；
 
     Contract:
       Preconditions: response_text 为 str；sid 为会话 id；st 为会话状态 dict
@@ -367,7 +432,7 @@ def _update_ledger(response_text: str, sid: str, st: dict[str, Any]) -> None:
         return
     # 账本只锁开放集新词：术语表已覆盖的词（规范词与别名）不入账——否则
     # 「名单筛查（禁用：名单扫描）」与「已确立用词：名单扫描」会在同一
-    # 注入块内自相矛盾。固化（_consolidate）消费同一 fresh，一并净化
+    # 注入块内自相矛盾。出现记录（_consolidate）消费同一 fresh，一并净化
     covered = {e["canonical"] for e in _load_glossary()}
     for e in _load_glossary():
         covered.update(str(a) for a in e.get("aliases") or [])
@@ -382,26 +447,22 @@ def _update_ledger(response_text: str, sid: str, st: dict[str, Any]) -> None:
     _consolidate(fresh, sid)
 
 
-# ── 语义层：跨会话固化（admission control, W-TinyLFU 同构）────────────────
-# 固化词典 terminology_consolidated.json（JSON，机器状态高频读写）；admission 计数持久化
-# 在同一文件的 candidates 段（词 → {sessions: [sid], last_seen: 日期}），
-# 进程重启不丢；候选 last_seen 超 30 天视为陈旧，不再参与晋升（老化衰减）。
+# 术语出现记录 terminology_consolidated.json（JSON，机器状态高频读写）；
+# candidates 段（词 → {sessions: [sid], last_seen: 日期}）进程重启不丢，
+# 仅供人工审阅哪些词值得登记进 terminology.yaml，不参与注入；
+# last_seen 超 30 天视为陈旧，不再累计（老化衰减）。
 # 存储用 JSON 而非 YAML：此文件是机器维护的高频读写状态（每轮回复记账），
 # ruamel pure-Python 解析 333KB 实测 13.7s、dump 4.6s——多会话 flock 排队
 # 分钟级冻结；stdlib json 同数据解析 0.007s（1953 倍）。YAML round-trip
 # 能力（注释/引号保留）对机器状态无意义。
 _CONSOLIDATED_FILE = "terminology_consolidated.json"
-_CONSOLIDATE_THRESHOLD_SESSIONS = 3
-_CONSOLIDATED_MAX = 100
-# candidates 有界化：admission 需 ≥3 会话，超限时按（会话数, last_seen）淘汰
-# 最不活跃者。无上限时实测增长到 18484 条/2.2MB，单次全量解析 8.27s，
+# candidates 有界化：超限时按（会话数, last_seen）淘汰最不活跃者。
+# 无上限时实测增长到 18484 条/2.2MB，单次全量解析 8.27s，
 # 注入钩子（每次 API 调用）被拖到 30s 超时。
 _CANDIDATES_MAX = 2000
-_CONSOLIDATED_BUDGET = 400
 _CANDIDATE_STALE_DAYS = 30
 
-# 进程内解析缓存（mtime+size 键）：注入路径每 API 调用都读固化词典，
-# 必须避免重复全量解析；记账路径（_consolidate）始终读最新，不走缓存。
+# 进程内解析缓存（mtime+size 键）：记账路径读文件，全量解析秒级时必须缓存；
 _RAW_CACHE: dict[str, Any] = {"key": None, "raw": None}
 
 
@@ -412,7 +473,7 @@ def _consolidated_path() -> Any:
 
 
 def _load_consolidated_raw(cached: bool = False) -> dict[str, Any]:
-    """读固化词典 raw（terms=已固化词, candidates=admission 计数）；文件不
+    """读术语出现记录 raw（terms 段不再写入, candidates=出现计数）；文件不
     存在则建骨架。IO/解析异常向上抛，由调用方 fail-open。
 
     cached=True 走进程内缓存（mtime+size 键）：注入路径每 API 调用都读，
@@ -476,10 +537,10 @@ def _write_skeleton(path: Any) -> None:
         json.dumps(
             {
                 "_doc": (
-                    "固化词典（terminology-guard 语义层，自动维护）。"
-                    "词出现于 ≥3 个不同会话（admission）即固化，全局锚定；"
-                    "candidates 段为 admission 计数（sessions/last_seen）。"
-                    "可直接编辑 terms 删词；删文件=重置全部固化状态。"
+                    "术语出现记录（terminology-guard，自动维护，仅供人工审阅）。"
+                    "candidates 段记录每个词出现于哪些会话（sessions/last_seen）；"
+                    "机器不据此认定任何词为规范词，本文件不参与注入。"
+                    "规范词由人工登记在 terminology.yaml。删文件=清空出现记录。"
                 ),
                 "terms": [],
                 "candidates": {},
@@ -538,15 +599,15 @@ def _is_stale(last_seen: str, today: str) -> bool:
 
 
 def _consolidate(fresh: list[str], sid: str) -> None:
-    """admission 记账：词 → 会话集合累积（持久化）；达标词晋升固化。
+    """跨会话出现记录：词 → 会话集合累积（持久化），供人工审阅。
 
-    对应记忆巩固（consolidation）：情景痕迹（会话内用词）经跨会话重复激活
-    固化为语义知识（全局锚定词）。计数持久化在 candidates 段，进程重启不丢。
+    这里只记账，不把任何词自动认定为规范词：回复里的词由模型自己选，模型
+    自造的词同样会被抽取，自动晋升等于把自造词写成全局规范。规范词只来自
+    人工登记的 terminology.yaml。
 
     Contract:
       Preconditions: fresh 为本轮抽取词列表；sid 为会话 id
-      Postconditions: 计数/固化词典落盘（terms ≤_CONSOLIDATED_MAX）；stale
-                      候选跳过晋升；任何异常仅记日志，绝不 raise
+      Postconditions: 出现记录落盘；任何异常仅记日志，绝不 raise
     """
     if not sid:
         return
@@ -564,13 +625,8 @@ def _consolidate(fresh: list[str], sid: str) -> None:
         with open(lock_path, "a", encoding="utf-8") as _lk:
             fcntl.flock(_lk, fcntl.LOCK_EX)
             raw = _load_consolidated_raw()
-            terms = [e for e in (raw.get("terms") or []) if isinstance(e, dict)]
             candidates: dict[str, Any] = raw.get("candidates") or {}
-            known = {e.get("canonical") for e in terms}
-            promoted: list[str] = []
             for term in fresh:
-                if term in known:
-                    continue
                 rec = candidates.get(term) or {}
                 last_seen = str(rec.get("last_seen") or "")
                 if last_seen and _is_stale(last_seen, today):
@@ -578,24 +634,12 @@ def _consolidate(fresh: list[str], sid: str) -> None:
                 sessions = [s for s in (rec.get("sessions") or []) if s != sid]
                 sessions.append(sid)
                 if len(sessions) > 8:
-                    # admission 判定需 ≥3 个会话，保留最近 8 个即可；无界累积
-                    # 是膨胀主因之一（实测 27,570 行 sessions 归属行）。
+                    # 出现记录只需保留最近几个会话；无界累积是膨胀主因之一
+                    # （实测 27,570 行 sessions 归属行）。
                     sessions = sessions[-8:]
                 rec["sessions"] = sessions
                 rec["last_seen"] = today
                 candidates[term] = rec
-                if len(set(sessions)) >= _CONSOLIDATE_THRESHOLD_SESSIONS:
-                    promoted.append(term)
-            for term in promoted:
-                if len(terms) < _CONSOLIDATED_MAX:
-                    terms.append({
-                        "canonical": term,
-                        "aliases": [],
-                        "note": f"固化（{today}）——出现于 {len(candidates[term]['sessions'])} 个会话",
-                    })
-                    logger.info("terminology-guard: 用词固化入语义层: %s", term)
-                candidates.pop(term, None)
-            raw["terms"] = terms
             raw["candidates"] = _evict_candidates(candidates)
             _save_consolidated_raw(raw)
     except Exception as exc:
@@ -604,45 +648,24 @@ def _consolidate(fresh: list[str], sid: str) -> None:
         )
 
 
-def _load_consolidated() -> list[str]:
-    """读固化词典词表（canonical）；失败 fail-open 按空表。
+def _coined_ban_line(terms: list[str]) -> str:
+    """已判定的自造词 → 常驻禁用行。
 
-    Contract:
-      Postconditions: 返回 list[str]（≤_CONSOLIDATED_MAX）；绝不 raise
+    Contract: Postconditions: terms 非空时返回非空 str。
     """
-    try:
-        raw = _load_consolidated_raw(cached=True)
-        return [
-            str(e["canonical"])
-            for e in (raw.get("terms") or [])
-            if isinstance(e, dict) and e.get("canonical")
-        ][:_CONSOLIDATED_MAX]
-    except Exception as exc:
-        logger.warning(
-            "terminology-guard: 固化词典读取失败（fail-open）: %s", exc, exc_info=True
-        )
-        return []
+    return (
+        "本会话已判定的自造词（非标准名称，禁再用，改用字面能懂的标准说法）："
+        + "、".join(f"「{t}」" for t in terms)
+    )
 
 
-def _consolidated_line(terms: list[str]) -> Optional[str]:
-    """固化词典 → 注入行（400 字符预算；空表 → None）。
+def _join_lines(*parts: Optional[str]) -> Optional[str]:
+    """按顺序拼接非空注入行。
 
-    Contract:
-      Postconditions: 返回 None 或非空 str；总长受 _CONSOLIDATED_BUDGET 约束
+    Contract: Postconditions: 全空 → None；否则返回换行连接的 str。
     """
-    if not terms:
-        return None
-    head = "跨会话固化词（多会话验证的全局规范写法，禁同义改写）："
-    used = len(head)
-    kept: list[str] = []
-    for term in terms:
-        if used + len(term) + 3 > _CONSOLIDATED_BUDGET:
-            break
-        kept.append(term)
-        used += len(term) + 3
-    if not kept:
-        return None
-    return head + "、".join(kept)
+    lines = [p for p in parts if p]
+    return "\n".join(lines) if lines else None
 
 
 def _ledger_line(ledger: list[str]) -> Optional[str]:
@@ -733,12 +756,10 @@ def register(ctx: Any) -> None:
                 ledger,
                 coined_drift=coined_drift,
                 compact=compact,
+                coined_terms=st.get("coined_terms") or [],
             )
-            consolidated_text = _consolidated_line(_load_consolidated())
-            if consolidated_text and text:
-                text = text + "\n" + consolidated_text
-            elif consolidated_text:
-                text = consolidated_text
+            if st.get("coined_terms") and not coined_drift:
+                text = _join_lines(text, _coined_ban_line(st["coined_terms"]))
             return {"context": text} if text else None
         except Exception as exc:  # fail-open
             logger.warning("terminology-guard inject failed: %s", exc, exc_info=True)

@@ -154,6 +154,7 @@ def test_open_drift_loop(monkeypatch: Any) -> None:
     mod = _load_plugin()
     ctx, sid = _mk(mod, judge_result=True)
     monkeypatch.setattr(mod, "_load_glossary", list)
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: {"coined_terms": []}
     ctx.hooks["transform_llm_output"]("我们先用查询器把全量名单过了一遍，随后又用检索工具查了第二遍，两轮口径不一致。", session_id=sid)
     injected = ctx.hooks["pre_llm_call"](session_id=sid)
     assert injected is not None and "统一用词" in injected["context"]  # 期望: judge=true → 泛化纠正注入
@@ -224,27 +225,46 @@ def _fake_home(monkeypatch: Any, tmp_path: Any) -> Any:
     return mod_dir
 
 
-def test_consolidate_three_sessions_persistent(monkeypatch: Any, tmp_path: Any) -> None:
-    mod = _load_plugin()
+def test_consolidate_never_auto_promotes(monkeypatch: Any, tmp_path: Any) -> None:
+    # weaken-ok: 原 test_consolidate_three_sessions_persistent 断言「3 会话即自动晋升为全局规范词」，该行为正是自造词被固化注入的根因，需求改为永不自动晋升
+    """机器不得把反复出现的词自动认定为全局规范词。
+
+    回复里出现的词由模型自己选，模型自造的词同样会被抽取；自动晋升会把自造词
+    写成「跨会话规范写法，禁同义改写」注入每个会话，形成放大回路。规范词只能
+    由人工登记进 terminology.yaml。
+    """
     home = _fake_home(monkeypatch, tmp_path)
-    # 模拟进程重启：sessA/sessB 各自独立重载模块（内存态清零），计数只能来自文件
-    for sid in ("sessA", "sessB"):
+    # 模拟进程重启：各会话独立重载模块（内存态清零），计数只能来自文件
+    for sid in ("sessA", "sessB", "sessC", "sessD"):
         mod2 = _load_plugin()
         mod2._consolidate(["评分卡"], sid)
-    mod._consolidate(["评分卡"], "sessC")
     import json
     raw = json.loads((home / "terminology_consolidated.json").read_text(encoding="utf-8"))
-    terms = raw.get("terms") or []
-    # 期望: 第 3 会话触发固化（admission 计数跨"重启"持久），词入 terms
-    assert [e["canonical"] for e in terms] == ["评分卡"]  # 期望: 3 会话达标即固化
-    assert "固化" in terms[0]["note"]  # 期望: note 标注固化
-    # 期望: 固化后候选计数清出 candidates 段
-    assert "评分卡" not in (raw.get("candidates") or {})  # 期望: 晋升即出列
-    # 第 4 会话再来同词 → 不重复追加
-    mod._consolidate(["评分卡"], "sessD")
-    raw2 = json.loads((home / "terminology_consolidated.json").read_text(encoding="utf-8"))
-    # 期望: terms 仍 1 条（已固化词去重）
-    assert len(raw2.get("terms") or []) == 1  # 期望: known 集合去重
+    # 期望: 4 个会话出现同一词，terms 仍为空
+    assert (raw.get("terms") or []) == []  # 期望: 不自动晋升
+    # 期望: 出现记录仍留在 candidates，供人工审阅
+    assert "评分卡" in (raw.get("candidates") or {})  # 期望: 候选记录保留
+
+
+def test_injection_never_carries_consolidated_words(monkeypatch: Any, tmp_path: Any) -> None:
+    """每轮注入不携带机器自动统计出的词。"""
+    mod = _load_plugin()
+    home = _fake_home(monkeypatch, tmp_path)
+    import json
+    path = home / "terminology_consolidated.json"
+    path.write_text(
+        json.dumps(
+            {"terms": [{"canonical": "兜底线", "aliases": []}], "candidates": {}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "_load_glossary", list)
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    injected = ctx.hooks["pre_llm_call"](session_id="sNoConsolidated")
+    # 期望: 注入为空（术语表空、无漂移、无账本），固化词不出现
+    assert injected is None  # 期望: 固化词不进注入
 
 
 def test_consolidate_two_sessions_keeps_candidates(monkeypatch: Any, tmp_path: Any) -> None:
@@ -304,15 +324,47 @@ def test_consolidate_candidates_capped(monkeypatch: Any, tmp_path: Any) -> None:
     assert raw2["candidates"]["新词"]["sessions"] == ["sC"]  # 期望: 本轮记账未被淘汰
 
 
-def test_consolidated_line_budget() -> None:
+def test_jargon_coined_names_terms_and_skips_ledger(monkeypatch: Any) -> None:
+    """自造词命中：取回具体词、本轮不入账本、下轮注入点名具体词。"""
     mod = _load_plugin()
-    words = [f"超长术语测试条目{i:03d}" for i in range(60)]
-    # 期望: head≈26 + 每词条目 11+3 字符 × 60 ≈ 766 > 400 预算 → 必截断
-    line = mod._consolidated_line(words)
-    assert line is not None and "跨会话固化词" in line  # 期望: 预算截断非丢弃
-    # 期望: 400 预算容纳 ≈(400-26)/14 ≈ 26 条 < 60 → 截断生效
-    assert line.count("条目") < 60  # 期望: 未全量装入即截断
-    assert len(line) <= 400  # 期望: 行长受预算封顶
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    monkeypatch.setattr(mod, "_load_glossary", list)
+    mod.llm_judge_multi = (
+        lambda task, system, text, keys, **kw: {k: False for k in keys} | {"jargon_coined": True}
+    )
+
+    def fake_json(task: str, system: str, text: str, keys: Any, **kw: Any) -> Any:
+        return {"coined_terms": ["判停双证", "兜底线"]}
+
+    mod.llm_judge_json = fake_json
+    reply = "先用判停双证确认进程已退出，再按兜底线规则清理残留文件，全部结论已复核落盘。"
+    ctx.hooks["transform_llm_output"](reply, session_id="sCoined")
+    st = mod._state("sCoined")
+    # 期望: 命中轮抽取的词一个都不进账本（否则自造词被锁成「已确立用词」）
+    assert "ledger" not in st  # 期望: 自造词不入账
+    assert st.get("coined_terms") == ["判停双证", "兜底线"]  # 期望: 具体词已记录
+    injected = ctx.hooks["pre_llm_call"](session_id="sCoined")
+    assert injected is not None  # 期望: 有注入
+    assert "判停双证" in injected["context"] and "兜底线" in injected["context"]  # 期望: 点名
+    assert "生造压缩复合词" in injected["context"]  # 期望: 纠正行含禁令
+
+
+def test_coined_terms_rescanned_without_judge(monkeypatch: Any) -> None:
+    """已记录的自造词再次出现：确定性扫描命中，不依赖判定模型当轮是否报。"""
+    mod = _load_plugin()
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    monkeypatch.setattr(mod, "_load_glossary", list)
+    mod.llm_judge_multi = lambda task, system, text, keys, **kw: {k: False for k in keys}
+    mod._state("sRescan")["coined_terms"] = ["判停双证"]
+    ctx.hooks["transform_llm_output"](
+        "这一步需要判停双证才能继续，之后我会把结果整理给你看。", session_id="sRescan"
+    )
+    # 期望: 判定模型没报，确定性扫描仍标出生造词再犯
+    assert mod._state("sRescan").get("coined_drift") is True  # 期望: 再犯已标记
+    injected = ctx.hooks["pre_llm_call"](session_id="sRescan")
+    assert injected is not None and "判停双证" in injected["context"]  # 期望: 点名再犯词
 
 
 # ── 6. 阶梯注入（轻锚/全量）───────────────────────────────────────────────
@@ -373,6 +425,7 @@ def test_jargon_coined_loop(monkeypatch: Any) -> None:
         return {k: False for k in keys} | {"jargon_coined": True}
 
     mod.llm_judge_multi = fake_judge
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: {"coined_terms": []}
     # 期望: 检测路径——judge 判 jargon_coined → st 记账 coined_drift=True
     ctx.hooks["transform_llm_output"](
         "32题档标可信下限26分，84题档标可信下限16分。", session_id="sJ"
@@ -404,6 +457,7 @@ def test_jargon_coined_covers_jargon(monkeypatch: Any) -> None:
         return {k: False for k in keys} | {"jargon_coined": True}
 
     mod.llm_judge_multi = fake_judge
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: {"coined_terms": []}
     ctx.hooks["transform_llm_output"](
         "测试时给 llm_judge_multi 打桩，替换成固定返回值的假函数。", session_id="sJ"
     )
