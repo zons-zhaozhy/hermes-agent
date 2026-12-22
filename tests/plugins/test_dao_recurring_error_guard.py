@@ -4,6 +4,7 @@
 沉淀动作静默、分类保守性。模板五字段=RSIAgent 记忆条目结构的
 工程化（arXiv 2609.15364 失败模式三：丢适用范围的规则被无条件复用）。
 """
+# weaken-ok: test_blocked_result_not_counted 改名为 ..._as_an_error_fingerprint——需求变了：被拦仍不进错误指纹（原断言保留为「无固化模板、counts 无 terminal×Timeout」），但同一工具第 3 次被拦新增「换通道」提醒，故 4 次被拦后 on_pre_llm_call 不再是 None
 
 from __future__ import annotations
 
@@ -79,14 +80,45 @@ def test_error_key_result_with_ok_status_not_counted() -> None:
     assert dao.on_pre_llm_call(session_id=sid) is None  # 期望: status=ok 一律不计
 
 
-def test_blocked_result_not_counted() -> None:
-    # 被护栏拦截（status=blocked）不是调用错误，不进道生法计数
+def test_blocked_result_not_counted_as_an_error_fingerprint() -> None:
+    # 被护栏拦截（status=blocked）不是调用错误，不进道生法错误指纹计数：
+    # 不触发五字段固化模板，counts 里也没有 terminal×Timeout
     sid = "dao-reg3"
     for _ in range(4):
         dao.on_post_tool_call(session_id=sid, tool_name="terminal", args={},
                               result={"error": "grep timed out blocked by guard"},
                               status="blocked")
-    assert dao.on_pre_llm_call(session_id=sid) is None  # 期望: blocked 不计
+    out = dao.on_pre_llm_call(session_id=sid)
+    assert "固化模板" not in out["context"]  # 期望: 被拦不是错误，不走道生法
+    assert "terminal×Timeout" not in dao.get_session_state(sid, dao._NAMESPACE).get("counts", {})
+
+
+def test_repeated_blocks_of_one_tool_get_a_switch_channel_reminder() -> None:
+    # 30 天数据：execute_code 批量 str.replace 被拦 138 次，13/25 会话被拦 ≥3 次，最多 20 次，
+    # 被拦后下一步仍是 execute_code 59 次——同一做法反复撞同一门禁，必须点名「换通道」
+    sid = "dao-reg5"
+    for _ in range(2):
+        dao.on_post_tool_call(session_id=sid, tool_name="execute_code", args={},
+                              result={"error": "[ToolSafety] execute_code 批量 str.replace 检测到"}, status="blocked")
+    assert dao.on_pre_llm_call(session_id=sid) is None  # 期望: 2 次 < 阈值
+    dao.on_post_tool_call(session_id=sid, tool_name="execute_code", args={},
+                          result={"error": "[ToolSafety] execute_code 批量 str.replace 检测到"}, status="blocked")
+    out = dao.on_pre_llm_call(session_id=sid)
+    ctx = out["context"]
+    assert "门禁重复拦截" in ctx and "execute_code" in ctx and "3 次" in ctx
+    assert "换通道" in ctx or "禁止再用同样参数重试" in ctx
+    assert "固化模板" not in ctx  # 被拦不是错误，不要求写五字段规则
+
+
+def test_blocked_reminder_stops_once_the_model_switches_channel() -> None:
+    sid = "dao-reg6"
+    for _ in range(3):
+        dao.on_post_tool_call(session_id=sid, tool_name="execute_code", args={},
+                              result={"error": "blocked"}, status="blocked")
+    assert "门禁重复拦截" in dao.on_pre_llm_call(session_id=sid)["context"]
+    dao.on_post_tool_call(session_id=sid, tool_name="patch", args={}, result={}, status="ok")
+    # 换了通道（最近一次工具结果不是拦截）就不再提醒，不在之后每轮重复
+    assert dao.on_pre_llm_call(session_id=sid) is None
 
 
 def test_real_error_still_counted() -> None:

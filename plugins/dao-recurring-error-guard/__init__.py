@@ -185,6 +185,13 @@ _REMINDER = (
     "若本次调用已在沉淀，忽略本条。"
 )
 
+# 门禁重复拦截：与错误指纹不同，这里不该要求「写规则」，该要求「换通道」。
+_BLOCKED_REMINDER = (
+    "[DaoRecurringErrorGuard] 门禁重复拦截：本会话「{tool}」已被护栏拦 {n} 次。\n"
+    "  同一做法被拦三次，说明这条路在本环境走不通。读拦截语里的「修复/改用」提示，"
+    "换它指定的工具或通道（如 execute_code 改文件→patch）；禁止再用同样参数重试。"
+)
+
 
 def _plugin_disabled() -> bool:
     return os.environ.get("DAO_RECURRING_ERROR_GUARD_DISABLE", "").lower() in {
@@ -222,6 +229,8 @@ def on_post_tool_call(**kwargs) -> None:
     args = kwargs.get("args") or {}
     result = kwargs.get("result") or {}
     status = str(kwargs.get("status", ""))
+    if status != "blocked":
+        get_session_state(sid, _NAMESPACE)["last_block_tool"] = None
 
     # 沉淀动作检测
     if tool_name in _CODIFICATION_TOOLS:
@@ -246,6 +255,10 @@ def on_post_tool_call(**kwargs) -> None:
         err_text = str(result)
     cls = classify_error(err_text) if status == "error" else None
     if cls is None:
+        if status == "blocked":
+            # 被门禁拦不是调用错误（不进错误指纹），但同一工具反复被拦是另一种重复：
+            # 30 天数据 execute_code 批量 str.replace 被拦 138 次，13/25 会话 ≥3 次，最多 20 次。
+            _bump_blocked(sid, tool_name)
         return
     key = f"{tool_name}×{cls}"
     st = get_session_state(sid, _NAMESPACE)
@@ -259,11 +272,25 @@ def on_post_tool_call(**kwargs) -> None:
     _bump_persist_count(key)
 
 
+def _bump_blocked(sid: str, tool_name: str) -> None:
+    """同一会话同一工具被门禁拦截的次数（与错误指纹分开记）。"""
+    st = get_session_state(sid, _NAMESPACE)
+    blocked = st.get("blocked", {})
+    blocked[tool_name] = blocked.get(tool_name, 0) + 1
+    st["blocked"] = blocked
+    st["last_block_tool"] = tool_name
+
+
 def on_pre_llm_call(**kwargs) -> Optional[dict[str, Any]]:
     """达到阈值且未见沉淀 → 注入道生法提醒（含跨会话累计）。"""
     if _plugin_disabled():
         return None
     sid = kwargs.get("session_id", "") or kwargs.get("task_id", "")
+    st = get_session_state(sid, _NAMESPACE)
+    # 只在刚被拦的那一轮提醒（最近一次工具结果是拦截），不在之后每轮重复
+    last_block = st.get("last_block_tool")
+    if last_block and st.get("blocked", {}).get(last_block, 0) >= _THRESHOLD:
+        return {"context": _BLOCKED_REMINDER.format(tool=last_block, n=st["blocked"][last_block])}
     if _codified(sid):
         return None
     over = {k: v for k, v in _counts(sid).items() if v >= _THRESHOLD}
