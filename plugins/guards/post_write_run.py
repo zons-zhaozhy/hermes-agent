@@ -140,7 +140,7 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, Any]:
             return {}
         roots = {root for root in (repo_root(p) for p in pending) if root}
         if pending:
-            hint = f"；{_run_hint(next(iter(roots)))}" if roots else ""
+            hint = _run_hint(next(iter(roots))) if roots else ""
             names = ", ".join(sorted(os.path.basename(p) for p in pending))
             return {
                 "action": "block",
@@ -162,7 +162,7 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, Any]:
             for t in first:
                 touched[t] = None
             root = next((r for r in map(repo_root, first) if r), None)
-            hint = f"；{_run_hint(root)}" if root else ""
+            hint = _run_hint(root)
             names = ", ".join(sorted(os.path.basename(t) for t in first))
             return {
                 "action": "block",
