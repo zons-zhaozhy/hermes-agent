@@ -71,6 +71,10 @@ recipe). `HX0xx`/`PS-P0x` rules live in
 `scripts/code_health/config.py`; `# noqa` does not waive a finding,
 `# health: allow <RULE> -- <why>` does.
 
+**Fork-only:** recurring tool failures are fixed from data, not impressions —
+`scripts/ci/tool_error_report.py` (cluster, `--show` arguments, `--compare` snapshot); procedure in
+the `hermes-tool-error-audit` skill.
+
 ## Project Structure
 
 The filesystem is canonical. Load-bearing entry points:
@@ -145,9 +149,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
   `gh pr list --state open` first and skip every open-PR head unless the user confirms the exact
   branch and PR (use the bundled
   `skills/software-development/finishing-a-development-branch/scripts/guarded_remote_branch_delete.py`).
-- **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
-  change-detectors or source-reading tests; host-specific behaviour uses
-  `@pytest.mark.platforms(...)`, never faked `sys.platform`; tests never write to `~/.hermes/`.
+- **Tests:** `tests/AGENTS.md` — never bare `pytest`, never write to `~/.hermes/`.
 
 ## Routing Table
 
