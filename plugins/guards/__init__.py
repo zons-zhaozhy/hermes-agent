@@ -5,7 +5,8 @@ duplicate-check / source_code_write_guard / coding-standards-guard)收拢为
 单一套件:一个 plugin.yaml、config 里一个开关 ``guards``。子模块职责:
 
   write_run_split 改完先检查——带语法错误的文件不拿去跑(运行类命令 block)
-  post_write_run 改完必跑——改过的源码没跑过点名它的检查就换文件时提醒(提醒级)
+  post_write_run 改完必跑+契约先行——改过的源码没跑过点名它的检查就换文件时提醒;
+                  首次写源码而会话里没写过测试也没跑过测试时提醒(均提醒级)
   tool_blacklist  L0 必败工具机械黑名单(codegraph 非 hermes 仓→gitnexus、
                   memory 批量 op→逐条)
   four_axis       四轴闸门副防线(marker 与主闸门 ReadThinkGate 对齐)

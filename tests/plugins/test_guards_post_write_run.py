@@ -106,7 +106,8 @@ def test_tests_and_dunder_init_not_tracked(tmp_path: Path) -> None:
 def test_inline_waiver(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _wrote(repo, "s-waive", "calc.py", content="x = 1  # run-ok: 纯常量改动\n")
-    assert _next_write(repo, "s-waive") == {}  # 期望: 行内豁免不登记
+    r = _next_write(repo, "s-waive", name="other.py")
+    assert "POST-WRITE-RUN" not in str(r)  # 期望: 行内豁免不登记待跑（契约先行是另一条提醒，见下方用例）
 
 
 def test_fail_open_on_malformed_args(tmp_path: Path) -> None:
@@ -115,3 +116,37 @@ def test_fail_open_on_malformed_args(tmp_path: Path) -> None:
     on_post_tool_call(session_id="s-bad", tool_name="terminal", args=None, result="not json")
     on_pre_tool_call(session_id="s-bad", tool_name="write_file", args=None)
     assert _next_write(repo, "s-bad").get("action") == "block"  # 期望: 异常形态不抛，也不被当成运行证据
+
+
+def _first_write(repo: Path, sid: str, name: str = "calc.py", content: str = "def add(a, b):\n    return a - b\n") -> dict:
+    return on_pre_tool_call(session_id=sid, tool_name="patch", args={"path": str(repo / "pkg" / name), "new_string": content})
+
+
+def test_contract_first_reminds_when_no_test_no_run(tmp_path: Path) -> None:
+    r = _first_write(_repo(tmp_path), "s-cf")
+    assert r.get("action") == "block"  # 期望: 没有验收标准就动手，提醒
+    assert "契约先行" in r["message"] and "calc.py" in r["message"]
+
+
+def test_contract_first_allows_after_writing_a_test(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-cf-test", "test_calc.py", content="def test_add():\n    assert 1\n")
+    assert _first_write(repo, "s-cf-test") == {}  # 期望: 先写了测试即放行
+
+
+def test_contract_first_allows_after_running_named_test_even_red(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _ran("s-cf-red", "python -m pytest tests/pkg/test_calc.py", exit_code=1)
+    assert _first_write(repo, "s-cf-red") == {}  # 期望: 先跑现有测试复现（红）即放行
+
+
+def test_contract_first_not_repeated_for_same_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    sid = "s-cf-twice"
+    _first_write(repo, sid)
+    assert _first_write(repo, sid) == {}  # 期望: 同一文件第二次写不再提契约先行
+
+
+def test_contract_first_waived_by_run_ok(tmp_path: Path) -> None:
+    r = _first_write(_repo(tmp_path), "s-cf-ok", content="LIMIT = 5  # run-ok: 纯常量\n")
+    assert r == {}  # 期望: 行内豁免同时豁免契约先行

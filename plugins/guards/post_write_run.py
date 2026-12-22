@@ -8,9 +8,11 @@ Motivation: 套件此前只守两端——写前(先读后写/四轴/查重)与�
                   (不论退出码)点名了该文件或其同名测试 → 移出。
   pre_tool_call   再次写入时, 若「待跑」表非空且本次目标不在其中 → block(提醒级),
                   列出未跑文件与项目登记的运行命令。
+                  首次写某源码, 且会话里既没写过测试文件、也没跑过点名它的命令 → block(提醒级),
+                  要求先立验收标准(契约先行)。
 放行边界:
   - 测试文件、__init__.py、scratch 目录下的文件不登记
-  - 写入内容含行内豁免 ``# run-ok`` 不登记
+  - 写入内容含行内豁免 ``# run-ok`` 不登记、不提契约先行
   - 同一文件连续改不提醒; cron 会话不提醒
 Contract:
   Preconditions: plugin system fires pre/post_tool_call with tool_name/args(+result)。
@@ -59,6 +61,12 @@ def _is_run(command: str, path: str) -> bool:
     return any(n.lower() in lowered for n in run_names(path)) and any(h in lowered for h in _RUN_HINTS)
 
 
+def _is_test_run(command: str) -> bool:
+    """命令是否在跑测试（pytest / run_tests / 点名了测试文件）。"""
+    lowered = command.lower()
+    return "pytest" in lowered or "run_tests" in lowered or "test_" in lowered
+
+
 def _ran_command(kwargs: dict) -> Optional[str]:
     """取本次运行类调用的命令文本；结果里没有退出码或状态的不算运行证据。"""
     if kwargs.get("tool_name") not in _RUN_TOOLS:
@@ -77,12 +85,8 @@ def _ran_command(kwargs: dict) -> Optional[str]:
     return str(args.get("command") or args.get("code") or "") or None
 
 
-def _pending(sid: str) -> dict[str, None]:
-    return get_session_state(sid, _NAMESPACE).setdefault("pending", {})
-
-
 def on_post_tool_call(**kwargs: Any) -> None:
-    """写源码进「待跑」表；点名待跑文件的运行命令把它移出。"""
+    """写源码进「待跑」表；写测试文件与运行命令各自记账（供契约先行判定）；点名待跑文件的运行把它移出。"""
     try:
         sid = str(kwargs.get("session_id", "") or kwargs.get("task_id", "") or "")
         if not sid:
@@ -90,19 +94,30 @@ def on_post_tool_call(**kwargs: Any) -> None:
         args = kwargs.get("args") or {}
         if kwargs.get("tool_name") in STANDARD_WRITE_TOOLS:
             content = _new_content(str(kwargs.get("tool_name")), args)
-            if _WAIVER_MARK in content:
-                return
-            pending = _pending(sid)
+            state = get_session_state(sid, _NAMESPACE)
+            pending = state.setdefault("pending", {})
+            touched = state.setdefault("touched", {})
+            tests_written = state.setdefault("tests_written", {})
             for target in _write_targets_of(str(kwargs.get("tool_name")), args):
-                if tracked_code_path(target) and not _target_is_scratch(target):
-                    pending[os.path.abspath(target)] = None
-            for stale in list(pending)[:-_MAX_PENDING]:
-                del pending[stale]
+                absolute = os.path.abspath(target)
+                if is_test_path(target):
+                    tests_written[absolute] = None
+                elif tracked_code_path(target) and not _target_is_scratch(target):
+                    touched[absolute] = None
+                    if _WAIVER_MARK not in content:
+                        pending[absolute] = None
+            for book in (pending, touched, tests_written):
+                for stale in list(book)[:-_MAX_PENDING]:
+                    del book[stale]
             return
         command = _ran_command(kwargs)
         if not command:
             return
-        pending = _pending(sid)
+        state = get_session_state(sid, _NAMESPACE)
+        ran = state.setdefault("ran_commands", [])
+        ran.append(command)
+        del ran[:-_MAX_PENDING]
+        pending = state.setdefault("pending", {})
         for path in [p for p in pending if _is_run(command, p)]:
             del pending[path]
     except Exception:  # noqa: D5 — 守卫自身故障不得拖垮工具调用
@@ -110,32 +125,55 @@ def on_post_tool_call(**kwargs: Any) -> None:
 
 
 def on_pre_tool_call(**kwargs: Any) -> dict[str, Any]:
-    """pre_tool_call hook: 待跑表非空且本次写的是别的文件时提醒。"""
+    """pre_tool_call hook: 有未跑文件先提「改完必跑」；首次写某源码且会话里没写过测试、没跑过它的检查，提「契约先行」。"""
     try:
         if kwargs.get("tool_name", "") not in STANDARD_WRITE_TOOLS:
             return {}
         sid = str(kwargs.get("session_id", "") or kwargs.get("task_id", "") or "")
         if not sid or session_policy.is_cron_session(sid):
             return {}
-        pending = _pending(sid)
-        if not pending:
-            return {}
+        state = get_session_state(sid, _NAMESPACE)
+        pending = state.setdefault("pending", {})
         args = kwargs.get("args") or {}
         targets = {os.path.abspath(t) for t in _write_targets_of(str(kwargs.get("tool_name")), args)}
         if targets & set(pending):
             return {}
         roots = {root for root in (repo_root(p) for p in pending) if root}
-        hint = f"；{_run_hint(next(iter(roots)))}" if roots else ""
-        names = ", ".join(sorted(os.path.basename(p) for p in pending))
-        return {
-            "action": "block",
-            "message": (
-                f"[POST-WRITE-RUN] 这些文件改过后，本会话还没跑过点名它们的检查：{names}。"
-                "写下一个文件前先跑一次聚焦检查，看到结果再继续——改完不跑，错误会一路漂到提交门禁才被接住"
-                f"{hint}。\n"
-                "  纯常量或文案改动、确实无需运行的，在该行写 `# run-ok: <理由>`。"
-            ),
-        }
+        if pending:
+            hint = f"；{_run_hint(next(iter(roots)))}" if roots else ""
+            names = ", ".join(sorted(os.path.basename(p) for p in pending))
+            return {
+                "action": "block",
+                "message": (
+                    f"[POST-WRITE-RUN] 这些文件改过后，本会话还没跑过点名它们的检查：{names}。"
+                    "写下一个文件前先跑一次聚焦检查，看到结果再继续——改完不跑，错误会一路漂到提交门禁才被接住"
+                    f"{hint}。\n"
+                    "  纯常量或文案改动、确实无需运行的，在该行写 `# run-ok: <理由>`。"
+                ),
+            }
+        touched = state.setdefault("touched", {})
+        tests_written = state.setdefault("tests_written", {})
+        ran = state.setdefault("ran_commands", [])
+        content = _new_content(str(kwargs.get("tool_name")), args)
+        first = [t for t in sorted(targets)
+                 if t not in touched and tracked_code_path(t) and not _target_is_scratch(t)]
+        unchecked = first and not tests_written and not any(_is_test_run(c) for c in ran)
+        if unchecked and _WAIVER_MARK not in content:
+            for t in first:
+                touched[t] = None
+            root = next((r for r in map(repo_root, first) if r), None)
+            hint = f"；{_run_hint(root)}" if root else ""
+            names = ", ".join(sorted(os.path.basename(t) for t in first))
+            return {
+                "action": "block",
+                "message": (
+                    f"[CONTRACT-FIRST] 契约先行：要改 {names}，但本会话还没写过测试，也没跑过点名它的现有测试。"
+                    "先立验收标准再改实现——新功能先写一条跑红的测试，修缺陷先跑现有测试看它复现；"
+                    f"预期值取运行输出，不心算{hint}。\n"
+                    "  纯常量或文案改动、确实无需测试的，在该行写 `# run-ok: <理由>`。"
+                ),
+            }
+        return {}
     except Exception:  # noqa: D5 — 守卫自身故障不得拖垮工具调用
         logger.warning("guards.post_write_run: check failed", exc_info=True)
         return {}
