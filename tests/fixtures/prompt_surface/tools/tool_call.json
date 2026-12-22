@@ -1,5 +1,5 @@
 {
-  "description": "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per invocation (batch independent calls; results come back in order). Arguments match the schema from `tool_describe`; approvals and hooks apply as usual.",
+  "description": "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per invocation (batch independent calls; results come back in order). Arguments match the schema from `tool_describe`; approvals and hooks apply as usual. The outer object carries only `calls`; every entry carries its own `name`, and every tool parameter goes inside that entry's `arguments`, never beside it. Example: {\"calls\":[{\"name\":\"process_manage\",\"arguments\":{\"action\":\"poll\",\"session_id\":\"proc_...\"}}]}",
   "name": "tool_call",
   "parameters": {
     "properties": {

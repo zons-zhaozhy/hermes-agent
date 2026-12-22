@@ -146,14 +146,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     ``arguments: object`` bridge. See #5149.
     """
     try:
-        from tools.registry import registry as _registry
-        # The schema tool_describe served, dynamic overrides included (ElevenLabs drops `text`).
-        served = _registry.get_definitions({name}, quiet=True)
-        schema = served[0] if served else _registry.get_schema(name)
-        if not isinstance(schema, dict):
-            return None
-        fn = schema.get("function") if schema.get("type") == "function" else schema
-        params = fn.get("parameters") if isinstance(fn, dict) else None
+        params = served_tool_parameters(name)
         if not isinstance(params, dict):
             return None
         required = params.get("required")
@@ -185,6 +178,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         validator_cls = validator_for(validation_schema)
         validator_cls.check_schema(validation_schema)
         errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        from tools.registry import registry as _registry  # health: allow PLC0415 -- registry stays lazy at import
         entry = _registry.get_entry(name)
         if entry is not None and _registry.is_builtin(entry):
             own_parameters = entry.schema.get("parameters")
@@ -206,23 +200,82 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
-def _missing_name_error(position: int, raw: dict[str, Any]) -> str:
+def _missing_name_error(position: int, raw: dict[str, Any], outer_name: str = "") -> str:
     """Contract: returns the rejection for a ``calls[position]`` entry lacking ``name``.
 
-    Preconditions: ``raw`` is a dict whose ``name`` is empty/missing.
+    Preconditions: ``raw`` is a dict whose ``name`` is empty/missing; ``outer_name`` is the
+    ``name`` the model put at the outer level beside ``calls`` ("" when absent).
     Postconditions: message contains the legacy anchor ``requires a 'name'`` (existing
     callers/tests match on it), diagnoses the nested form when the model put ``name``
     inside ``arguments`` (dominant real-world form, 2026-10-07 request dumps: 66 bad
-    calls/24h), and echoes the correct shape — echoing the fix unsticks models that
-    otherwise re-send the identical payload (same principle as ``local_batch_error``).
+    calls/24h), diagnoses the outer-level form, and echoes the correct shape — echoing
+    the fix unsticks models that otherwise re-send the identical payload (same principle
+    as ``local_batch_error``).
     """
     note = ""
     raw_args = raw.get("arguments")
     if isinstance(raw_args, dict) and str(raw_args.get("name") or "").strip():
         note = (" — the 'name' key is nested inside 'arguments': it belongs at the entry "
                 "level, beside 'arguments'")
+    elif outer_name:
+        note = (f" — you put 'name' = {outer_name!r} at the outer level, beside 'calls'; "
+                "each calls[] entry carries its own 'name'. Corrected shape: "
+                f'{{"calls":[{{"name":{json.dumps(outer_name)},"arguments":{{...}}}}]}}')
     return (f"tool_call calls[{position}] requires a 'name'{note}. Correct shape: "
             f'"calls":[{{"name":<tool_name>,"arguments":{{...}}}}]')
+
+
+_ENTRY_KEYS = frozenset({"name", "arguments"})
+
+
+def served_tool_parameters(name: str) -> Optional[dict[str, Any]]:
+    """The JSON-schema ``parameters`` object the session was served for *name*, or None.
+
+    The schema tool_describe served, dynamic overrides included (ElevenLabs drops ``text``).
+    """
+    from tools.registry import registry as _registry  # health: allow PLC0415 -- registry stays lazy at import
+    served = _registry.get_definitions({name}, quiet=True)
+    schema = served[0] if served else _registry.get_schema(name)
+    if not isinstance(schema, dict):
+        return None
+    fn = schema.get("function") if schema.get("type") == "function" else schema
+    params = fn.get("parameters") if isinstance(fn, dict) else None
+    return params if isinstance(params, dict) else None
+
+
+def entry_level_argument_error(name: str, raw_entry: dict[str, Any]) -> Optional[str]:
+    """Rejection for a ``calls[]`` entry carrying keys other than ``name``/``arguments``.
+
+    Contract: None for a clean entry. Otherwise a message that names every stray key,
+    says whether it is a parameter of *name* (then it belongs inside ``arguments``) or
+    not (then it was dropped), and echoes the corrected payload — a parameter placed
+    beside ``arguments`` used to be dropped silently, surfacing only as an opaque
+    "missing required argument" that the model re-sent unchanged.
+    """
+    stray = [k for k in raw_entry if k not in _ENTRY_KEYS]
+    if not stray:
+        return None
+    params = served_tool_parameters(name)
+    props = params.get("properties") if isinstance(params, dict) else None
+    known: dict[str, Any] = props if isinstance(props, dict) else {}
+    merged = dict(raw_entry.get("arguments") or {})
+    merged.update({k: raw_entry[k] for k in stray if k in known})
+    echo = json.dumps({"calls": [{"name": name, "arguments": merged}]},
+                      ensure_ascii=False, separators=(",", ":"))
+    if len(echo) > _ECHO_ARGS_MAX_CHARS:
+        echo = echo[:_ECHO_ARGS_MAX_CHARS] + "...(truncated)"
+    misplaced = [k for k in stray if k in known]
+    if misplaced:
+        listed = ", ".join(repr(k) for k in misplaced)
+        return (f"tool_call to '{name}': {listed} at the entry level (beside \"arguments\") "
+                f"{'is a parameter' if len(misplaced) == 1 else 'are parameters'} of '{name}' and "
+                f"{'belongs' if len(misplaced) == 1 else 'belong'} inside \"arguments\". "
+                f"Retry with: {echo}")
+    listed = ", ".join(repr(k) for k in stray)
+    verdict = (f"is not a parameter of '{name}' and was not sent" if isinstance(params, dict)
+               else "was not sent (this tool's schema is not loaded here)")
+    return (f"tool_call to '{name}': {listed} at the entry level (beside \"arguments\") "
+            f"{verdict}. A calls[] entry carries only 'name' and 'arguments'. Retry with: {echo}")
 
 
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
@@ -276,7 +329,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
                     "tool_call: calls[%d] was missing 'name'; lifted nested "
                     "arguments.name=%r (dominant malformed form)", position, candidate)
             else:
-                return [], _missing_name_error(position, raw)
+                return [], _missing_name_error(position, raw, str(args.get("name") or "").strip())
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")
@@ -653,7 +706,10 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
             TOOL_CALL_NAME,
             "Invoke deferred tools: `calls` is an array of {name, arguments}, one entry per "
             "invocation (batch independent calls; results come back in order). Arguments match "
-            f"the schema from `{TOOL_DESCRIBE_NAME}`; approvals and hooks apply as usual.",
+            f"the schema from `{TOOL_DESCRIBE_NAME}`; approvals and hooks apply as usual. "
+            "The outer object carries only `calls`; every entry carries its own `name`, and every "
+            "tool parameter goes inside that entry's `arguments`, never beside it. Example: "
+            '{"calls":[{"name":"process_manage","arguments":{"action":"poll","session_id":"proc_..."}}]}',
             {
                 "calls": {
                     "type": "array",
@@ -956,6 +1012,10 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
         return None, {}, unavailable
     if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
         return None, {}, not_deferrable_error(name, session_tool_names)
+    raw_entry = args.get("calls")
+    if isinstance(raw_entry, list) and raw_entry and isinstance(raw_entry[0], dict):
+        if misplaced := entry_level_argument_error(name, raw_entry[0]):
+            return None, {}, misplaced
     return name, raw_args, None
 
 

@@ -169,6 +169,10 @@ def _resolve_parked_bridge_call(
     name = entries[0]["name"]
     if not isinstance(name, str) or not name.startswith("mcp__"):
         return None
+    raw_entry = args.get("calls")
+    if isinstance(raw_entry, list) and raw_entry and isinstance(raw_entry[0], dict):
+        if misplaced := ts.entry_level_argument_error(name, raw_entry[0]):
+            return tool_error(misplaced), None
     from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
     server_name = lookup_parked_mcp_tool(name)
     if server_name is None:
