@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 _NAMESPACE = "post_write_run_guard"
 _WAIVER_MARK = "# run-ok"
 _MAX_PENDING = 50
+_MAX_VERIFY_NUDGES = 3
 _RUN_TOOLS = ("terminal", "execute_code")
 _RUN_HINTS = ("pytest", "run_tests", "python", "compile", "ruff", "mypy")
 
@@ -179,7 +180,34 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, Any]:
         return {}
 
 
+def on_pre_verify(**kwargs: Any) -> dict[str, Any]:
+    """pre_verify hook: 收尾判定由机器按记账做——本回合改过的源码仍在「待跑」表里，就不许宣布完成。"""
+    try:
+        attempt = int(kwargs.get("attempt") or 0)
+        sid = str(kwargs.get("session_id", "") or kwargs.get("task_id", "") or "")
+        changed = {os.path.abspath(str(p)) for p in (kwargs.get("changed_paths") or [])}
+        if not sid or attempt >= _MAX_VERIFY_NUDGES or not changed:
+            return {}
+        unrun = sorted(p for p in get_session_state(sid, _NAMESPACE).setdefault("pending", {}) if p in changed)
+        if not unrun:
+            return {}
+        root = next((r for r in map(repo_root, unrun) if r), None)
+        names = ", ".join(sorted(os.path.basename(p) for p in unrun))
+        return {
+            "action": "continue",
+            "message": (
+                f"[VERIFY-BY-MACHINE] 要宣布完成，但这些文件改过后本会话没跑过点名它们的检查：{names}。"
+                f"完成由机器记账判定，不认自报——先跑聚焦检查并看到结果{('，' + _run_hint(root)) if root else ''}。"
+                "纯常量或文案改动写 `# run-ok: <理由>`。"
+            ),
+        }
+    except Exception:  # noqa: D5 — 守卫自身故障不得拖垮收尾
+        logger.warning("guards.post_write_run: pre_verify failed", exc_info=True)
+        return {}
+
+
 def register(ctx) -> None:
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)
+    ctx.register_hook("pre_verify", on_pre_verify)
     logger.info("guards.post_write_run registered")

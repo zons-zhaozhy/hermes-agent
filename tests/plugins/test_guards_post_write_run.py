@@ -150,3 +150,29 @@ def test_contract_first_not_repeated_for_same_file(tmp_path: Path) -> None:
 def test_contract_first_waived_by_run_ok(tmp_path: Path) -> None:
     r = _first_write(_repo(tmp_path), "s-cf-ok", content="LIMIT = 5  # run-ok: 纯常量\n")
     assert r == {}  # 期望: 行内豁免同时豁免契约先行
+
+
+def _verify(sid: str, paths: list[str], attempt: int = 0) -> dict:
+    return post_write_run.on_pre_verify(session_id=sid, attempt=attempt, changed_paths=paths)
+
+
+def test_pre_verify_continues_when_written_file_never_run(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    target = str(repo / "pkg" / "calc.py")
+    _wrote(repo, "s-pv", "calc.py")
+    r = _verify("s-pv", [target])
+    assert r.get("action") == "continue"  # 期望: 写了没跑就要收尾 → 机器按记账续跑
+    assert "calc.py" in r["message"]
+
+
+def test_pre_verify_passes_after_named_run(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-pv-ran", "calc.py")
+    _ran("s-pv-ran", "scripts/run_tests.sh tests/pkg/test_calc.py")
+    assert _verify("s-pv-ran", [str(repo / "pkg" / "calc.py")]) == {}  # 期望: 跑过后放行
+
+
+def test_pre_verify_gives_up_after_max_nudges(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-pv-max", "calc.py")
+    assert _verify("s-pv-max", [str(repo / "pkg" / "calc.py")], attempt=post_write_run._MAX_VERIFY_NUDGES) == {}  # 期望: 续跑达上限不再续跑
