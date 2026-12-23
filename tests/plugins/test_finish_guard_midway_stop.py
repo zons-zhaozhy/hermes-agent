@@ -181,12 +181,12 @@ def test_undone_nudge_once_per_work_order(tmp_path, monkeypatch) -> None:
     sid = "s_undone3"
     intent.record_turn_intent(sid, "持续推进方案第一步")
     intent.record_turn_intent(sid, "继续")
-    for _ in range(2):
-        first = fg._on_pre_verify(
-            session_id=sid, attempt=0, changed_paths=["a.py"],
-            final_response=_UNDONE_WRITE_CLOSE,
-        )
+    first = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=["a.py"],
+        final_response=_UNDONE_WRITE_CLOSE,
+    )
     assert first.get("action") == "continue"  # 期望: 首次拦下
+    assert "没做完" in first.get("message", "")  # 期望: 拦下用的是自述未完成这条规则
     second = fg._on_pre_verify(
         session_id=sid, attempt=0, changed_paths=["a.py"], final_response=_UNDONE_WRITE_CLOSE,
     )
@@ -214,3 +214,68 @@ def test_pure_qa_session_and_decision_wait_exempt(tmp_path, monkeypatch) -> None
         final_response="必须先确认：是否重出一次带入包（约 2G）？另有一项还没完成，等你定后一起做。",
     )
     assert "没做完" not in r.get("message", "")  # 期望: 真拍板不走这条规则
+
+
+# 实测原话（2026-12-23 14:30，会话 d0058172）：完整结论发完后，门禁连打三次回，
+# 尾巴上多出「归约记录改好了」「那次被拦的命令有下文」「本回合没有未提交的改动」等
+# 只补差异的短消息，完整结论被顶上去，用户要往上翻才能看到。
+def _git_repo(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "t"], check=True)
+
+
+def test_commit_evidence_nudge_skips_ignored_and_outside_repo(tmp_path, monkeypatch) -> None:
+    """T8a：改动全在不入库目录/仓库外时，「无提交证据」不再打回（误报 3 次的来源）。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    (repo / ".gitignore").write_text("output/\n", encoding="utf-8")
+    (repo / "committed.py").write_text("x = 1\n", encoding="utf-8")
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+    (repo / "output").mkdir()
+    (repo / "output" / "evidence.py").write_text("# 证据\n", encoding="utf-8")
+    outside = tmp_path / "outside" / "note.md"
+    outside.parent.mkdir()
+    outside.write_text("笔记", encoding="utf-8")
+    r = fg._on_pre_verify(
+        session_id="s_t8a", attempt=0,
+        changed_paths=[str(repo / "output" / "evidence.py"), str(outside)],
+        final_response="处理完，证据已归档。",
+    )
+    assert r == {}  # 期望: 没有真未提交的代码文件就不打回
+
+
+def test_commit_evidence_nudge_still_fires_on_real_uncommitted_code(tmp_path, monkeypatch) -> None:
+    """T8b：仓库里真有未提交的代码文件时照旧打回。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo2"
+    repo.mkdir()
+    _git_repo(repo)
+    (repo / "scan.py").write_text("x = 1\n", encoding="utf-8")
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+    (repo / "scan.py").write_text("x = 2\n", encoding="utf-8")
+    r = fg._on_pre_verify(
+        session_id="s_t8b", attempt=0,
+        changed_paths=[str(repo / "scan.py")],
+        final_response="修完了，还没提交。",
+    )
+    assert r.get("action") == "continue"  # 期望: 真未提交照旧强制先提交
+    assert "commit" in r.get("message", "")
+
+
+def test_continue_nudges_demand_full_rewrite_of_final_answer(tmp_path, monkeypatch) -> None:
+    """T8c：所有续跑提示都要求整条重写完整结论，禁止只发差异段（尾巴消息的根治）。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    r = fg._on_pre_verify(
+        session_id="s_t8c", attempt=0, changed_paths=["a.py"],
+        final_response="测试覆盖 82%。剩余两处我接着修完。",
+    )
+    assert r.get("action") == "continue"
+    assert "整条重写" in r.get("message", "")  # 期望: 完整结论必须重写在最后一条

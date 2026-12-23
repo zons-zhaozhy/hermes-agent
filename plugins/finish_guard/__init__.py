@@ -998,6 +998,43 @@ def _has_commit_evidence(response: str) -> bool:
                 or _NO_CODE_CHANGE_RE.search(response))
 
 
+def _has_uncommitted_changes(changed_paths: list[str]) -> bool:
+    """核实 changed_paths 里是否真有未提交的文件（git status --porcelain）。
+
+    Contract:
+      Preconditions: changed_paths 为本回合写入文件路径列表；
+      Postconditions: 至少一个路径在 git 仓库内且当前未提交（含未跟踪新文件）时
+        True；不在任何仓库内、被忽略、路径不存在、或 git 调用失败时不计——
+        fail-open，核实不到就不拦（宁少拦不误拦，2026-12-23 14:31 误报 3 次的
+        来源：忽略目录里的证据文件与已在别的仓提交的文档也被强制提交）。
+    """
+    import subprocess
+    from pathlib import Path
+
+    for raw in changed_paths:
+        try:
+            path = Path(raw).resolve()
+            if not path.exists():
+                continue
+            root = subprocess.run(
+                ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if root.returncode != 0:
+                continue  # 不在仓库内
+            status = subprocess.run(
+                ["git", "-C", root.stdout.strip(), "status", "--porcelain", "--", str(path)],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if status.returncode == 0 and status.stdout.strip():
+                return True
+        except Exception:
+            logger.warning(
+                "finish_guard: 核实未提交状态失败（%s），不计入", raw, exc_info=True,
+            )
+    return False
+
+
 def _declared_continue_nudge(attempt: int) -> dict:
     """Contract: Postconditions: 返回「请示式/宣言式/推迟式收尾」的强制续跑指令。
 
@@ -1024,7 +1061,23 @@ def _declared_continue_nudge(attempt: int) -> dict:
     }
 
 
+# 续跑提示的统一尾注（2026-12-23 会话 d0058172 实测）：门禁打回后模型常只发一段
+# 「XX改好了/其余内容不变」的差异说明，完整结论被顶到上面，用户要往上翻。
+_REWRITE_FULL_SUFFIX = (
+    " 重写收尾时：把修正合并进完整的最终结论，整条重写作为本回合的最后一条回复，"
+    "让用户最后一屏读到的就是完整结论；不要只发一段差异说明。"
+)
+
+
 def _on_pre_verify(**kwargs) -> dict:
+    """Contract: 统一出口：所有续跑提示携带「整条重写完整结论」的要求。"""
+    result = _on_pre_verify_impl(**kwargs)
+    if result.get("action") == "continue" and "整条重写" not in result.get("message", ""):
+        result["message"] += _REWRITE_FULL_SUFFIX
+    return result
+
+
+def _on_pre_verify_impl(**kwargs) -> dict:
     """Contract: Preconditions: 回合以文本收尾（核心侧 changed_paths 可为空
     ——零写入回合经本回调的 pre_verify_zero_edit 声明同样咨询，
     见 turn_stop_gates._pre_verify_nudge 与 hermes_cli.plugins.
@@ -1219,8 +1272,14 @@ def _on_pre_verify(**kwargs) -> dict:
     stop_nudge = _stop_legitimacy_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
     if stop_nudge:
         return stop_nudge
-    # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾
-    if code_changed and not _has_commit_evidence(final_response):
+    # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾。
+    # 打回前先核 git 实况：改动全在忽略目录、仓库外、或本回合内已提交时不打回
+    # （2026-12-23 14:31 实测连打 3 次，模型只能回一条「没有未提交的改动」占屏）。
+    if (
+        code_changed
+        and not _has_commit_evidence(final_response)
+        and _has_uncommitted_changes(changed_paths)
+    ):
         logger.warning(
             "finish_guard: pre_verify 检测到代码改动无 commit 证据"
             "（%d 个文件，attempt=%d），强制先提交", len(changed_paths), attempt
