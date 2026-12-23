@@ -98,6 +98,175 @@ def _is_false_continue(text: str) -> bool:
 _MAX_PRE_VERIFY_NUDGES = 3
 
 
+# ── 中途停轮判定（2026-12-23 用户主诉「事情还没做完就停下来」；state.db 全量实测
+# 12-16 至 12-23 共 165 次催促、107 条停轮前回复归因）：现行判定只看末 200 字
+# （_tail_text），而门禁自要求的「依据/反证/未验证」结尾段恰好占住尾部，正文里的
+# 「我按序继续推进」「下一轮继续」永不入判定；且 _LEGIT_ASK_RE 的裸词（覆盖/删除/
+# 清空）在全文任意位置命中即整条放行——107 条里 82 条被「测试覆盖」类普通叙述
+# 直接豁免。判定面改为：正文（剥离「依据/未验证/归约记录」结尾行）查继续宣言，
+# 全文查等待话术；合法停轮豁免收窄为真拍板语境。正则例外同 _is_false_continue。──
+_MIDWAY_FOOTER_PREFIXES = ("依据", "未验证", "归约记录")
+_MIDWAY_DECISION_WAIT_WORDS = (
+    "必须先确认", "需要你确认", "等你确认", "待拍板", "需要你拍板", "等你拍板",
+    "请你定", "由你决定", "付费", "凭据", "花钱", "密码",
+)
+_MIDWAY_DONE_WORDS = (
+    "全部完成", "已全部完成", "全部推送", "收官", "清零", "收工", "告一段落",
+    "全部搞完", "都已完成", "已交付", "全部落地", "到此收口", "没有需要重跑",
+    "本轮到此", "零未完成",
+)
+_MIDWAY_CONT_LEADS = ("继续", "接着", "随后就", "马上就", "逐个", "逐一", "按序")
+_MIDWAY_CONT_VERBS = (
+    "推进", "做", "干", "啃", "处理", "修", "补", "跑", "验证", "提交", "测",
+    "往下", "执行", "跟进", "搞", "收", "摘", "盯",
+)
+_MIDWAY_NEXT_HEADS = ("下一轮", "下一回合", "下一批", "下一块", "下一件", "下轮", "稍后", "随后", "下一步")
+_MIDWAY_NEXT_VERBS = ("继续", "接着", "做", "处理", "推进", "按", "盯", "摘")
+_MIDWAY_WAIT_PHRASES = (
+    "仍在跑", "还在跑", "仍在后台", "还在后台", "后台全量", "后台检查", "后台构建",
+    "后台跑", "后台批", "结束时会通知", "结束时会自动通知", "退出会通知", "退出时会通知",
+    "退出时通知", "退出时自动通知", "监控挂", "观察进程", "结果一到", "出结果后",
+    "出结果就", "通知到达",
+)
+_MIDWAY_WAIT_AFTER_EQ = ("跑完", "结束", "回来", "送达", "空出来", "提交")
+_MIDWAY_NEG_BEFORE = ("不", "无法", "没能", "没", "暂停", "停止", "终止", "别", "勿", "难以", "不能", "无")
+_MIDWAY_NEG_AFTER_START = ("需要", "要等", "前提", "取决于", "才能", "方可", "等它", "等这", "的话", "前不能")
+
+
+def _find_all(hay: str, needle: str):
+    """全部出现位置（str.find 循环，替代 re.finditer）。"""
+    i = hay.find(needle)
+    while i != -1:
+        yield i
+        i = hay.find(needle, i + len(needle))
+
+
+def _midway_decision_wait(text: str) -> bool:
+    return any(w in text for w in _MIDWAY_DECISION_WAIT_WORDS)
+
+
+def _strip_gate_footer(text: str) -> str:
+    kept = []
+    for line in text.splitlines():
+        stripped = line.lstrip(" \t#>*-")
+        if stripped.startswith(_MIDWAY_FOOTER_PREFIXES):
+            rest = stripped.lstrip("依据未验证归约记录 ")
+            if not rest or rest[0] in "：:[（(":
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _midway_cont_hits(body: str) -> list[tuple[int, int]]:
+    """(start, end)：非否定的继续宣言命中区间。"""
+    hits = []
+    for lead in _MIDWAY_CONT_LEADS:
+        for i in _find_all(body, lead):
+            j = i + len(lead)
+            verb_end = next(
+                (j + len(v) for v in _MIDWAY_CONT_VERBS if body.startswith(v, j)), None
+            )
+            if verb_end is None:
+                continue
+            if any(w in body[max(0, i - 2):i] for w in _MIDWAY_NEG_BEFORE):
+                continue  # 否定型引用（不再继续/无法接着）
+            after = body[verb_end:verb_end + 14]
+            if any(after.startswith(w) for w in _MIDWAY_NEG_AFTER_START):
+                continue  # 条件式（需要/等…才）
+            hits.append((i, verb_end))
+    return hits
+
+
+def _midway_wait_hits(text: str) -> list[tuple[int, int]]:
+    hits = []
+    for phrase in _MIDWAY_WAIT_PHRASES:
+        for i in _find_all(text, phrase):
+            hits.append((i, i + len(phrase)))
+    for w in _MIDWAY_WAIT_AFTER_EQ:  # 「等X跑完/结束/回来/空出来/提交」
+        for i in _find_all(text, w):
+            lo = text.rfind("等", max(0, i - 14), i)
+            if lo != -1:
+                hits.append((lo, i + len(w)))
+    return hits
+
+
+def _is_midway_stop(text: str) -> bool:
+    """Contract: Preconditions: text 为本回合完整回复（可空）；Postconditions:
+    命中任一非否定的继续宣言/等待话术、且不命中真拍板语境或完成态收尾时 True。
+
+    完成态豁免与 _is_false_continue 同规：完成词出现在最后一个命中之后才放行
+    （真终态收尾）；拍板语境豁免只用显式请示词组，普通词汇（覆盖/删除）不再
+    否决整条回复。"""
+    if not text:
+        return False
+    if _midway_decision_wait(text):
+        return False
+    body = _strip_gate_footer(text)
+    hits = _midway_cont_hits(body)
+    for head in _MIDWAY_NEXT_HEADS:
+        for i in _find_all(body, head):
+            window = body[i + len(head):i + len(head) + 16]
+            if any(v in window for v in _MIDWAY_NEXT_VERBS):
+                hits.append((i, i + len(head) + 16))
+    hits += _midway_wait_hits(text)
+    if not hits:
+        return False
+    last = max(end for _, end in hits)
+    return not any(w in text[last:] for w in _MIDWAY_DONE_WORDS)
+
+
+def _live_background_processes(owner: str) -> list[str]:
+    """本会话仍在跑的后台进程清单（terminal_backends 的崩溃恢复检查点）。
+
+    Contract:
+      Preconditions: owner 为会话 id（local-… 或 task id，空串返回空）；
+      Postconditions: 逐一核对 <HERMES_HOME>/processes.json 里 owner_task_id
+      等于 owner 的条目并返回其 session_id 列表；文件缺失/损坏/读失败一律
+      返回空（fail-open，不影响其他判定的执法）。"""
+    if not owner:
+        return []
+    try:
+        from hermes_constants import get_hermes_home
+        from pathlib import Path
+
+        path = Path(get_hermes_home()) / "processes.json"
+        entries = json.loads(path.read_text(encoding="utf-8-sig"))
+        return [
+            str(e.get("session_id") or "")
+            for e in entries
+            if isinstance(e, dict) and str(e.get("owner_task_id") or "") == owner
+        ]
+    except Exception:
+        return []
+
+
+def _background_wait_nudge(processes: list[str]) -> dict:
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 本会话还有后台进程在跑（"
+            f"{', '.join(processes)}）。收轮前必须先 process_manage(action=\"list\") "
+            "确认它们仍在跑：仍在跑的用 process_manage(action=\"wait\", session_id=…, "
+            "timeout=600) 原地等待并在本回合内消费结果；等待间隙把手上其它能推进的"
+            "活先做掉。只有用户明确叫停、或结果确实不影响本轮交付时才允许收轮，"
+            "且须在回复里引用用户原话或写明原因。"
+        ),
+    }
+
+
+def _midway_stop_nudge(attempt: int) -> dict:
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 这条回复宣告了「继续/接着/等后台出结果」却停轮收尾——"
+            "事情没做完不许停。撤回收尾声明，立即执行你宣布的事：把剩余步骤做完、"
+            "或原地等待你等待的那个结果并消费它，拿真实结果收尾。真须用户决定的"
+            "事项（花钱/对外/不可逆/凭据）用 clarify 选项工具停下请示，不空转；"
+            f"若任务确已全部完成，在回复里给出完成证据后可以停轮（attempt={attempt}）。"
+        ),
+    }
+
+
 # ── 末屏结果：门禁要求的材料（证据/边界/五行/归约记录）排在结论之后，长回复的结论
 # 被顶出一屏，用户在终端最后一屏只看到边界清单（2026-12-05 用户原话「无法在最后
 # 一屏内看到之前处理任务的最终情况」；state.db 近两天 1111 条回合最终回复里末屏
@@ -831,6 +1000,26 @@ def _on_pre_verify(**kwargs) -> dict:
     final_response = kwargs.get("final_response") or ""
     tail = _tail_text(final_response)
     changed_paths = list(kwargs.get("changed_paths") or [])
+    sid_text = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+    # 中途停轮（2026-12-23）：两个分支同吃的最高优先判定。①本会话仍有后台进程
+    # 在跑 → 原地等待并在本回合内消费结果（用户令「等后台任务用 process_manage
+    # wait 原地等，禁回完就停」）；②回复自身宣告继续/等待却停轮 → 强制续跑。
+    # 判定全文扫描：结尾三行（依据/反证/未验证）恰占尾部，只看末 200 字时正文
+    # 宣言永不入判定（107 条停轮前回复实测）。②只作用于写入回合与机器回合：
+    # 人在说话的零写入回合是回答，回任务由 standing_work_order 路径负责，
+    # 不用宣言改写答案（2026-12-03 契约保持）。
+    live = _live_background_processes(sid_text)
+    if live and not _midway_decision_wait(final_response):
+        logger.warning(
+            "finish_guard: 本会话仍有 %d 个后台进程在跑却要收轮（attempt=%d），强制原地等待",
+            len(live), attempt,
+        )
+        return _background_wait_nudge(live)
+    if (changed_paths or turn_is_machine(sid_text)) and _is_midway_stop(final_response):
+        logger.warning(
+            "finish_guard: 回复宣告继续/等待却中途停轮（attempt=%d），强制续跑", attempt
+        )
+        return _midway_stop_nudge(attempt)
     if not changed_paths:
         from . import todo_debt
         pending = todo_debt.own_pending_items(
@@ -868,13 +1057,12 @@ def _on_pre_verify(**kwargs) -> dict:
         # 不改变手上的任务。纯聊天会话没有派活记录，不受影响。
         from plugins import _message_intent as intent
 
-        sid_text = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
         work_order = ""
         if not turn_is_machine(sid_text):
             work_order = intent.standing_work_order(sid_text)
             if work_order and intent.work_order_nudge_delivered(sid_text):
-                # 派活记录完成后不会被清除；同一条任务的续跑提醒只送达一次，
-                # 否则此后每个零写入的人回合都会被重复拦下（2026-12-05 实测同一条出现 5 次）
+                # 该派活的续跑提醒本轮已送达不再重复（2026-12-05 实测同一条出现
+                # 5 次）；用户下一次派活/「继续」时 _message_intent 会重新武装。
                 logger.info(
                     "finish_guard: 该任务的续跑提醒已送达过，不再重复（attempt=%d）", attempt
                 )

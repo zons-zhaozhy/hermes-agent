@@ -39,7 +39,7 @@ def test_machine_turn_zero_edit_declared_continue_is_caught():
             attempt=0, session_id=sid, final_response=close, changed_paths=[]
         )
         assert out.get("action") == "continue", close  # 期望: 机器回合宣布继续却停轮被拦
-        assert "宣言式" in out.get("message", "")  # 期望: 消息点名形态
+        assert "事情没做完" in out.get("message", "")  # 期望: 消息点名中途停轮
 
 
 def test_human_turn_zero_edit_answer_is_not_rewritten():

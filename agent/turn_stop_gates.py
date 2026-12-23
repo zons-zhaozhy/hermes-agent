@@ -143,6 +143,24 @@ def _append_interim_answer(agent, final_msg, messages, conversation_history, flu
         logger.debug(flush_fail_msg, exc_info=True)
 
 
+def _pre_verify_attempt(agent: Any) -> int:
+    """Read the pre_verify nudge budget, resetting it when the model has been productive.
+
+    A stop that follows real work (the model-call counter advanced since the last nudge) does
+    not consume the anti-loop budget: the cap only bounds *consecutive unproductive* nudges,
+    so a long task is not released mid-way after three productive continuations.
+
+    Contract:
+      Postconditions: returns the effective attempt count; stores ``_pre_verify_nudge_api_calls``
+        as the current ``_api_call_count`` (next comparison sees only calls made after this stop);
+        never raises (getattr defaults).
+    """
+    if getattr(agent, "_api_call_count", 0) > getattr(agent, "_pre_verify_nudge_api_calls", 0):
+        agent._pre_verify_nudges = 0
+    agent._pre_verify_nudge_api_calls = getattr(agent, "_api_call_count", 0)
+    return getattr(agent, "_pre_verify_nudges", 0)
+
+
 def apply_stop_gates(
     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
     conversation_history: Any, pending_verification_response: Any,
@@ -216,7 +234,7 @@ def apply_stop_gates(
         logger.debug("verification stop-loop nudge issued (attempt %d)", agent._verification_stop_nudges)
         return verdict
 
-    _attempt = getattr(agent, "_pre_verify_nudges", 0)
+    _attempt = _pre_verify_attempt(agent)
     _verify_nudge2 = _pre_verify_nudge(agent, final_response, _attempt)
     if _verify_nudge2:
         agent._pre_verify_nudges = _attempt + 1

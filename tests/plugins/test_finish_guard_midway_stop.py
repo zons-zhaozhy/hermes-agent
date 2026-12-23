@@ -1,0 +1,132 @@
+"""finish_guard 中途停轮判定回归测试。
+
+事故形态（2026-12-23 用户主诉「hermes 总是事情还没做完就停下来了」；state.db 全量
+实测 12-16 至 12-23 共 165 次催促、26 个会话，107 条停轮前回复归因）：
+  ① 判定只看末 200 字（_tail_text），而门禁自要求的「依据/反证/未验证」结尾段
+     占 200-500 字，正文里的「我按序继续推进」「下一轮继续」永不入判定；
+  ② _LEGIT_ASK_RE 的裸词（覆盖/删除/清空）在全文任意位置命中即整条放行，
+     107 条停轮前回复里 82 条被「测试覆盖/附件删除」类普通叙述直接豁免；
+  ③ 手上任务（standing_work_order）续跑提醒只送达一次且仅零写入回合生效，
+     用户每次「继续」只买到一次强制续跑。
+
+本文件锁五件事：T1 正文宣言命中（含结尾段剥离）、T2 裸词豁免不再否决、
+T3 完成声明/真拍板豁免不误伤、T4 等待后台话术命中、T5 活进程清单读取与
+pre_verify 通道接入、T6 同一条派活的续跑提醒在用户再次派活时重新武装。
+"""
+
+from __future__ import annotations
+
+import json
+
+from plugins import _message_intent as intent
+from plugins import finish_guard as fg
+
+_FOOTER = "\n依据：实测见 scripts。\n反证：重跑回归脚本。\n未验证：无"
+
+
+def test_body_declaration_with_footer_caught() -> None:
+    """T1：宣言在正文、结尾三行占住尾部 → 必须命中（现行只看末 200 字的缺口）。"""
+    text = "剩余两项：导出与初始化编排，逐张表定列。" + "补充说明。\n" * 30
+    text += "我按序继续推进。" + _FOOTER
+    assert fg._is_midway_stop(text) is True  # 期望: 正文宣言被拦
+
+
+def test_coverage_word_no_longer_vetoes() -> None:
+    """T2：「测试覆盖」里的覆盖不得再把整条回复豁免掉（82/107 的最大单一漏洞）。"""
+    text = "本批用例测试覆盖 82%。剩余两处缺陷我接着修完。" + _FOOTER
+    assert fg._is_midway_stop(text) is True  # 期望: 普通叙述词不再豁免
+
+
+def test_done_and_decision_wait_exempt() -> None:
+    """T3：完成声明与真拍板语境（必须先确认）仍放行。"""
+    assert fg._is_midway_stop("三个目标全部完成，已全部推送。" + _FOOTER) is False
+    assert fg._is_midway_stop(
+        "必须先确认：是否删除生产表？方案A/B与默认动作如下…" + _FOOTER
+    ) is False
+    assert fg._is_midway_stop("这个函数做分页，参数是页号。") is False
+
+
+def test_waiting_language_caught() -> None:
+    """T4：等后台/等他会话的话术命中（用户令：等后台任务原地等，禁回完就停）。"""
+    assert fg._is_midway_stop("全量检查还在后台跑，出结果我就汇总收尾并提交。") is True
+    assert fg._is_midway_stop("构建被别的会话占着，等它结束后我再动。" + _FOOTER) is True
+
+
+def test_live_background_processes_reads_checkpoint(tmp_path, monkeypatch) -> None:
+    """T5：从 HERMES_HOME/processes.json 读本会话仍在跑的后台进程清单。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    tmp_path.joinpath("processes.json").write_text(
+        json.dumps([
+            {"session_id": "ps_live", "owner_task_id": "s_midway", "started_at": 1},
+            {"session_id": "ps_other", "owner_task_id": "s_else", "started_at": 1},
+        ]),
+        encoding="utf-8",
+    )
+    assert fg._live_background_processes("s_midway") == ["ps_live"]  # 期望: 只认本会话的
+    assert fg._live_background_processes("s_none") == []
+    tmp_path.joinpath("processes.json").unlink()
+    assert fg._live_background_processes("s_midway") == []  # 期望: 读失败 fail-open
+
+
+def test_pre_verify_nudges_when_live_process_running(tmp_path, monkeypatch) -> None:
+    """T5：写入回合收尾时本会话仍有后台进程在跑 → 强制续跑原地等。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    tmp_path.joinpath("processes.json").write_text(
+        json.dumps([{"session_id": "ps_live", "owner_task_id": "s_mw2"}]),
+        encoding="utf-8",
+    )
+    r = fg._on_pre_verify(
+        session_id="s_mw2",
+        attempt=0,
+        changed_paths=["some/file.py"],
+        final_response="阶段汇报：清单已梳理。" + _FOOTER,
+    )
+    assert r.get("action") == "continue"  # 期望: 有活进程必拦
+    assert "process_manage" in r.get("message", "")
+
+
+def test_pre_verify_midway_write_branch(tmp_path, monkeypatch) -> None:
+    """T5：写入回合 + 正文继续宣言（无活进程）→ 强制续跑。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    r = fg._on_pre_verify(
+        session_id="s_mw3",
+        attempt=0,
+        changed_paths=["some/file.py"],
+        final_response="测试覆盖 82%。剩余两处我接着修完。" + _FOOTER,
+    )
+    assert r.get("action") == "continue"  # 期望: 宣言在正文也要拦
+
+
+def test_pre_verify_attempt_cap_holds_for_midway(tmp_path, monkeypatch) -> None:
+    """T5：attempt 上限对中途停轮判定同样生效（防死循环预算不豁免）。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    r = fg._on_pre_verify(
+        session_id="s_mw4",
+        attempt=fg._MAX_PRE_VERIFY_NUDGES,
+        changed_paths=["some/file.py"],
+        final_response="剩余两处我接着修完。" + _FOOTER,
+    )
+    assert r.get("action") != "continue"  # 期望: 超上限放行
+
+
+def test_work_order_nudge_re_arms_on_new_dispatch(tmp_path, monkeypatch) -> None:
+    """T6：同一派活的提醒送达后，用户再发「继续」必须重新武装，而不是只买一次。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sid = "s_mw5"
+    intent.record_turn_intent(sid, "把导出脚本修复并提交")
+    first = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=[],
+        final_response="是的，那个函数在 utils.py 里。",
+    )
+    assert first.get("action") == "continue"  # 期望: 插话答完不放走
+    second = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=[],
+        final_response="是的，那个函数在 utils.py 里。",
+    )
+    assert second.get("action") != "continue"  # 期望: 同轮不重复纠缠
+    intent.record_turn_intent(sid, "继续")
+    third = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=[],
+        final_response="好的，函数位置如上。",
+    )
+    assert third.get("action") == "continue"  # 期望: 用户再次派活后重新拦

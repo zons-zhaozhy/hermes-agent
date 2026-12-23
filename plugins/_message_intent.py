@@ -103,6 +103,10 @@ def record_turn_intent(session_id: str, message: str) -> None:
         state["turn_is_engineering"] = engineering
         if engineering:
             state["standing_work_order"] = text
+            # 用户的每次派活（含重复发「继续」）都重新武装续跑提醒：旧机制按任务
+            # 文本去重，同一句「继续」只买到一次强制续跑，之后每次停轮都要用户
+            # 再催（2026-12-23 实测 165 次催促的主要来源之一）。
+            state.pop("work_order_nudged", None)
     except Exception:  # 状态写不进去时下游闸门按「工程话题」照常执法
         logger.warning("record_turn_intent: could not store turn intent", exc_info=True)
 
