@@ -139,6 +139,10 @@ _MIDWAY_WAIT_PHRASES = (
 _MIDWAY_WAIT_AFTER_EQ = ("跑完", "结束", "回来", "送达", "空出来", "提交")
 _MIDWAY_NEG_BEFORE = ("不", "无法", "没能", "没", "暂停", "停止", "终止", "别", "勿", "难以", "不能", "无")
 _MIDWAY_NEG_AFTER_START = ("需要", "要等", "前提", "取决于", "才能", "方可", "等它", "等这", "的话", "前不能")
+# 回复自述「还有没做完的事」的话术。现有判定只认「继续/下一步」宣言，而停轮前回复
+# 常常只在正文或结尾段写一句「第 2 项还没开始」「还没完成的：六条」就收尾
+# （2026-12-23 13:49 / 14:00 实测，用户各催一次「继续」）。
+_UNDONE_WORK_WORDS = ("还没完成", "还没完", "尚未完成", "还没开始", "没做完", "未完成")
 
 
 def _find_all(hay: str, needle: str):
@@ -221,6 +225,27 @@ def _is_midway_stop(text: str) -> bool:
         return False
     last = max(end for _, end in hits)
     return not any(w in text[last:] for w in _MIDWAY_DONE_WORDS)
+
+
+def _declares_undone_work(text: str) -> bool:
+    """Contract: Preconditions: text 为本回合完整回复（可空）；Postconditions:
+    回复自己写明还有没做完/没开始的事、且不在请用户拍板时 True。"""
+    if not text or _midway_decision_wait(text):
+        return False
+    return any(w in text for w in _UNDONE_WORK_WORDS)
+
+
+def _undone_work_nudge(attempt: int) -> dict:
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 这条回复自己写明还有事情没做完（「还没完成／还没开始」），"
+            "却就此停轮。逐件处理你列出的未完成项：现在能做的接着做；确实做不了的，"
+            "写明卡在哪（等谁、等什么，或属于花钱/对外/不可逆/凭据哪一类），需要用户"
+            "定的用 clarify 选项工具问。全部做完、或每一件都写明了卡点之后才可以停轮"
+            f"（attempt={attempt}）。"
+        ),
+    }
 
 
 def _live_background_processes(owner: str) -> list[str]:
@@ -1046,6 +1071,21 @@ def _on_pre_verify(**kwargs) -> dict:
             "finish_guard: 回复宣告继续/等待却中途停轮（attempt=%d），强制续跑", attempt
         )
         return _midway_stop_nudge(attempt)
+    # 回复自述没做完（2026-12-23）：写入回合与回答提问的回合共用。回答提问的零写入回合
+    # 不因宣言被改写（2026-12-03 契约保持），但「还有哪些没完成」的回答列着自己该做的活
+    # 而停轮同样是放走的停轮。只对有手上任务的会话执法，每个派活提醒一次。
+    from plugins import _message_intent as _intent_mod
+
+    if (
+        _declares_undone_work(final_response)
+        and (changed_paths or _intent_mod.standing_work_order(sid_text))
+        and not _intent_mod.undone_nudge_delivered(sid_text)
+    ):
+        logger.warning(
+            "finish_guard: 回复自述还有没做完的事却停轮（attempt=%d），强制续跑", attempt,
+        )
+        _intent_mod.mark_undone_nudged(sid_text)
+        return _undone_work_nudge(attempt)
     if not changed_paths:
         from . import todo_debt
         pending = todo_debt.own_pending_items(

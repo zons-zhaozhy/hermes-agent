@@ -130,3 +130,87 @@ def test_work_order_nudge_re_arms_on_new_dispatch(tmp_path, monkeypatch) -> None
         final_response="好的，函数位置如上。",
     )
     assert third.get("action") == "continue"  # 期望: 用户再次派活后重新拦
+
+
+# 实测原话（2026-12-23 网关重启后 90 分钟，用户催「继续」「能推进的要继续啊」前的回复）：
+# 回复没有任何「继续/下一步」宣言，只在正文或结尾段里自己写明「还没完成」「还没开始」，
+# 写入回合与回答提问的回合都被放走。新规则：有手上任务的会话，回复自述没做完就必须续跑。
+_UNDONE_WRITE_CLOSE = (
+    "当前代码上的验证通过了：4 passed，退出码 0。代码和用例都已提交并推送。\n\n"
+    "---\n\n依据：pytest 原始输出。\n"
+    "反证：删掉那一行再跑同一条命令，用例应失败。\n"
+    "未验证：方案第一步第 2 项（入参校验的提交前拦截）还没开始。"
+)
+_UNDONE_ANSWER_CLOSE = (
+    "这一轮做的是一件事：缺陷清零。已提交并推送。\n\n还没完成的\n\n"
+    "- 行内环境上的事务行为没验过。\n- 页面提示文字没有在浏览器里实测。\n\n"
+    "依据：以上数字来自本轮工具输出。反证：跑门禁脚本。未验证：行内环境、页面实测。"
+)
+
+
+def test_write_turn_declaring_undone_work_is_caught(tmp_path, monkeypatch) -> None:
+    """T7a：写入回合，结尾段里写「还没开始」→ 强制续跑。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sid = "s_undone1"
+    intent.record_turn_intent(sid, "持续推进方案第一步")  # 不被认成派活：写入回合不依赖派活记录
+    r = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=["tools/scan.py"],
+        final_response=_UNDONE_WRITE_CLOSE,
+    )
+    assert r.get("action") == "continue"  # 期望: 自述没做完的收尾被拦
+    assert "没做完" in r.get("message", "")  # 期望: 消息点名自述未完成
+
+
+def test_answer_turn_listing_undone_work_resumes_in_working_session(tmp_path, monkeypatch) -> None:
+    """T7b：回答「还有哪些没完成」的回合，会话有手上任务且插话提醒已用过 → 仍强制续跑。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sid = "s_undone2"
+    intent.record_turn_intent(sid, "接手会话并持续推进")
+    intent.record_turn_intent(sid, "继续")
+    intent.record_turn_intent(sid, "你都做了些啥，还有哪些没完成的？")
+    intent.mark_work_order_nudged(sid)
+    r = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=[], final_response=_UNDONE_ANSWER_CLOSE,
+    )
+    assert r.get("action") == "continue"  # 期望: 列了 6 条没做完的活不许停
+
+
+def test_undone_nudge_once_per_work_order(tmp_path, monkeypatch) -> None:
+    """T7c：同一个派活只提醒一次；用户再发「继续」后重新武装。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sid = "s_undone3"
+    intent.record_turn_intent(sid, "持续推进方案第一步")
+    intent.record_turn_intent(sid, "继续")
+    for _ in range(2):
+        first = fg._on_pre_verify(
+            session_id=sid, attempt=0, changed_paths=["a.py"],
+            final_response=_UNDONE_WRITE_CLOSE,
+        )
+    assert first.get("action") == "continue"  # 期望: 首次拦下
+    second = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=["a.py"], final_response=_UNDONE_WRITE_CLOSE,
+    )
+    assert "没做完" not in second.get("message", "")  # 期望: 同一派活不重复纠缠
+    intent.record_turn_intent(sid, "继续")
+    third = fg._on_pre_verify(
+        session_id=sid, attempt=0, changed_paths=[], final_response=_UNDONE_WRITE_CLOSE,
+    )
+    assert third.get("action") == "continue"  # 期望: 再次派活后重新拦
+
+
+def test_pure_qa_session_and_decision_wait_exempt(tmp_path, monkeypatch) -> None:
+    """T7d：没有手上任务的纯问答会话不拦；真请用户拍板的回复不拦。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    qa = "s_undone_qa_unrecorded"
+    r = fg._on_pre_verify(
+        session_id=qa, attempt=0, changed_paths=[],
+        final_response="文档里第 6 步管理界面的第 4 页还没完成。",
+    )
+    assert r == {}  # 期望: 纯问答会话不受影响
+    work = "s_undone_ask"
+    intent.record_turn_intent(work, "持续推进方案第一步")
+    r = fg._on_pre_verify(
+        session_id=work, attempt=0, changed_paths=["a.py"],
+        final_response="必须先确认：是否重出一次带入包（约 2G）？另有一项还没完成，等你定后一起做。",
+    )
+    assert "没做完" not in r.get("message", "")  # 期望: 真拍板不走这条规则

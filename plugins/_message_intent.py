@@ -107,6 +107,7 @@ def record_turn_intent(session_id: str, message: str) -> None:
             # 文本去重，同一句「继续」只买到一次强制续跑，之后每次停轮都要用户
             # 再催（2026-12-23 实测 165 次催促的主要来源之一）。
             state.pop("work_order_nudged", None)
+            state.pop("undone_work_nudged", None)
     except Exception:  # 状态写不进去时下游闸门按「工程话题」照常执法
         logger.warning("record_turn_intent: could not store turn intent", exc_info=True)
 
@@ -180,12 +181,7 @@ def work_order_nudge_delivered(session_id: str) -> bool:
         standing work order (a new work order therefore re-arms the nudge); an
         unreadable state counts as not delivered.
     """
-    try:
-        order = standing_work_order(session_id)
-        return bool(order) and _state(session_id).get("work_order_nudged") == order
-    except Exception:
-        logger.warning("work_order_nudge_delivered: could not read turn intent", exc_info=True)
-        return False
+    return _nudge_delivered(session_id, "work_order_nudged")
 
 
 def mark_work_order_nudged(session_id: str) -> None:
@@ -195,12 +191,45 @@ def mark_work_order_nudged(session_id: str) -> None:
       Postconditions: stores the current standing work order as the delivered one;
         on failure nothing is written and the miss is logged as a warning.
     """
+    _mark_nudged(session_id, "work_order_nudged")
+
+
+def undone_nudge_delivered(session_id: str) -> bool:
+    """Whether the 「回复自述没做完」 nudge for the current work order has been delivered.
+
+    Contract:
+      Postconditions: same per-work-order semantics as ``work_order_nudge_delivered``,
+        under its own key so one nudge does not spend the other.
+    """
+    return _nudge_delivered(session_id, "undone_work_nudged")
+
+
+def mark_undone_nudged(session_id: str) -> None:
+    """Record that the 「回复自述没做完」 nudge for the current work order has been delivered.
+
+    Contract:
+      Postconditions: stores the current standing work order under ``undone_work_nudged``;
+        on failure nothing is written and the miss is logged as a warning.
+    """
+    _mark_nudged(session_id, "undone_work_nudged")
+
+
+def _nudge_delivered(session_id: str, key: str) -> bool:
+    try:
+        order = standing_work_order(session_id)
+        return bool(order) and _state(session_id).get(key) == order
+    except Exception:
+        logger.warning("%s: could not read turn intent", key, exc_info=True)
+        return False
+
+
+def _mark_nudged(session_id: str, key: str) -> None:
     try:
         order = standing_work_order(session_id)
         if order:
-            _state(session_id)["work_order_nudged"] = order
+            _state(session_id)[key] = order
     except Exception:
-        logger.warning("mark_work_order_nudged: could not store turn intent", exc_info=True)
+        logger.warning("%s: could not store turn intent", key, exc_info=True)
 
 
 def turn_is_machine(session_id: str) -> bool:
