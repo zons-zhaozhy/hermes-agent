@@ -110,7 +110,7 @@ def test_pre_verify_attempt_cap_holds_for_midway(tmp_path, monkeypatch) -> None:
 
 
 def test_work_order_nudge_re_arms_on_new_dispatch(tmp_path, monkeypatch) -> None:
-    """T6：同一派活的提醒送达后，用户再发「继续」必须重新武装，而不是只买一次。"""
+    """T6：同一派活停轮，连续返回 continue（不再「只提醒一次」），直到 attempt 上限。"""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     sid = "s_mw5"
     intent.record_turn_intent(sid, "把导出脚本修复并提交")
@@ -120,10 +120,10 @@ def test_work_order_nudge_re_arms_on_new_dispatch(tmp_path, monkeypatch) -> None
     )
     assert first.get("action") == "continue"  # 期望: 插话答完不放走
     second = fg._on_pre_verify(
-        session_id=sid, attempt=0, changed_paths=[],
+        session_id=sid, attempt=1, changed_paths=[],
         final_response="是的，那个函数在 utils.py 里。",
     )
-    assert second.get("action") != "continue"  # 期望: 同轮不重复纠缠
+    assert second.get("action") == "continue"  # 期望: 同一条派活第二次停轮仍续跑
     intent.record_turn_intent(sid, "继续")
     third = fg._on_pre_verify(
         session_id=sid, attempt=0, changed_paths=[],
@@ -162,17 +162,38 @@ def test_write_turn_declaring_undone_work_is_caught(tmp_path, monkeypatch) -> No
 
 
 def test_answer_turn_listing_undone_work_resumes_in_working_session(tmp_path, monkeypatch) -> None:
-    """T7b：回答「还有哪些没完成」的回合，会话有手上任务且插话提醒已用过 → 仍强制续跑。"""
+    """T7b：回答「还有哪些没完成」的回合，会话有手上任务 → 仍强制续跑。
+
+    2026-12-23 起不再有「提醒已送达就不再续跑」的标记：同一条派活未做完前，
+    每次停轮都要接上（靠 attempt 上限 3 收敛），所以这里直接断言续跑。
+    """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     sid = "s_undone2"
     intent.record_turn_intent(sid, "接手会话并持续推进")
     intent.record_turn_intent(sid, "继续")
     intent.record_turn_intent(sid, "你都做了些啥，还有哪些没完成的？")
-    intent.mark_work_order_nudged(sid)
     r = fg._on_pre_verify(
         session_id=sid, attempt=0, changed_paths=[], final_response=_UNDONE_ANSWER_CLOSE,
     )
     assert r.get("action") == "continue"  # 期望: 列了 6 条没做完的活不许停
+
+
+def test_work_order_resumes_on_every_stop_until_cap(tmp_path, monkeypatch) -> None:
+    """T7d：同一条派活连续停轮，到 attempt 上限前每次都强制续跑（不再「只提醒一次」）。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    sid = "s_work_order_repeat"
+    intent.record_turn_intent(sid, "把导出脚本修复并提交")
+    for attempt in (0, 1, 2):
+        r = fg._on_pre_verify(
+            session_id=sid, attempt=attempt, changed_paths=[],
+            final_response="剩余两处我接着修完。" + _FOOTER,
+        )
+        assert r.get("action") == "continue", f"attempt={attempt} 应当续跑"
+    capped = fg._on_pre_verify(
+        session_id=sid, attempt=3, changed_paths=[],
+        final_response="剩余两处我接着修完。" + _FOOTER,
+    )
+    assert capped.get("action") != "continue", "到上限 3 必须放行，否则无限循环"
 
 
 def test_undone_nudge_once_per_work_order(tmp_path, monkeypatch) -> None:

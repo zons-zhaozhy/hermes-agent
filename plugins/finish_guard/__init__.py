@@ -1179,19 +1179,11 @@ def _on_pre_verify_impl(**kwargs) -> dict:
         work_order = ""
         if not turn_is_machine(sid_text):
             work_order = intent.standing_work_order(sid_text)
-            if work_order and intent.work_order_nudge_delivered(sid_text):
-                # 该派活的续跑提醒本轮已送达不再重复（2026-12-05 实测同一条出现
-                # 5 次）；用户下一次派活/「继续」时 _message_intent 会重新武装。
-                logger.info(
-                    "finish_guard: 该任务的续跑提醒已送达过，不再重复（attempt=%d）", attempt
-                )
-                work_order = ""
-        if work_order:
+        if work_order and not _has_commit_evidence(final_response):
             logger.warning(
                 "finish_guard: 用户插话得到回答后停轮，但会话尚有手上任务未完"
                 "（attempt=%d），强制续跑", attempt
             )
-            intent.mark_work_order_nudged(sid_text)
             return {
                 "action": "continue",
                 "message": (

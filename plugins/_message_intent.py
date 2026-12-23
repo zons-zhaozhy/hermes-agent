@@ -170,36 +170,12 @@ def standing_work_order(session_id: str) -> str:
         return ""
 
 
-def work_order_nudge_delivered(session_id: str) -> bool:
-    """Whether the resume nudge for the *current* work order has already been delivered.
-
-    The work order is never cleared on completion, so without this mark every later
-    zero-edit human turn would be told to resume the same finished task again.
-
-    Contract:
-      Postconditions: True only when the delivered-on record equals the current
-        standing work order (a new work order therefore re-arms the nudge); an
-        unreadable state counts as not delivered.
-    """
-    return _nudge_delivered(session_id, "work_order_nudged")
-
-
-def mark_work_order_nudged(session_id: str) -> None:
-    """Record that the resume nudge for the current work order has been delivered.
-
-    Contract:
-      Postconditions: stores the current standing work order as the delivered one;
-        on failure nothing is written and the miss is logged as a warning.
-    """
-    _mark_nudged(session_id, "work_order_nudged")
-
-
 def undone_nudge_delivered(session_id: str) -> bool:
     """Whether the 「回复自述没做完」 nudge for the current work order has been delivered.
 
     Contract:
-      Postconditions: same per-work-order semantics as ``work_order_nudge_delivered``,
-        under its own key so one nudge does not spend the other.
+      Postconditions: per-work-order semantics (a new work order re-arms the nudge),
+        under its own key so one nudge does not spend another.
     """
     return _nudge_delivered(session_id, "undone_work_nudged")
 
