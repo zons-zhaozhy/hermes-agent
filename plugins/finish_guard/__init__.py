@@ -97,6 +97,14 @@ def _is_false_continue(text: str) -> bool:
 # pre_verify 单回合最多强制续跑次数（防请示/续跑死循环，量级对齐核心 max nudges）
 _MAX_PRE_VERIFY_NUDGES = 3
 
+# ReadThinkGate 交接给用户的授权请求，在回复里的转达话术。意图门禁在第一次拒绝写入时
+# 就置位「等用户授权」，而模型可以不转达请求、写一句「已处理完，下一步接着做」直接
+# 收尾——收尾检查若只见状态就放行，全部续跑判定都不会执行（2026-12-23 13:27 实测）。
+_AUTH_HANDOFF_WORDS = (
+    "必须先确认", "需要你确认", "需要用户确认", "等你确认", "待拍板", "需要你拍板",
+    "请你定", "由你决定", "授权",
+)
+
 
 # ── 中途停轮判定（2026-12-23 用户主诉「事情还没做完就停下来」；state.db 全量实测
 # 12-16 至 12-23 共 165 次催促、107 条停轮前回复归因）：现行判定只看末 200 字
@@ -263,6 +271,19 @@ def _midway_stop_nudge(attempt: int) -> dict:
             "或原地等待你等待的那个结果并消费它，拿真实结果收尾。真须用户决定的"
             "事项（花钱/对外/不可逆/凭据）用 clarify 选项工具停下请示，不空转；"
             f"若任务确已全部完成，在回复里给出完成证据后可以停轮（attempt={attempt}）。"
+        ),
+    }
+
+
+def _swallowed_auth_handoff_nudge(attempt: int) -> dict:
+    return {
+        "action": "continue",
+        "message": (
+            "[finish_guard] 意图门禁拦下了一次写入并在等用户授权，但这条回复没有把授权"
+            "请求交给用户，也没有说明那一步没有执行。二选一后继续：①需要这次写入的，"
+            "马上用 clarify 工具问用户一次，选项放「授权修改并执行」和「只读继续」；"
+            "②不需要的，在回复里如实写明哪一步被拦下没有做，并把手上不涉及写入的活"
+            f"继续做掉。禁止把被拦下的操作写成已完成（attempt={attempt}）。"
         ),
     }
 
@@ -990,17 +1011,22 @@ def _on_pre_verify(**kwargs) -> dict:
     attempt = int(kwargs.get("attempt") or 0)
     if attempt >= _MAX_PRE_VERIFY_NUDGES:
         return {}
-    if _waiting_for_read_think_authorization(
-        kwargs.get("session_id") or kwargs.get("task_id")
-    ):
-        logger.info(
-            "finish_guard: ReadThinkGate is waiting for user authorization; stopping turn",
-        )
-        return {}
     final_response = kwargs.get("final_response") or ""
+    sid_text = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
+    if _waiting_for_read_think_authorization(sid_text):
+        if any(w in final_response for w in _AUTH_HANDOFF_WORDS):
+            logger.info(
+                "finish_guard: ReadThinkGate is waiting for user authorization; stopping turn",
+            )
+            return {}
+        # 状态是「等用户授权」，回复却没把请求交给用户：这次停轮不是交接，照常拦下。
+        logger.warning(
+            "finish_guard: ReadThinkGate 在等用户授权，但回复没有转达授权请求"
+            "（attempt=%d），强制续跑", attempt,
+        )
+        return _swallowed_auth_handoff_nudge(attempt)
     tail = _tail_text(final_response)
     changed_paths = list(kwargs.get("changed_paths") or [])
-    sid_text = str(kwargs.get("session_id") or kwargs.get("task_id") or "")
     # 中途停轮（2026-12-23）：两个分支同吃的最高优先判定。①本会话仍有后台进程
     # 在跑 → 原地等待并在本回合内消费结果（用户令「等后台任务用 process_manage
     # wait 原地等，禁回完就停」）；②回复自身宣告继续/等待却停轮 → 强制续跑。
