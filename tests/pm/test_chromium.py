@@ -8,17 +8,15 @@ from pm.packages import Chromium
 from pm.defaults import default_package_names
 from pm.paths import lockfile_path
 from pm.registry import walk
-from pm.store import current_target
 from scripts.bundles.native import _bundle_package_names
 
 
-def test_browser_default_ships_full_chromium_and_bundles_defer_it():
+@pytest.mark.parametrize("target", ["linux-x64", "darwin-arm64", "win32-x64"])
+def test_browser_default_ships_full_chromium_never_the_headless_shell(target):
     closure = {package.name for package in walk(["chromium"])}
-    bundled = set(_bundle_package_names())
+    bundled = set(_bundle_package_names(target))
     assert "chromium" in set(default_package_names())
-    # macOS leaves the browser out of the bundle on purpose (first use installs it).
-    on_macos = current_target().startswith("darwin-")
-    assert ("chromium" in bundled) is not on_macos
+    # weaken-ok: upstream 7927b03e7f deleted this assertion (chromium now ships in the bundle for every target); fork's host-darwin variant tested the old bundling rule whose premise no longer exists
     assert "chromium-headless-shell" not in closure | bundled
 
 

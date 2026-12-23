@@ -65,6 +65,19 @@ class GoalStatusMixin:
     def is_active(self) -> bool:
         return self._state is not None and self._state.status == "active"
 
+    def awaiting_user(self) -> bool:
+        """Paused by a needs-user verdict whose blocker checks are not used up (those resume by themselves)."""
+        from hermes_cli.goals.manager import NEEDS_USER_PAUSE_PREFIX  # late: manager imports this mixin
+        s = self._state
+        return s is not None and s.status == "paused" and (s.paused_reason or "").startswith(NEEDS_USER_PAUSE_PREFIX)
+
+    def judges_after_turn(self) -> bool:
+        """Every surface's post-turn hook runs ``evaluate_after_turn`` when this holds."""
+        return self.is_active() or self.awaiting_user()
+
+    def blocker_check_due(self) -> bool:
+        return self.awaiting_user() and 0 < getattr(self._state, "next_blocker_check_at", 0.0) <= time.time()
+
     def has_goal(self) -> bool:
         return self._state is not None and self._state.status in {"active", "paused"}
 
@@ -79,8 +92,13 @@ class GoalStatusMixin:
         if s.status == "active":
             return self._active_status_line(s, meta)
         if s.status == "paused":
+            from hermes_cli.goals.manager import GOAL_RESUME_HINT, NEEDS_USER_HINT, NEEDS_USER_PAUSE_PREFIX
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            return f"⏸ Goal (paused, {meta}{extra}): {s.goal}"
+            if self.awaiting_user():
+                return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
+            # Nothing else restarts this pause: name the way out ahead of the (often long,
+            # width-truncated) reason, or a judge pause reads as permanent.
+            return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"
         return f"Goal ({s.status}, {meta}): {s.goal}"

@@ -61,6 +61,7 @@ async def test_failed_hot_serve_retires_session_and_bot_recovery_tasks(monkeypat
         retiring=False,
         waiters={},
         native_waiters=set(),
+        admission_raw={},
         hosted_room_service=None,
     )
 

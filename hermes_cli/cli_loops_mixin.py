@@ -753,6 +753,13 @@ class CLILoopsMixin:
                 if refresh is not None:
                     refresh()
             state = getattr(mgr, "state", None) if mgr is not None else None
+            if state is not None and mgr.blocker_check_due():
+                # Waiting on the user: the due re-check is one short verify turn, judged after it.
+                decision = mgr.start_blocker_verify()
+                _print_decision_message(decision)
+                if (pending := getattr(self, "_pending_input", None)) is not None and decision.get("continuation_prompt"):
+                    pending.put(decision["continuation_prompt"])
+                return
             if state is None or state.status != "active":
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
@@ -890,7 +897,8 @@ class CLILoopsMixin:
         # forever (active→done/cleared) or hide a resumed goal (done→active).
         # Unconditional: either direction of drift breaks the display.
         mgr.refresh()
-        if not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if not mgr.judges_after_turn():
             return
 
         # Slash commands don't count as "real user messages": they're dispatched via
@@ -916,6 +924,11 @@ class CLILoopsMixin:
         if (getattr(self, "_last_turn_interrupted", False)
                 and _interrupt_abandons_run(self._last_turn_interrupt_reason)
                 and not self._last_turn_interrupt_message):
+            if not mgr.is_active():
+                # Already paused on the user: an interrupted reply is no blocker check, and an
+                # interrupted verify turn is a failed one (the next check is scheduled).
+                _print_decision_message(mgr.abandon_blocker_verify())
+                return
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
             except Exception as exc:
@@ -930,10 +943,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
-        if getattr(self, "_last_turn_failed", False):
-            return
-        last_response = self._last_assistant_response_text()
+        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
+            if not mgr.is_active():
+                _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
         _active_deleg = 0
         try:
@@ -950,9 +963,11 @@ class CLILoopsMixin:
         except Exception:
             _bg_procs = None
             _failed_exits = None
+        # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
             last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg,
             recent_history=list(self.conversation_history), failed_exits=_failed_exits,
+            count_reply_misses=False,
         )
         _print_decision_message(decision)
         if decision.get("should_continue"):

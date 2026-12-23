@@ -31,7 +31,7 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     # Bust the goal module's DB cache so it re-resolves HERMES_HOME each test.
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     yield home
     goals._DB_CACHE.clear()
@@ -71,7 +71,7 @@ class TestInterruptAutoPause:
         cli.conversation_history = [
             {"role": "assistant", "content": "partial"},
         ]
-        with patch("hermes_cli.goals.judge_goal"):
+        with patch("hermes_cli.goals.manager.judge_goal"):
             cli._maybe_continue_goal_after_turn()
         assert mgr.state.status == "paused"
 
@@ -93,7 +93,7 @@ class TestHealthyTurnStillRuns:
 
         # Force the judge to say "continue" without touching the network.
         with patch(
-            "hermes_cli.goals.judge_goal",
+            "hermes_cli.goals.manager.judge_goal",
             return_value=("continue", "needs more steps", False, None, False),
         ):
             cli._maybe_continue_goal_after_turn()
@@ -113,7 +113,7 @@ class TestHealthyTurnStillRuns:
         ]
 
         with patch(
-            "hermes_cli.goals.judge_goal",
+            "hermes_cli.goals.manager.judge_goal",
             return_value=("done", "goal satisfied", False, None, False),
         ):
             cli._maybe_continue_goal_after_turn()
@@ -137,7 +137,7 @@ class TestInterruptSource:
             {"role": "assistant", "content": "did some work, more to do"},
         ]
         with patch(
-            "hermes_cli.goals.judge_goal",
+            "hermes_cli.goals.manager.judge_goal",
             return_value=("continue", "needs more steps", False, None, False),
         ):
             cli._maybe_continue_goal_after_turn()
@@ -155,7 +155,7 @@ class TestInterruptSource:
         cli._last_turn_interrupt_reason = "interrupted_by_user"
         cli.conversation_history = [{"role": "assistant", "content": "partial"}]
 
-        with patch("hermes_cli.goals.judge_goal"):
+        with patch("hermes_cli.goals.manager.judge_goal"):
             cli._maybe_continue_goal_after_turn()
 
         state = mgr.state
@@ -173,7 +173,7 @@ class TestInterruptSource:
             {"role": "assistant", "content": "did some work, more to do"},
         ]
         with patch(
-            "hermes_cli.goals.judge_goal",
+            "hermes_cli.goals.manager.judge_goal",
             return_value=("continue", "needs more steps", False, None, False),
         ):
             cli._maybe_continue_goal_after_turn()
@@ -190,7 +190,7 @@ class TestInterruptSource:
         cli._last_turn_interrupt_reason = "interrupted_by_user"
         cli._last_turn_interrupt_message = None
         cli.conversation_history = [{"role": "assistant", "content": "partial"}]
-        with patch("hermes_cli.goals.judge_goal"):
+        with patch("hermes_cli.goals.manager.judge_goal"):
             cli._maybe_continue_goal_after_turn()
 
         state = mgr.state
@@ -208,7 +208,7 @@ class TestMirrorResyncOnExternalWrite:
         from hermes_cli.goals import clear_goal
         clear_goal(sid)  # out-of-band write: DB row changes, the mirror does not
         assert mgr.state is not None and mgr.state.status == "active"  # 期望: 镜像仍冻结在 active
-        with patch("hermes_cli.goals.judge_goal") as judge:
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
             cli._maybe_continue_goal_after_turn()
         assert not judge.called  # 期望: 库已 cleared，不再评估
         assert not mgr.has_goal()  # 期望: 镜像从库重读，dock 行消失
@@ -221,7 +221,7 @@ class TestMirrorResyncOnExternalWrite:
         assert other.state is not None
         other.state.status = "done"
         save_goal(mgr.session_id, other.state)  # a distinct object, like another process
-        with patch("hermes_cli.goals.judge_goal") as judge:
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
             cli._maybe_continue_goal_after_turn()
         assert not judge.called  # 期望: goal 已 done，不再评估
         assert mgr.state is not None and mgr.state.status == "done"  # 期望: 镜像同步为 done（dock 不再显示 active）
@@ -246,7 +246,7 @@ class TestMirrorResyncOnExternalWrite:
         other2.state.status = "active"  # a TUI-side /goal resume
         save_goal(mgr.session_id, other2.state)
         with patch(
-            "hermes_cli.goals.judge_goal",
+            "hermes_cli.goals.manager.judge_goal",
             return_value=("continue", "resumed", False, None, False),
         ) as judge:
             cli._maybe_continue_goal_after_turn()
@@ -311,3 +311,27 @@ class TestPostTurnHookFailureIsVisible:
         assert calls == [1]
         assert not [r for r in caplog.records if r.levelno >= _logging.ERROR]
         assert not any("goal continuation" in str(call.args[0]) for call in cprint.call_args_list)
+
+
+class TestBlockerVerifyTurnEnds:
+
+    @pytest.mark.parametrize("ending", ["interrupted", "failed", "empty"])
+    def test_a_verify_turn_that_does_not_report_is_a_failed_check_and_rearms(self, hermes_home, ending):
+        """The CLI skips judging an interrupted, failed or empty turn; for a queued blocker verify turn
+        that must still settle the check (one failed check, next one scheduled), not leave it pending."""
+        sid = f"sid-verify-{uuid.uuid4().hex}"
+        cli, mgr = _make_cli_with_goal(sid)
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in", False, None, False)):
+            mgr.evaluate_after_turn("Please sign in.")
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True
+        cli._last_turn_interrupted = ending == "interrupted"
+        cli._last_turn_failed = ending == "failed"
+        cli.conversation_history = [{"role": "assistant", "content": "" if ending == "empty" else "partial"}]
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            cli._maybe_continue_goal_after_turn()
+        judge.assert_not_called()
+        from hermes_cli.goals import GoalManager
+        state = GoalManager(session_id=sid).state
+        assert not state.blocker_verify_pending and state.blocker_checks == 1
+        assert state.next_blocker_check_at > 0 and state.paused_reason.startswith("waiting on you: ")

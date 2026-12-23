@@ -12,6 +12,7 @@ import hashlib
 import json
 from contextlib import ExitStack, suppress
 import logging
+import os
 import re
 import shutil
 import threading
@@ -22,11 +23,14 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
+from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
     get_skill_desc_limit,
+    is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
+    iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 # The module, not the name: tests repoint get_all_skills_dirs on it, and the lookup must see that.
@@ -41,6 +45,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -91,17 +96,34 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
+def _skill_target_lock_path(name: str) -> Optional[Path]:
+    """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
+    whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
+    try:
+        found = _find_skill(name)
+        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
+    except (OSError, ValueError):
+        return None
+    if real is None:
+        return None
+    digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()
+    return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
+
+
 def _skill_mutation_lock(name: str):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    from tools.skill_usage import skill_file_lock
-    return skill_file_lock(_skill_lock_path(name))
+    return _skill_mutation_locks([name])
 
 
 def _skill_mutation_locks(names):
-    """Every lock of an atomic batch, acquired in one stable path order (deadlock-free across batches)."""
-    from tools.skill_usage import skill_file_lock
+    """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
+    path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
+    batch) already holds this skill's target lock, so it is not looked up again."""
+    held = getattr(_held_locks, "paths", set())
+    name_locks = {n: _skill_lock_path(n) for n in names}
+    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
     stack = ExitStack()
-    for lock_path in sorted({_skill_lock_path(n) for n in names}):
+    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
         stack.enter_context(skill_file_lock(lock_path))
     return stack
 
@@ -223,8 +245,8 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
 
 
 def _iter_skill_dirs(root: Path):
-    from agent.skill_utils import is_excluded_skill_path
-    for skill_md in root.rglob("SKILL.md"):
+    """Skill dirs under *root* using the index's own walk so symlinked skills stay editable."""
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
         if not is_excluded_skill_path(skill_md):
             yield skill_md.parent
 
@@ -307,6 +329,12 @@ def _find_skills(names: list[str]) -> dict[str, Optional[dict[str, Any]]]:
             break
         if not skills_dir.exists():
             continue
+        is_local = False
+        if local_root is not None:
+            try:
+                is_local = skills_dir.resolve() == local_root
+            except OSError:
+                is_local = skills_dir == local_root
         for skill_dir in _iter_skill_dirs(skills_dir):
             # The two name forms are checked apart: one dir may answer a bare name by its
             # own name and a categorized one by its relative path, for two different names.
@@ -314,9 +342,18 @@ def _find_skills(names: list[str]) -> dict[str, Optional[dict[str, Any]]]:
                 found[skill_dir.name] = {"path": skill_dir}
                 pending.discard(skill_dir.name)
             if local_root is not None:
-                resolved = skill_dir.resolve()
+                # Two relative forms can answer a categorized name: relative to the skills dir
+                # being walked (local root) and relative to the resolved local root.
+                try:
+                    resolved = skill_dir.resolve()
+                except OSError:
+                    resolved = skill_dir
+                rel_candidates = []
+                if is_local:
+                    rel_candidates.append(skill_dir.relative_to(skills_dir).as_posix())
                 if resolved.is_relative_to(local_root):
-                    relative = resolved.relative_to(local_root).as_posix()  # POSIX form
+                    rel_candidates.append(resolved.relative_to(local_root).as_posix())  # POSIX form
+                for relative in rel_candidates:
                     if relative in pending:
                         found[relative] = {"path": skill_dir}
                         pending.discard(relative)
@@ -630,13 +667,13 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     content = target.read_text(encoding="utf-8-sig")
 
     # Use the same fuzzy matching engine as the file patch tool.
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
     new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
     if match_error:
         with suppress(Exception):
-            from tools.fuzzy_match import format_no_match_hint
+            from tools.builtin.files.fuzzy import format_no_match_hint
             match_error += format_no_match_hint(match_error, match_count, old_string, content)
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
     if err := _validate_content_size(new_content, label=target_label):
