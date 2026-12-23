@@ -143,19 +143,28 @@ def _append_interim_answer(agent, final_msg, messages, conversation_history, flu
         logger.debug(flush_fail_msg, exc_info=True)
 
 
-def _pre_verify_attempt(agent: Any) -> int:
-    """Read the pre_verify nudge budget, resetting it when the model has been productive.
+def _pre_verify_attempt(agent: Any, messages: Optional[list[dict[str, Any]]] = None) -> int:
+    """Read the pre_verify nudge budget, resetting it only after a tool actually ran.
 
-    A stop that follows real work (the model-call counter advanced since the last nudge) does
-    not consume the anti-loop budget: the cap only bounds *consecutive unproductive* nudges,
-    so a long task is not released mid-way after three productive continuations.
+    A stop that follows real work does not consume the anti-loop budget, so a long task is
+    not released mid-way after three productive continuations. "Real work" is a tool result
+    message after the last nudge row — NOT an advanced model-call counter: every rewrite of
+    the reply is one API call, so that signal was true after every nudge and reset the budget
+    to zero forever (6 forced continuations in 5 minutes, all ``attempt=0``, one session).
+    Rewriting the same conclusion is not work; running a tool is.
 
     Contract:
-      Postconditions: returns the effective attempt count; stores ``_pre_verify_nudge_api_calls``
-        as the current ``_api_call_count`` (next comparison sees only calls made after this stop);
-        never raises (getattr defaults).
+      Preconditions: ``messages`` is the live transcript (``None`` → no reset, budget kept).
+      Postconditions: returns the effective attempt count; stores
+        ``_pre_verify_nudge_api_calls`` as the current ``_api_call_count``; never raises.
     """
-    if getattr(agent, "_api_call_count", 0) > getattr(agent, "_pre_verify_nudge_api_calls", 0):
+    nudge_idx = -1
+    for i, msg in enumerate(messages or []):
+        if msg.get("role") == "user" and msg.get("flag"):
+            nudge_idx = i
+    if nudge_idx >= 0 and any(
+        msg.get("role") == "tool" for msg in (messages or [])[nudge_idx + 1:]
+    ):
         agent._pre_verify_nudges = 0
     agent._pre_verify_nudge_api_calls = getattr(agent, "_api_call_count", 0)
     return getattr(agent, "_pre_verify_nudges", 0)
@@ -234,7 +243,7 @@ def apply_stop_gates(
         logger.debug("verification stop-loop nudge issued (attempt %d)", agent._verification_stop_nudges)
         return verdict
 
-    _attempt = _pre_verify_attempt(agent)
+    _attempt = _pre_verify_attempt(agent, messages)
     _verify_nudge2 = _pre_verify_nudge(agent, final_response, _attempt)
     if _verify_nudge2:
         agent._pre_verify_nudges = _attempt + 1
