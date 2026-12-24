@@ -70,7 +70,11 @@ def run_checks(
         return {"action": "block", "message": hard[0]}
     body = hard + (["[顺带提醒 · 不拦这一次] 下面这些是顺带看到的，改完再继续：\n" + "\n\n".join(soft)]
                    if soft else [])
-    head = (f"[写前检查] 这一次写 '{tool_name or '?'}' 被拦下。先处理下面的拦截项；"
-            "提醒项排在后面，不构成拦截。\n\n" if hard else
-            f"[写前检查 · 提醒] 这一次写 '{tool_name or '?'}' 顺带命中 {len(soft)} 项：\n\n")
+    if not hard:
+        # 只有提醒：不给 action==block（调用方 _resolve_block_from_details 见到 block 就
+        # 真拦下这次写入），也不能只放个 message 了事（调用方只认 block/approve，其余丢弃）。
+        # 所以约定：notes 字段带回提醒正文，由聚合钩子挂进待发队列送到工具结果里。
+        return {"notes": f"[写前检查 · 提醒] 这一次写 '{tool_name or '?'}' 顺带命中 "
+                         f"{len(soft)} 项：\n\n" + "\n\n".join(body)}
+    head = f"[写前检查] 这一次写 '{tool_name or '?'}' 被拦下。先处理下面的拦截项；提醒项排在后面，不构成拦截。\n\n"
     return {"action": "block", "message": head + "\n\n".join(body)}

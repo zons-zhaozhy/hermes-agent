@@ -40,7 +40,7 @@ import importlib
 import logging
 from typing import Any, Callable, Mapping, Optional
 
-from plugins._advisory import advisory_ctx, wrap
+from plugins._advisory import _key as advisory_key, _park as advisory_park, advisory_ctx, wrap
 from plugins.guards import session_policy
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ def _register_bundled(ctx: Any, advisory_ctx: Callable[..., Any], names: tuple[s
             checks.append(wrap(fn, guard_name=name) if name in _ADVISORY_SUB_GUARDS else fn)
 
     def on_pre_tool_call(**kwargs: Any) -> Optional[dict[str, Any]]:
-        return pre_write_bundle.run_checks(
+        out = pre_write_bundle.run_checks(
             checks,
             tool_name=str(kwargs.get("tool_name") or ""),
             args=kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {},
@@ -184,6 +184,17 @@ def _register_bundled(ctx: Any, advisory_ctx: Callable[..., Any], names: tuple[s
             session_id=str(kwargs.get("session_id") or ""),
             cwd=str(kwargs.get("cwd") or ""),
         )
+        if isinstance(out, dict) and "notes" in out:
+            # 只有提醒时 run_checks 交回正文而非拦截指令：挂进待发队列，
+            # 由 transform_tool_result 那道 append_notes 送到这次工具的结果里
+            # （调用方只认 block/approve，其余返回值会被丢弃）。
+            advisory_park(
+                advisory_key(kwargs.get("tool_name"), kwargs.get("args"),
+                             kwargs.get("tool_call_id"), kwargs.get("session_id")),
+                str(out["notes"]),
+            )
+            return None
+        return out
 
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     logger.info("guards: %s 合并为一道 pre_tool_call 钩子（%d 道）", label, len(checks))

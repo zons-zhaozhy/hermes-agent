@@ -323,7 +323,7 @@ def _pre_callbacks(ctx: _SuiteCtx, module_prefix: str):
     return [cb for event, cb in ctx.hooks if event == "pre_tool_call" and getattr(cb, "__module__", "").startswith(module_prefix)]
 
 
-def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_vetoing() -> None:
+def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_vetoing(monkeypatch) -> None:
     """Through the real registration path: habit checks never veto; scope/DB gates stay unwrapped."""
     # weaken-ok: 期望集合补 write_run_split——4882fe1433 新增该子护栏且刻意不列入 _ADVISORY_SUB_GUARDS（语法没过的文件不准跑，须否决），测试期望当时未同步
     import importlib
@@ -338,9 +338,20 @@ def test_guards_suite_registers_habit_checks_advisory_and_keeps_required_ones_ve
     # scope_gate / branch_gate 已并入 pre_write_bundle 聚合钩子（guards/__init__），
     # 它们仍须保留否决份量——下面按行为断言，不再按模块归属断言。
     assert set(unwrapped_modules) == {"db_target_audit", "write_run_split"}  # 期望: 数据库目标审计、语法没过不准跑 保留否决
-    # scope_gate / branch_gate 已并入 pre_write_bundle 聚合钩子；它们仍在聚合里参与判定
-    # （判据不可在这里的环境下造出来，故只断言聚合钩子在场且分档逻辑由单测覆盖）。
-    assert any(cb.__module__.startswith("plugins.guards") for cb in _pre_callbacks(ctx, "plugins.guards"))
+    # scope_gate 已并入聚合钩子（guards/__init__）的 pre_tool_call；它仍须否决，
+    # 按行为断言：造一个「仓库内新建目录树 + 当轮未授权」的目标，聚合钩子要返回 block。
+    # 授权判定结果在 plugins._shared_state 的 scope_gate 命名空间里；同进程里真实加载器
+    # 会把模块换掉、状态也可能被清，所以直接把这个读取函数换成本用例的固定答案。
+    sid = "test-scope-gate-in-bundle"
+    probe = str(Path(__file__).resolve().parents[2] / "zz_scope_probe_in_bundle" / "a.py")
+    from plugins.guards import scope_gate
+
+    monkeypatch.setattr(scope_gate, "_authorized", lambda _sid: False)
+    bundled = [cb for cb in _pre_callbacks(ctx, "plugins.guards") if cb.__module__ == "plugins.guards"]
+    assert bundled  # 期望: 聚合钩子在场
+    outcomes = [cb(tool_name="write_file", args={"path": probe}, session_id=sid) for cb in bundled]
+    blocked = [o for o in outcomes if isinstance(o, dict) and o.get("action") == "block"]
+    assert blocked, f"期望: 授权否决在合并后照常拦下；实际返回 {outcomes!r}"  # 期望: 授权否决仍在聚合钩子里生效
     for cb in _pre_callbacks(ctx, "plugins.guards.patch_first") + _pre_callbacks(ctx, "plugins.guards.source_write"):
         out = cb(tool_name="terminal", args={"command": "sed -i 's/a/b/' plugins/guards/gate.py"}, session_id="s1")
         assert not (isinstance(out, dict) and out.get("action") == "block")  # 期望: 经注册后不再否决

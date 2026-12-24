@@ -54,7 +54,12 @@ def test_soft_only_notes_are_labelled_as_reminders() -> None:
     bundle = _load_bundle()
     out = bundle.run_checks([lambda **_: {"message": "[CodingStandards] 用了全限定名"}],
                             tool_name="write_file", args={}, session_id="s1")
-    assert out is not None and "提醒" in out["message"]
+    assert out is not None and "提醒" in out["notes"]
+    # 提醒不许变成拦截：调用方见到 action == "block" 就真的拦下这次写入
+    # （hermes_cli/plugins.py::_resolve_block_from_details 只认这个字段），
+    # 但调用方也只认 block/approve，其余返回值丢弃——所以正文走 notes，
+    # 由聚合钩子挂进待发队列送到工具结果里。
+    assert out.get("action") != "block"  # 期望: 只有提醒时放行，只把话带到结果里
 
 
 def test_a_raising_check_does_not_silence_the_others() -> None:
@@ -74,3 +79,40 @@ def test_no_hits_returns_none() -> None:
     out = bundle.run_checks([lambda **_: None, lambda **_: {}], tool_name="read_file", args={},
                             session_id="s1")
     assert out is None
+
+
+def test_soft_only_note_reaches_the_tool_result_without_blocking(monkeypatch) -> None:
+    """只有提醒时：不拦这次写入，但正文要经待发队列送到工具结果里。
+
+    调用方只认 block/approve 两种指令，其余返回值被静默丢弃（hermes_cli/plugins.py::
+    _get_pre_tool_call_directive_details），所以提醒不能靠返回值送达。
+    """
+    from plugins import _advisory
+    from plugins import guards as guards_pkg
+    from plugins.guards import pre_write_bundle as bundle_mod
+
+    _advisory._PENDING.clear()
+
+    class _Ctx:
+        def __init__(self) -> None:
+            self.hooks: list[tuple[str, Any]] = []
+
+        def register_hook(self, name: str, fn: Any, *a: Any, **kw: Any) -> None:
+            self.hooks.append((name, fn))
+
+    # 走真实注册路径，但让聚合的四道判定里只命中一条提醒
+    monkeypatch.setattr(bundle_mod, "run_checks",
+                        lambda checks, **kw: {"notes": "[写前检查 · 提醒] 只有一条提醒"})
+    ctx = _Ctx()
+    guards_pkg.register(ctx)
+    bundled = [cb for name, cb in ctx.hooks
+               if name == "pre_tool_call" and getattr(cb, "__module__", "") == "plugins.guards"]
+    assert bundled  # 期望: 聚合钩子在场
+    args = {"path": "/tmp/zz_soft_only_probe.py"}
+    outs = [cb(tool_name="write_file", args=args, session_id="s-soft", tool_call_id="c1")
+            for cb in bundled]
+    assert not [o for o in outs if isinstance(o, dict) and o.get("action") == "block"]  # 期望: 不拦
+    note = _advisory.append_notes(tool_name="write_file", args=args,
+                                  result='{"output": "written", "exit_code": 0}',
+                                  tool_call_id="c1", session_id="s-soft")
+    assert note is not None and "只有一条提醒" in note  # 期望: 正文随结果送达
