@@ -22,6 +22,11 @@ from agent.message_metadata import append_message
 
 logger = logging.getLogger("agent.conversation_loop")
 
+# Total pre_verify nudges one user turn may receive even when real work keeps re-arming the
+# per-stop budget (``_pre_verify_attempt``): the transcript count minus this tolerance is floored
+# into the attempt, so the plugin hook's own cap (3) is reached after 8 nudges in one turn.
+_PRE_VERIFY_NUDGES_TURN_TOLERANCE = 5
+
 _PRE_VERIFY_UNAVAILABLE_NUDGE = (
     "[pre_verify 门禁不可用 / UNKNOWN] 插件验证门禁在完成前失败，"
     "本轮结果不能视为已验证。请检查插件加载日志；修复后重新运行验证，"
@@ -143,6 +148,20 @@ def _append_interim_answer(agent, final_msg, messages, conversation_history, flu
         logger.debug(flush_fail_msg, exc_info=True)
 
 
+def _pre_verify_nudges_this_turn(messages: Optional[list[dict[str, Any]]]) -> int:
+    """Contract: returns how many pre_verify nudges were appended since the last real user row.
+
+    The stored budget resets after real work, so a turn whose every rewrite is preceded by
+    a tool call never reaches the cap. The transcript count does not reset.
+    """
+    nudge_idx = -1
+    for i, msg in enumerate(messages or []):
+        if msg.get("role") == "user" and not msg.get("flag"):
+            nudge_idx = i
+    tail = (messages or [])[nudge_idx + 1:] if nudge_idx >= 0 else list(messages or [])
+    return sum(1 for msg in tail if msg.get("role") == "user" and msg.get("flag"))
+
+
 def _pre_verify_attempt(agent: Any, messages: Optional[list[dict[str, Any]]] = None) -> int:
     """Read the pre_verify nudge budget, resetting it only after a tool actually ran.
 
@@ -167,7 +186,11 @@ def _pre_verify_attempt(agent: Any, messages: Optional[list[dict[str, Any]]] = N
     ):
         agent._pre_verify_nudges = 0
     agent._pre_verify_nudge_api_calls = getattr(agent, "_api_call_count", 0)
-    return getattr(agent, "_pre_verify_nudges", 0)
+    # Real work re-arms the per-stop budget, but one user turn still cannot be nudged forever.
+    return max(
+        getattr(agent, "_pre_verify_nudges", 0),
+        _pre_verify_nudges_this_turn(messages) - _PRE_VERIFY_NUDGES_TURN_TOLERANCE,
+    )
 
 
 def apply_stop_gates(
