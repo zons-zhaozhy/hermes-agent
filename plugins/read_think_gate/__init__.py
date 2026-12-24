@@ -230,6 +230,30 @@ def on_user_steer(
         logger.warning("read-think-gate: steer re-judge failed", exc_info=True)
 
 
+def _note_main_gate_block_for_batch(session_id: str, tool_calls: Optional[list]) -> None:
+    """把主闸门刚拦过的 (会话, 工具, 目标) 记给四轴副防线——它据此只回一行刻度。
+
+    Contract: Preconditions: ``tool_calls`` 是 pre_tool_batch 收到的批次（dict 列表）。
+    Postconditions: 每个写工具的目标路径都登记；four_axis 不在场时静默跳过
+    （副防线独立加载，主闸门不能因为它缺席而失败）。
+    """
+    try:
+        from plugins.guards import four_axis
+    except ImportError:
+        # 四轴门禁插件未加载：它不在场时没有可登记的副防线，本轮照旧（不因它缺席而失败）。
+        logger.warning("read-think-gate: four_axis 未加载，跳过副防线登记")
+        return
+    for tc in tool_calls or []:
+        if not isinstance(tc, dict):
+            continue
+        name = str(tc.get("name") or "")
+        args = tc.get("args") or {}
+        if not isinstance(args, dict):
+            continue
+        target = str(args.get("path") or args.get("file_path") or "")
+        four_axis._note_main_gate_block(session_id, name, target)
+
+
 def pre_tool_batch(
     assistant_content: str = "",
     tool_calls: Optional[list] = None,
@@ -255,6 +279,7 @@ def pre_tool_batch(
     block = gate.check_batch(assistant_content or "", names, tool_args=args)
     if block is None:
         return None
+    _note_main_gate_block_for_batch(effective_session_id(session_id), tool_calls)
     return {"action": "block", "message": block}
 
 

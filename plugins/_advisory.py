@@ -85,6 +85,32 @@ def _key(tool_name: Any, args: Any, call_id: Any = None, session_id: Any = None)
     return str(tool_name or ""), fp[:_FINGERPRINT_CHARS]
 
 
+def _note_headline(note: str) -> str:
+    """Identity of a reminder for repeat-folding: its wording with the varying bits folded.
+
+    Contract: Preconditions: ``note`` is a non-blank advisory text. Postconditions: the first
+    line of ``note`` with every run of digits replaced by ``#`` AND every path-like run (a
+    token starting with ``/`` or ``~/``, or a quoted ``'...'``/``"..."`` span) replaced by
+    ``PATH``; everything else — the guard's headline and its wording — stays. Two reminders
+    of the same guard that differ only in the file paths or counters they quote therefore
+    collapse to one key, while a genuinely different wording still counts as new.
+    """
+    head = note.strip().split("\n", 1)[0].strip()
+    for quote in ("'", '"'):
+        start = head.find(quote)
+        while start != -1:
+            end = head.find(quote, start + 1)
+            if end == -1:
+                break
+            head = head[: start + 1] + "PATH" + head[end:]
+            start = head.find(quote, start + 1)
+    parts = head.split(" ")
+    for i, tok in enumerate(parts):
+        if tok.startswith("/") or tok.startswith("~/"):
+            parts[i] = "PATH"
+    return _fold_digits(" ".join(parts))
+
+
 def _fold_digits(text: str) -> str:
     """``第 2/6 轮`` and ``第 5/6 轮`` are one reminder at different counts, not two reminders.
 
@@ -128,7 +154,7 @@ def _count_notes(notes: list[str], session_id: str) -> list[str]:
         _SEEN.pop(next(iter(_SEEN)))
     chosen: list[str] = []
     for note in notes:
-        key = (session, _fold_digits(note))
+        key = (session, _note_headline(note))
         count = _SEEN.get(key, 0) + 1
         _SEEN[key] = count
         if count == 1:
@@ -317,13 +343,28 @@ class _AdvisoryCtx:
             event, wrap(callback, guard_name=object.__getattribute__(self, "_guard")), *rest, **kw)
 
 
+_APPENDER_ATTR = "_hermes_advisory_appender_registered"
+
+
 def advisory_ctx(ctx: Any, *, guard_name: str) -> Any:
-    """Hand a sub-guard this instead of ``ctx``; the note appender is registered once per guard.
+    """Hand a sub-guard this instead of ``ctx``; the note appender is registered once per ctx.
 
     Contract:
       Preconditions: ctx supports ``register_hook``.
       Postconditions: returns a proxy whose pre_tool_call registrations are advisory;
-      ``transform_tool_result`` → :func:`append_notes` is registered on ``ctx``.
+      ``transform_tool_result`` → :func:`append_notes` is registered on ``ctx`` at most once
+      per ctx object (a caller that wraps the same ctx for several guards — the pre-write
+      bundle does — must not pile up duplicate appenders, each of which re-parses every
+      tool result for nothing). The marker lives on the ctx object itself, so it dies with
+      the ctx instead of accumulating in a module-level set.
     """
-    ctx.register_hook("transform_tool_result", append_notes)
+    already = getattr(ctx, _APPENDER_ATTR, False)
+    if not already:
+        try:
+            setattr(ctx, _APPENDER_ATTR, True)
+        except (AttributeError, TypeError):
+            # ctx 不允许挂属性：无从记账，按旧行为每次都挂（append_notes 自身幂等，不会重复出字）
+            logger.warning("advisory_ctx: ctx 不可写属性，无法记「append_notes 已注册」，"
+                           "退回每次调用都注册 append_notes")
+        ctx.register_hook("transform_tool_result", append_notes)
     return _AdvisoryCtx(ctx, guard_name)

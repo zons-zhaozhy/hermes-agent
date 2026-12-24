@@ -38,9 +38,9 @@ Contract:
 
 import importlib
 import logging
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping, Optional
 
-from plugins._advisory import advisory_ctx
+from plugins._advisory import advisory_ctx, wrap
 from plugins.guards import session_policy
 
 logger = logging.getLogger(__name__)
@@ -141,16 +141,96 @@ def _render_blacklist_section(session_info: Mapping[str, Any]) -> str:
     return load_section("tool_blacklist")
 
 
+_BUNDLED_PRE_WRITE = ("pre_write", "duplicate_check", "coding_standards", "test_probe")
+_PRE_WRITE_HOOKS = {
+    "pre_write": "on_pre_tool_call",
+    "duplicate_check": "_on_pre_tool_call",
+    "coding_standards": "on_pre_tool_call",
+    "test_probe": "on_pre_tool_call",
+}
+# 「新产物授权检查」：新建目录 / 新分支 / 新项目三件事同一时刻判，合成一道钩子。
+_BUNDLED_NEW_PRODUCT = ("scope_gate", "branch_gate", "groundbreaking_gate")
+_NEW_PRODUCT_HOOKS = {
+    "scope_gate": "_on_pre_tool_call",
+    "branch_gate": "on_pre_tool_call",
+    "groundbreaking_gate": "on_pre_tool_call",
+}
+
+
+def _register_bundled(ctx: Any, advisory_ctx: Callable[..., Any], names: tuple[str, ...],
+                      hooks: dict[str, str], label: str) -> None:
+    """把同一时刻把守同一件事的几道检查合成一道 pre_tool_call 钩子。
+
+    Contract: Preconditions: ``names`` 每项都在 ``_SUB_GUARDS`` 里且 ``hooks[name]`` 是可调用属性。
+    Postconditions: 这些模块各自的 ``pre_tool_call`` 注册被本聚合钩子取代，一次调用至多产出一条
+    通知；名单里某道缺席时其余照常工作（getattr 拿不到就不进 checks）。
+    """
+    from plugins.guards import pre_write_bundle
+
+    loaded = dict(_SUB_GUARDS)
+    checks: list[Callable[..., Any]] = []
+    for name in names:
+        mod = loaded.get(name)
+        fn = getattr(mod, hooks[name], None) if mod is not None else None
+        if callable(fn):
+            checks.append(wrap(fn, guard_name=name) if name in _ADVISORY_SUB_GUARDS else fn)
+
+    def on_pre_tool_call(**kwargs: Any) -> Optional[dict[str, Any]]:
+        return pre_write_bundle.run_checks(
+            checks,
+            tool_name=str(kwargs.get("tool_name") or ""),
+            args=kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {},
+            tool_call_id=str(kwargs.get("tool_call_id") or ""),
+            session_id=str(kwargs.get("session_id") or ""),
+            cwd=str(kwargs.get("cwd") or ""),
+        )
+
+    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    logger.info("guards: %s 合并为一道 pre_tool_call 钩子（%d 道）", label, len(checks))
+
+
+def _hook_filtered_ctx(ctx: Any, skip_hook: str) -> Any:
+    """包一层 ctx：``register_hook`` 被调用时吞掉 ``skip_hook``，其余钩子照常注册。
+
+    Contract: Preconditions: ``ctx`` 有 ``register_hook(name, fn)`` 方法。
+    Postconditions: 被聚合的模块仍能注册它自己的 pre_llm_call / post_tool_call 等钩子，
+    只有被聚合接管的那一个时刻不再重复注册。
+    """
+
+    class _Filtered:
+        def __getattr__(self, item: str) -> Any:
+            return getattr(ctx, item)
+
+        def register_hook(self, name: str, fn: Any, *a: Any, **kw: Any) -> Any:
+            if name == skip_hook:
+                return None
+            return ctx.register_hook(name, fn, *a, **kw)
+
+    return _Filtered()
+
+
 def register(ctx: Any) -> None:
     """套件入口——逐子护栏注册 + 注册文件型段(单个失败不连坐)。"""
     session_policy.register(ctx)
+    bundled = set(_BUNDLED_PRE_WRITE) | set(_BUNDLED_NEW_PRODUCT)
     for name, mod in _SUB_GUARDS:
         try:
-            # 习惯类子检查走提醒代理:pre_tool_call 仍执行,拦截结论并入工具结果。
             target = advisory_ctx(ctx, guard_name=name) if name in _ADVISORY_SUB_GUARDS else ctx
+            if name in bundled:
+                # pre_tool_call 这一时刻改由聚合钩子统一跑；它自己的其它钩子照常注册。
+                target = _hook_filtered_ctx(target, "pre_tool_call")
             mod.register(target)
         except Exception:
             logger.warning("guards: sub-guard %s failed to register", name, exc_info=True)
+    try:
+        _register_bundled(ctx, advisory_ctx, _BUNDLED_PRE_WRITE, _PRE_WRITE_HOOKS, "四道写前检查")
+    except Exception:
+        logger.warning("guards: pre_write bundle failed to register", exc_info=True)
+    try:
+        _register_bundled(ctx, advisory_ctx, _BUNDLED_NEW_PRODUCT, _NEW_PRODUCT_HOOKS,
+                          "新产物授权检查")
+    except Exception:
+        logger.warning("guards: new-product bundle failed to register", exc_info=True)
     try:
         ctx.register_system_prompt_section("guards_preflight", _render_preflight_section)
         ctx.register_system_prompt_section("tool_blacklist", _render_blacklist_section)

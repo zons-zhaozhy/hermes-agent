@@ -166,8 +166,52 @@ def _read_progress(session_id: str) -> Optional[dict]:
         return None
 
 
-def _block_message(tool_name: str, missing_axes: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
-    """生成阻断消息；missing_axes 非空时附缺失轴诊断，避免全列四项的盲目循环。"""
+_TICK_WINDOW_SECONDS = 120  # 主闸门刚拦过同一目标的窗口：窗口内副防线只留一行刻度
+_MAIN_GATE_BLOCKED: dict[tuple[str, str, str], float] = {}
+
+
+def _note_main_gate_block(session_id: str, tool_name: str, target: str) -> None:
+    """记下「主闸门刚拦过这个会话的这个目标」——副防线据此不再重贴同一段长文。
+
+    Contract: Preconditions: 主闸门（ReadThink）刚对 session/tool/target 给出过拦截结论。
+    Postconditions: 该键在 _TICK_WINDOW_SECONDS 内被 :func:`_main_gate_blocked` 判为真；
+    表长超 256 时清空（与 _LAST_BLOCK 同策略）。
+    """
+    now = time.time()
+    _MAIN_GATE_BLOCKED[(str(session_id or ""), str(tool_name or ""), str(target or ""))] = now
+    if len(_MAIN_GATE_BLOCKED) > 256:
+        _MAIN_GATE_BLOCKED.clear()
+
+
+def _main_gate_blocked(session_id: str, tool_name: str, target: str) -> bool:
+    """主闸门在短窗内是否刚拦过同一会话的同一工具目标。
+
+    Contract: Postconditions: 无记录或超窗返回 False，不改变表内容。
+    """
+    ts = _MAIN_GATE_BLOCKED.get((str(session_id or ""), str(tool_name or ""), str(target or "")))
+    return ts is not None and time.time() - ts <= _TICK_WINDOW_SECONDS
+
+
+def _main_gate_tick(tool_name: str, missing_axes: Optional[list[str]] = None) -> dict[str, Any]:
+    """副防线的一行刻度：主闸门刚说过同一件事，这里不再整段重贴。"""
+    missing = f"（还差：{'、'.join(missing_axes)}）" if missing_axes else ""
+    return {
+        "action": "block",
+        "message": (
+            f"[四轴闸门 · 副防线] 同上：工具 '{tool_name}' 也因四轴证据未齐被拦下{missing}。"
+            "写法见上一条 ReadThink 提醒（[根因]/[影响与风险]/[方案]/[验证]），不重复列出。"
+        ),
+    }
+
+
+def _block_message(tool_name: str, missing_axes: Optional[list[str]] = None,
+                   main_gate_blocked: bool = False) -> Optional[dict[str, Any]]:
+    """生成阻断消息；missing_axes 非空时附缺失轴诊断，避免全列四项的盲目循环。
+
+    main_gate_blocked=True 表示主闸门刚贴过同一段四轴指引——这时只回一行刻度。
+    """
+    if main_gate_blocked:
+        return _main_gate_tick(tool_name, missing_axes)
     hint = ""
     if missing_axes:
         hint = (
@@ -396,7 +440,10 @@ def on_pre_tool_call(**kwargs) -> Optional[dict[str, Any]]:
         _LAST_BLOCK[marker_sid] = (now, tool_name, target)
         if len(_LAST_BLOCK) > 256:
             _LAST_BLOCK.clear()
-        block = _block_message(tool_name, missing_axes)
+        block = _block_message(
+            tool_name, missing_axes,
+            main_gate_blocked=_main_gate_blocked(marker_sid, tool_name, target),
+        )
         assert block is not None  # 期望: _block_message恒返回dict(实现无None返回路径)
         if repeat:
             block["message"] += (
