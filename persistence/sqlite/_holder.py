@@ -51,7 +51,10 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
-from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
+from persistence.sqlite._state.write import (
+    WriterMutexTimeout, describe_site, read_site, write_site, writer_mutex_until,
+)
+from persistence.sqlite._state.write_observation import WriteObserver, WriteSiteMetrics
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
@@ -239,6 +242,27 @@ def _apply_token_delta(holder: "StoreHolder", session_id: str, kwargs: dict[str,
     _token_delta_applier(holder, session_id, kwargs)
 
 
+class _WriteTiming:
+    """Mutable timing accumulated across every retry attempt of one logical write."""
+
+    __slots__ = ("hold_seconds", "rows_changed")
+
+    def __init__(self) -> None:
+        self.hold_seconds = 0.0
+        self.rows_changed = 0
+
+
+def _write_failure_outcome(exc: BaseException) -> str:
+    """Classify a failed write without retaining or logging its exception payload."""
+    if isinstance(exc, WriterMutexTimeout):
+        return "mutex_timeout"
+    if isinstance(exc, (SessionCompressionInProgressError, CompressionInProgress)):
+        return "compression_busy"
+    if isinstance(exc, sqlite3.Error) and is_sqlite_lock_error(exc):
+        return "locked"
+    return type(exc).__name__
+
+
 class ReadHolder(Protocol):
     """Read-only holder surface shared by ``StoreHolder`` and single-connection receipt views."""
 
@@ -275,6 +299,7 @@ class StoreHolder:
     _WRITE_RETRY_MIN_S, _WRITE_RETRY_MAX_S = 0.020, 0.150  # fast jitter for the first _SLOW_AFTER_S
     _WRITE_RETRY_SLOW_AFTER_S = 2.0
     _WRITE_RETRY_SLOW_MIN_S, _WRITE_RETRY_SLOW_MAX_S = 0.250, 1.000
+    _SLOW_WRITE_WAIT_S, _SLOW_WRITE_HOLD_S = 1.0, 1.0
     # PASSIVE WAL checkpoint every N successful writes.
     _CHECKPOINT_EVERY_N_WRITES = 50
     # Bounded FTS ``'merge'`` (ms of lock each) instead of ``'optimize'`` (9-18s per index on a 10GB
@@ -363,6 +388,7 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        self._write_observer = WriteObserver()
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -949,7 +975,45 @@ class StoreHolder:
             self._wal_lock_guard = _lockguard.hold(self.db_path)
         return conn
 
-    def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
+    def write_metrics(self) -> tuple[WriteSiteMetrics, ...]:
+        """Return bounded per-site transaction timings collected by this holder."""
+        return self._write_observer.snapshot()
+
+    def _observe_write(
+        self,
+        site: str,
+        *,
+        started_at: float,
+        settled_at: float,
+        timing: _WriteTiming,
+        outcome: str,
+    ) -> None:
+        """Record one logical write without allowing diagnostics to replace its result."""
+        committed = outcome == "commit"
+        elapsed = max(0.0, settled_at - started_at)
+        hold_seconds = min(elapsed, max(0.0, timing.hold_seconds))
+        wait_seconds = max(0.0, elapsed - hold_seconds)
+        slow = wait_seconds >= self._SLOW_WRITE_WAIT_S or hold_seconds >= self._SLOW_WRITE_HOLD_S
+        try:
+            self._write_observer.record(
+                site,
+                committed=committed,
+                slow=slow,
+                wait_seconds=wait_seconds,
+                hold_seconds=hold_seconds,
+                rows_changed=timing.rows_changed if committed else 0,
+            )
+        except Exception:  # health: allow BLE001 -- metrics must never replace a committed/rolled-back result
+            logger.warning("Could not record state.db write metrics", exc_info=True)
+            return
+        if slow:
+            logger.warning(
+                "slow state.db write db=%s site=%s outcome=%s wait_ms=%.1f hold_ms=%.1f rows=%d",
+                self.db_path.name, site, outcome, wait_seconds * 1000.0, hold_seconds * 1000.0,
+                timing.rows_changed if committed else 0,
+            )
+
+    def _execute_write(
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
@@ -959,6 +1023,35 @@ class StoreHolder:
         and the WHOLE callback retried — *fn* must stay idempotent under retry."""
         check_storage_io("write")
         self._log_reopen_notice("write")
+        started_at = time.monotonic()
+        site = write_site(fn)
+        site_name = describe_site(site, include_line=True)
+        timing = _WriteTiming()
+        try:
+            result = self._execute_write_transaction(fn, patience_s, site, timing)
+        except BaseException as exc:
+            self._observe_write(
+                site_name, started_at=started_at, settled_at=time.monotonic(),
+                timing=timing, outcome=_write_failure_outcome(exc),
+            )
+            raise
+        self._observe_write(
+            site_name, started_at=started_at, settled_at=time.monotonic(),
+            timing=timing, outcome="commit",
+        )
+        # Periodic best-effort checkpoint + FTS merge, outside the measured transaction.
+        self._write_count += 1
+        if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
+            self._try_wal_checkpoint()
+        if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
+            _try_incremental_merge_fts(self)
+        return result
+
+    def _execute_write_transaction(  # health: allow CC -- lock retry, rollback and repair share one deadline
+        self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float],
+        site: tuple[Any, ...], timing: _WriteTiming,
+    ) -> T:
+        """Execute and settle one write callback; the caller owns observation and maintenance."""
         if patience_s is None:
             patience_s = self._WRITE_PATIENCE_S
         deadline = time.monotonic() + patience_s
@@ -984,27 +1077,27 @@ class StoreHolder:
             # stable post-close state (identity cleared → adopt / reopen path).
             fn_started = False
             try:
-                with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
-                    self._raise_if_db_replaced()
-                    conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
-                    conn.execute("BEGIN IMMEDIATE")
+                with writer_mutex_until(self._lock, deadline, db=self, site=site):
+                    hold_started = time.monotonic()
                     try:
-                        fn_started = True
-                        result = fn(conn)
-                        conn.commit()
-                    except BaseException:
+                        self._raise_if_db_replaced()
+                        conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
+                        conn.execute("BEGIN IMMEDIATE")
                         try:
-                            conn.rollback()
-                        except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            pass
-                        raise
-                # Success — periodic best-effort checkpoint + FTS merge.
-                self._write_count += 1
-                if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
-                    self._try_wal_checkpoint()
-                if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
-                    _try_incremental_merge_fts(self)
-                return result
+                            fn_started = True
+                            changes_before = conn.total_changes
+                            result = fn(conn)
+                            conn.commit()
+                            timing.rows_changed = max(0, conn.total_changes - changes_before)
+                            return result
+                        except BaseException:
+                            try:
+                                conn.rollback()
+                            except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
+                                logger.warning("Failed to roll back state.db write", exc_info=True)
+                            raise
+                    finally:
+                        timing.hold_seconds += max(0.0, time.monotonic() - hold_started)
             except WriterMutexTimeout:
                 # No transaction began; preserve local contention attribution and never replay it.
                 raise

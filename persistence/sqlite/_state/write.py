@@ -35,18 +35,21 @@ _WRAPPER_NAMES = frozenset({"_write_sql", "_write_rowcount"})
 def write_site(fn):
     """Where this write comes from, as code objects (no frame: locals are never retained): the
     caller of ``_execute_write`` (or of the generic ``_write_sql``/``_write_rowcount`` wrappers)
-    and the write callback. Formatted only when a waiter has to name the holder."""
+    and the write callback, plus the caller line for per-site transaction metrics. Formatted only
+    for observation; source text, SQL and bound values are never retained."""
     caller = None
+    caller_line = None
     try:
         frame = sys._getframe(2)  # 0: here, 1: _execute_write, 2: its caller
         if frame.f_code.co_name in _WRAPPER_NAMES and frame.f_back is not None:
             frame = frame.f_back
         caller = frame.f_code
+        caller_line = frame.f_lineno
     except ValueError:  # call stack shallower than expected: the callback alone names the write
         frame = None
     finally:
         frame = None
-    return caller, getattr(fn, "__code__", None)
+    return caller, getattr(fn, "__code__", None), caller_line
 
 
 _READ_WRAPPER_NAMES = frozenset({"_read_ctx", "_read_ctx_gen", "_read_ctx_with_timeout", "__enter__", "_query_one", "_query_all", "_read_sql", "_read_one", "_read_all", "_read_retrying_ioerr"})
@@ -75,12 +78,18 @@ def _describe_code(code) -> str:
     return f"{module}:{getattr(code, 'co_qualname', None) or getattr(code, 'co_name', '?')}"
 
 
-def describe_site(site) -> str:
-    """``module:qualname`` of the recorded caller (and callback): code locations, never arguments."""
+def describe_site(site, *, include_line: bool = False) -> str:
+    """``module:qualname`` of the recorded caller (and callback); optionally include the caller line.
+
+    The result contains code locations only, never SQL, paths or arguments.
+    """
     if not isinstance(site, tuple):
         return "?"
-    caller, callback = site
+    caller = site[0] if site else None
+    callback = site[1] if len(site) > 1 else None
     parts = [_describe_code(code) for code in (caller, callback) if code is not None]
+    if include_line and parts and len(site) > 2 and site[2] is not None:
+        parts[0] = f"{parts[0]}:{site[2]}"
     return " -> ".join(parts) or "?"
 
 
