@@ -68,15 +68,22 @@ def _git_unusable(cwd: Path | None = None) -> bool:
     return _git_argv0_unusable(["git"], cwd=cwd)
 
 
-def _run_git(repo_dir: Path, *args: str) -> str | None:
+def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """``git *args`` in ``repo_dir``, or None when git is unusable, failed to start or timed out."""
     if _git_unusable(repo_dir):
         return None
     try:
-        result = subprocess.run(
+        return subprocess.run(
             ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
             timeout=3, cwd=str(repo_dir), check=False,
         )
     except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _run_git(repo_dir: Path, *args: str) -> str | None:
+    result = _git(repo_dir, *args)
+    if result is None:
         return None
     value = (result.stdout or "").strip()
     return value if result.returncode == 0 and value else None
@@ -127,6 +134,15 @@ def _parse_stable_describe(described: str | None) -> tuple[str, int, str] | None
     return tag[1:], distance, short_commit.removeprefix("g")
 
 
+def _parse_describe(described: str | None) -> tuple[str, int] | None:
+    """``git describe --long`` output as (tag, commits since it), or None."""
+    if not described:
+        return None
+    tag, count, _ = described.rsplit("-", 2)
+    distance = _parse_nonnegative(count)
+    return None if distance is None else (tag, distance)
+
+
 def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     """The version the nearest CalVer release shipped, and the commits since it.
 
@@ -135,19 +151,76 @@ def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     checkout past such a release would compare as "unknown" against plugins'
     ``requires_hermes``.
     """
-    described = _run_git(repo_dir, "describe", "--tags", "--long", "--match", "v2[0-9][0-9][0-9].*", "HEAD")
-    if not described:
+    described = _parse_describe(
+        _run_git(repo_dir, "describe", "--tags", "--long", "--match", "v2[0-9][0-9][0-9].*", "HEAD"))
+    if described is None:
         return None
-    tag, count, _ = described.rsplit("-", 2)
-    distance = _parse_nonnegative(count)
+    tag, distance = described
     try:
         project = tomllib.loads(_run_git(repo_dir, "show", f"{tag}:pyproject.toml") or "").get("project", {})
     except tomllib.TOMLDecodeError:
         return None
     version = project.get("version")
-    if distance is None or not isinstance(version, str) or not STABLE_TAG_RE.fullmatch(f"v{version}"):
+    if not isinstance(version, str) or not STABLE_TAG_RE.fullmatch(f"v{version}"):
         return None
     return version, distance
+
+
+# The nearest stable-shaped tag behind HEAD. ``describe`` searches back from HEAD for candidates,
+# which on a release line usually ends near the last release, where ``tag --merged HEAD`` walks the
+# whole history: without a commit-graph (a fresh install has none until its first ``hermes update``)
+# that walk took ~1.5 s on hermes-agent and overran the 3 s probe timeout on a slow host, which
+# labelled the install "unknown". The globs only spare a needless fallback; STABLE_TAG_RE decides.
+_NEAREST_RELEASE_DESCRIBE = (
+    "describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*",
+    "--exclude", "v*[!0-9.]*", "--exclude", "v[0-9][0-9][0-9][0-9]*", "HEAD",
+)
+# Releases newer than the described one that get an ancestry check (with it) before the full walk.
+# A pending update leaves one or two (the branch fetch auto-follows the new release tag). Without a
+# commit-graph a check costs ~0.01 s when it hits and ~0.4 s when HEAD is a few releases back; they
+# run at once, and the cap keeps a stale checkout to a few single-core gits for that long.
+_MAX_NEWER_RELEASE_CHECKS = 3
+
+
+def _release_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _stable_releases(tags: str | None) -> list[str]:
+    """The versions of the stable release tags in ``git tag --list`` output, newest first."""
+    releases = [tag[1:] for tag in (tags or "").splitlines() if STABLE_TAG_RE.fullmatch(tag)]
+    return sorted(releases, key=_release_key, reverse=True)
+
+
+def _release_with_distance(repo_dir: Path, version: str) -> tuple[str, int | None]:
+    return version, _parse_nonnegative(_run_git(repo_dir, "rev-list", "--count", f"v{version}..HEAD"))
+
+
+def _merged_release(repo_dir: Path, tags: str | None, nearest: str | None) -> tuple[str, int | None] | None:
+    """The newest stable release merged into HEAD and the commits since it, or None without one.
+
+    Use describe only to bound the search. An annotated tag's embedded name may refer to a
+    different commit, and date skew across a merge can inflate describe's count.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    releases = _stable_releases(tags)
+    described = _parse_describe(nearest)
+    if described is not None and described[0][1:] in releases:
+        index = releases.index(described[0][1:])
+        if index <= _MAX_NEWER_RELEASE_CHECKS:
+            candidates = releases[:index + 1]
+            with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+                checks = list(pool.map(
+                    lambda version: _git(repo_dir, "merge-base", "--is-ancestor", f"refs/tags/v{version}", "HEAD"),
+                    candidates))
+            for version, check in zip(candidates, checks):
+                if check is None or check.returncode not in (0, 1):
+                    break
+                if check.returncode == 0:
+                    return _release_with_distance(repo_dir, version)
+    merged = _stable_releases(_run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*"))
+    return _release_with_distance(repo_dir, merged[0]) if merged else None
 
 
 # --- Install stamp reader ---------------------------------------------------
@@ -359,9 +432,9 @@ def get_version_info() -> VersionInfo:
 
 
 def prefetch_version_info() -> None:
-    """Resolve :func:`get_version_info` on a daemon thread now, so its git calls (the tag scan alone takes
-    ~0.5-1 s on a source install) overlap the caller's imports instead of blocking its first reader: a
-    gateway's runtime-status write, which every client start waits behind. Never raises."""
+    """Resolve :func:`get_version_info` on a daemon thread now, so its git calls overlap the caller's
+    imports instead of blocking its first reader: a gateway's runtime-status write, which every
+    client start waits behind. Never raises."""
     if _cached_version_info is not None:
         return
     def _resolve() -> None:
@@ -415,7 +488,7 @@ def read_checkout_sha() -> str | None:
     """The running install's commit, re-read now: the stamp's, else ``git rev-parse HEAD``.
 
     Same answer as ``get_code_identity(refresh=True)["sha"]`` for one git call instead of the
-    whole provenance walk (the tag scan alone costs ~0.35 s in a large clone), which the
+    whole provenance walk (its release lookup runs several git calls), which the
     pending-restart check on every CLI start was paying just to compare SHAs. Drops the cached
     identity like that refresh does: the checkout may have moved under this process.
     """

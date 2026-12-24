@@ -98,7 +98,10 @@ class GoalStatusMixin:
                 return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
             # Nothing else restarts this pause: name the way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
-            return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
+            from hermes_cli.goals.manager import BUDGET_PAUSE_PREFIX
+            hint = (f"/goal continue for {s.max_turns} more turns"
+                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
+            return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"
         return f"Goal ({s.status}, {meta}): {s.goal}"

@@ -35,6 +35,7 @@ __all__ = [
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
+    "PREVIEW_MAX_CHARS",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -178,6 +179,9 @@ ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "conte
 #: Heads of a first user turn that was a ``/skill`` expansion or a gateway skill auto-load.
 SKILL_SCAFFOLD_PREFIX = "[IMPORTANT: The user has invoked the "
 AUTO_LOAD_SCAFFOLD_PREFIX = '[IMPORTANT: The "'
+
+#: Maximum character length of a browse preview before the trailing ``...`` ellipsis.
+PREVIEW_MAX_CHARS = 60
 
 #: Ceilings of the bounded recent browse.
 RECENT_BROWSE_CANDIDATE_CAP = 2048
@@ -532,7 +536,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -543,6 +547,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)

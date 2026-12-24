@@ -44,7 +44,7 @@ def test_goal_manager_is_the_gateways(cli):
     assert cli.conn.calls == [('goal', 'state')]  # loaded from the gateway, not this process's store
     state = mgr.set('ship it')
     assert state.goal == 'ship it' and mgr.is_active()
-    assert mgr.status_line() == '⊙ Goal (active, 0/20 turns): ship it'
+    assert mgr.status_line() == '⊙ Goal (active, 0/250 turns): ship it'
     assert json.loads(cli.db.state_meta.get('goal:sid-1'))['goal'] == 'ship it'
     with pytest.raises(IndexError, match='index out of range'):
         mgr.remove_subgoal(4)
@@ -61,7 +61,7 @@ def test_goal_status_line_renders_a_remote_session_barrier_parked(cli):
     mgr.wait_on_session('proc-verify', reason='deploy verification')
 
     assert mgr.state.waiting_on_session == 'proc-verify'
-    assert mgr.status_line() == '⏳ Goal (parked on deploy verification, 0/20 turns): ship it'
+    assert mgr.status_line() == '⏳ Goal (parked on deploy verification, 0/250 turns): ship it'
 
 
 def test_no_manager_before_the_gateway_session_is_open(cli):
@@ -78,6 +78,36 @@ def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
     assert decision['message'] == '✓ Goal achieved: the report is written'
     assert ('goal', 'evaluate_after_turn') in cli.conn.calls
     assert mgr.state.status == 'done'
+
+
+def test_cli_queued_goal_respects_pause_and_does_not_swallow_matching_user_text(cli, monkeypatch):
+    import queue
+    from hermes_cli.goals import manager as goals
+    from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
+
+    viewer = cli.cli
+    viewer._pending_input = queue.Queue()
+    viewer._last_assistant_response_text = lambda: "not finished"
+    mgr = viewer._get_goal_manager()
+    mgr.set("finish the report")
+    other = goals.GoalManager(viewer.session_id)
+    monkeypatch.setattr(goals, "judge_goal", lambda *a, **k: ("continue", "next", False, None, False))
+    viewer._pending_input.put("/goal pause")
+    viewer._maybe_continue_goal_after_turn()
+    assert viewer._pending_input.get_nowait() == "/goal pause"
+    other.pause()
+    reminder = viewer._pending_input.get_nowait()
+    unwrap = CLIProcessNotificationsMixin._tui_unwrap_input
+    assert not unwrap(viewer, reminder)[0]
+    assert unwrap(viewer, str(reminder))[0] == reminder
+
+    mgr.resume()
+    def clear_during_judgment(*args, **kwargs):
+        goals.GoalManager(viewer.session_id).clear()
+        return "continue", "obsolete", False, None, False
+    monkeypatch.setattr(goals, "judge_goal", clear_during_judgment)
+    assert not mgr.evaluate_after_turn("progress")["should_continue"]
+    assert not mgr.is_active()
 
 
 def test_idle_polls_cost_no_round_trip(cli):
@@ -129,7 +159,7 @@ def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
     result = dispatch_goal_command(mgr, 'draft ship the API', authorize_gate=lambda: None, progress=lines.append)
     assert drafted == ['ship the API'] and ('goal', 'command') in cli.conn.calls
     assert lines == ['Drafting completion contract…']
-    assert result.output.startswith('⊙ Goal set (20-turn budget): ship the API') and result.kickoff
+    assert result.output.startswith('⊙ Goal set (250-turn budget): ship the API') and result.kickoff
     assert mgr.state.goal == 'ship the API'
 
 
@@ -146,7 +176,7 @@ def test_mirror_resyncs_when_another_surface_clears(cli):
 
 def test_mirror_resyncs_when_another_surface_resumes(cli, monkeypatch):
     """done→active drift through the remote proxy: a resumed goal reappears."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('done', 'shipped', False, None, False))
     mgr = cli.cli._get_goal_manager()
     mgr.set('ship it')
@@ -175,7 +205,7 @@ def test_post_turn_hook_judges_through_the_gateway(cli, monkeypatch):
     that accepts less raised ``TypeError`` on every turn, and the hook's caller swallowed it — an
     active goal then had no driver at all (every goal set between 2026-11-18 and 2026-12-05 ended
     at 0 turns used)."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     seen = {}
 
     def judge(*args, **kwargs):
@@ -201,7 +231,7 @@ def test_post_turn_hook_judges_through_the_gateway(cli, monkeypatch):
 
 def test_post_turn_hook_sends_only_the_judges_history_window(cli, monkeypatch):
     """``conversation_history`` is the whole session; the wire carries the tail the judge reads."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.goals import _JUDGE_HISTORY_MAX_MESSAGES
     seen = {}
 
@@ -226,7 +256,7 @@ def test_post_turn_hook_sends_only_the_judges_history_window(cli, monkeypatch):
 def test_history_tail_is_json_shaped_for_the_judge(cli, monkeypatch):
     """Multimodal parts and tool calls cross the wire as what the judge's digest reads:
     text, an image marker and tool names — never a live message object."""
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     seen = {}
 
     def judge(*args, **kwargs):
@@ -253,3 +283,18 @@ def test_history_tail_is_json_shaped_for_the_judge(cli, monkeypatch):
     assert assistant['content'] == 'reading the file you asked about'
     assert [tc['function']['name'] for tc in assistant['tool_calls']] == ['read_file']
     json.dumps(seen['recent_history'])
+
+
+@pytest.mark.parametrize('command, budget', [('resume', None), ('continue', None), ('continue 30', 30)])
+def test_resume_and_continue_run_on_the_gateway(cli, command, budget):
+    """The classic CLI's /goal resume|continue [N] reach the gateway's manager through the proxy; a bare
+    form keeps the goal's own budget."""
+    from hermes_cli.gateway_automation import dispatch_goal_command
+    mgr = cli.cli._get_goal_manager()
+    budget = budget or mgr.set('ship it').max_turns
+    mgr.set('ship it')
+    mgr.pause(reason='turn budget exhausted')
+    result = dispatch_goal_command(mgr, command, authorize_gate=lambda: None)
+    assert not result.error and result.prompt
+    stored = json.loads(cli.db.state_meta.get('goal:sid-1'))
+    assert (stored['status'], stored['turns_used'], stored['max_turns']) == ('active', 0, budget)

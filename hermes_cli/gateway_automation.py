@@ -154,8 +154,9 @@ class GatewayGoalManager(_Remote):
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
 
-    def resume(self, *, reset_budget=True):
-        return self._rpc("resume", reset_budget=reset_budget)
+    def resume(self, *, reset_budget=True, max_turns=None):
+        kwargs = {"max_turns": max_turns} if max_turns is not None else {}
+        return self._rpc("resume", reset_budget=reset_budget, **kwargs)
 
     def clear(self):
         self._rpc("clear")
@@ -203,10 +204,12 @@ class GatewayGoalManager(_Remote):
         decision = self._rpc("abandon_blocker_verify")
         return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
-    def is_waiting(self):
+    def is_waiting(self, *, resuming=False):
         """Barrier check (and lazy clear) where the barrier lives: the pid / process session is the
         gateway's. A state with no barrier answers locally, so the idle poll costs no round trip."""
         s = self._state
+        if resuming:  # also refresh the mirrored round before a local queue entry runs
+            return self._rpc("is_waiting", resuming=True) is not False
         if s is None or (s.waiting_on_pid is None and s.waiting_on_session is None and not s.waiting_until):
             return False
         return bool(self._rpc("is_waiting"))

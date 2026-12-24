@@ -139,21 +139,24 @@ def _special(mgr, kind, target, call, args, kwargs):
         arg, last_user = (list(args) + ["", None])[:2]
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
-        # Background processes and delegations live in this process now (the turn ran here), and so
-        # does the registry of their failed exits; the viewer only brings the conversation tail.
-        from hermes_cli.goals import count_active_delegations, gather_background_processes, gather_failed_exits
+        # The failed-exit registry lives in this process (the turn ran here): the fork's judge
+        # failed-exit channel; the viewer only brings the conversation tail. Upstream 364f6582025
+        # dropped background/delegation gathering (the manager counts live delegations itself).
+        from hermes_cli.goals import gather_failed_exits
         try:
-            processes = gather_background_processes(owner_task_id=target)
-            delegations = count_active_delegations(target)
             failed_exits = gather_failed_exits(owner_task_id=target)
-        except Exception:  # health: allow BLE001 -- the judge degrades to no background block, as main's hook did
-            processes, delegations, failed_exits = None, 0, None
+        except Exception:  # health: allow BLE001 -- the judge degrades to no failed-exit block
+            failed_exits = None
         history = kwargs.get("recent_history")
-        return mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
-                                       background_processes=processes, active_delegations=delegations,
-                                       recent_history=history if isinstance(history, list) else None,
-                                       failed_exits=failed_exits,
-                                       count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        with mgr.unless_replaced():
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
+                                               recent_history=history if isinstance(history, list) else None,
+                                               failed_exits=failed_exits,
+                                               count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        if mgr.superseded:
+            mgr.refresh()
+            return {"should_continue": False, "message": "", "verdict": "superseded"}
+        return decision
     if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract
         kwargs = {**kwargs, "contract": GoalContract.from_dict(kwargs["contract"])}

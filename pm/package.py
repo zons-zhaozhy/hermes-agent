@@ -74,6 +74,15 @@ UNDATED_INDEX_REMEDY = ("the package index did not report upload times, which lo
                         "or a mirror that serves upload times (pip.conf index-url / UV_INDEX_URL), then retry.")
 
 
+def probe_base_env() -> dict[str, str]:
+    """Native version checks need host paths and locale, not the calling session."""
+    names = (
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+        "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT",
+    )
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
 def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str]:
     """Dependents win over their dependencies for every key: diffs arrive
     deps-first, later ones take precedence — npm's pinned shim must shadow
