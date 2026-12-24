@@ -87,13 +87,13 @@ broadcast surfaces) and binds the WHOLE install's `providers.nous`, so shared ga
 **Warm pool: a live claim must match an owned cold boot without a restart.** Keep owner-dependent
 services dormant while unclaimed. Share their startup with `gateway/pool_claim/apply.py`: claim
 reruns neither gateway startup nor the HTTP lifespan. Extend the shared assertions in
-`tests/gateway/test_pool_claim_lifecycle.py` for cold boot, live claim and restart.
+`tests/gateway/test_pool_claim_lifecycle.py` (cold boot, live claim, restart).
 
 **Desktop:** `hermes serve` dies with the app. Its `/api/gateway/*` endpoints spawn `gateway run`
 detached (`_spawn_hermes_action`: `start_new_session` / `DETACHED_PROCESS`) so bots survive
 `before-quit` SIGTERM. Never re-parent the gateway or widen the Windows update tree-kill
 (`taskkill /T /F` on venv-shim holders, #85265; replaced by `pause-for-update`, #92091).
-`status.py` stamps `code_sha`/`code_version` in `gateway_state.json` for fleet verification.
+`status.py` stamps `code_sha`/`code_version` in `gateway_state.json` for fleet checks.
 
 ## Profile scope (adapters, turns, and everything between turns)
 
