@@ -10,7 +10,7 @@ segment (``…/com/ibp/dqs`` when ``…/com/ibp`` holds ``web`` and ``common``) 
 import os
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 def _ops():

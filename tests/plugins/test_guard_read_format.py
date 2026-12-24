@@ -17,10 +17,10 @@ def _load_guard():
 
 
 def test_tuple_read_history_hit():
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     _read_tracker.clear()
     guard = _load_guard()
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     target = REPO / "cron/scheduler.py"
     _read_tracker["t1"] = {"read_history": {(str(target), 1, 30)}}
     # 期望: ledger 事实格式 tuple(path,offset,limit) 修后命中(file_tools.py:557 原样)
@@ -28,10 +28,10 @@ def test_tuple_read_history_hit():
 
 
 def test_plain_string_history_still_hits():
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     _read_tracker.clear()
     guard = _load_guard()
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     target = REPO / "cron/scheduler.py"
     _read_tracker["t2"] = {"read_history": {str(target)}}
     # 期望: 纯字符串记录仍命中(兼容旧形态)
@@ -39,10 +39,10 @@ def test_plain_string_history_still_hits():
 
 
 def test_no_history_miss():
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     _read_tracker.clear()
     guard = _load_guard()
-    from tools.file_tools_read_tracking import _read_tracker
+    from tools.builtin.files.tracking import _read_tracker
     target = REPO / "cron/scheduler.py"
     _read_tracker["t3"] = {"read_history": set()}
     # 期望: 无记录不命中(防线本职, fail-closed 对未读文件)

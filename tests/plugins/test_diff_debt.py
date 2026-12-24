@@ -180,7 +180,7 @@ def test_post_no_debt_when_path_unresolvable() -> None:
 
 def test_write_result_has_diff_field() -> None:
     # 期望: WriteResult 数据类带 diff 字段且 to_dict 自然带出（None 被过滤不打扰旧契约）
-    from tools.file_operations_common import WriteResult
+    from tools.builtin.files.models import WriteResult
     r = WriteResult(bytes_written=10, verified=True, diff="--- a/x\n+++ b/x\n@@\n-old\n+new\n")
     d = r.to_dict()
     assert d.get("diff", "").startswith("--- a/")  # 期望: 有 diff 时原样透出
@@ -190,7 +190,7 @@ def test_write_result_has_diff_field() -> None:
 
 def test_bounded_write_diff_new_file_returns_none() -> None:
     # 期望: 新文件（无旧内容）与无变化 → 无 diff（None），不产生噪音
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     ops = ShellFileOperations.__new__(ShellFileOperations)  # 只测纯函数,不初始化 exec 后端
     assert ops._bounded_write_diff(None, "new", "/tmp/x.py") is None  # 期望: 新文件无 diff
     assert ops._bounded_write_diff("same", "same", "/tmp/x.py") is None  # 期望: 内容相同无 diff
@@ -198,7 +198,7 @@ def test_bounded_write_diff_new_file_returns_none() -> None:
 
 def test_bounded_write_diff_produces_unified_diff() -> None:
     # 期望: 有旧内容时产出标准 unified diff（--- a/ +++ b/ 头）
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     ops = ShellFileOperations.__new__(ShellFileOperations)
     out = ops._bounded_write_diff("line1\nline2\n", "line1\nlineX\n", "/tmp/x.py")
     diff_ok = out is not None and out.startswith("--- a/") and "+lineX" in out and "-line2" in out
@@ -207,7 +207,7 @@ def test_bounded_write_diff_produces_unified_diff() -> None:
 
 def test_bounded_write_diff_truncates_huge_delta() -> None:
     # 期望: 超 400 行 diff 被截断为头尾 40 + 统计行
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     ops = ShellFileOperations.__new__(ShellFileOperations)
     old = "".join(f"old{i}\n" for i in range(1000))
     new = "".join(f"new{i}\n" for i in range(1000))

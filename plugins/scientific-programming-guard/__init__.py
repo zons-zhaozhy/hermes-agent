@@ -417,7 +417,7 @@ def _check_guessed_kwargs(tree: ast.AST, path: str) -> list:
 def _session_has_read(src_file: Path) -> bool:
     """本会话(进程内所有 task)是否读过该文件。
 
-    读信号来自 tools.file_tools_read_tracking 的进程级 _read_tracker
+    读信号来自 tools.builtin.files.tracking 的进程级 _read_tracker
     (read_history 按任务记录 read_file 触过的路径)。
 
     Contract:
@@ -426,7 +426,7 @@ def _session_has_read(src_file: Path) -> bool:
         否则 False; 记账模块不可导入 → True(探测失败不拦车, fail-open)
     """
     try:
-        from tools.file_tools_read_tracking import _read_tracker
+        from tools.builtin.files.tracking import _read_tracker
     except Exception:
         logger.warning("R5 read-ledger 不可达, 参数防线探测 fail-open", exc_info=True)
         return True
