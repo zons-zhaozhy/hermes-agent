@@ -201,7 +201,8 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
-def _missing_name_error(position: int, raw: dict[str, Any], outer_name: str = "") -> str:
+def _missing_name_error(position: int, raw: dict[str, Any], outer_name: str = "",
+                        stray_strings: list[str] | None = None) -> str:
     """Contract: returns the rejection for a ``calls[position]`` entry lacking ``name``.
 
     Preconditions: ``raw`` is a dict whose ``name`` is empty/missing; ``outer_name`` is the
@@ -218,6 +219,14 @@ def _missing_name_error(position: int, raw: dict[str, Any], outer_name: str = ""
     if isinstance(raw_args, dict) and str(raw_args.get("name") or "").strip():
         note = (" — the 'name' key is nested inside 'arguments': it belongs at the entry "
                 "level, beside 'arguments'")
+    elif stray_strings:
+        # `[{"action": ...}, "name", "process_manage"]`: the tool name was emitted as
+        # loose array elements after the entry. Echo the repaired entry so the resend is right.
+        tool_name = stray_strings[-1] if stray_strings[-1] != "name" and len(stray_strings) > 1 else ""
+        repaired = {"calls": [{"name": tool_name or "<tool_name>", "arguments": raw.get("arguments") or {}}]}
+        note = (f" — you emitted {stray_strings!r} as separate array elements after the entry; "
+                "a calls[] entry is ONE object with 'name' and 'arguments' side by side. "
+                f"Corrected payload: {json.dumps(repaired, ensure_ascii=False)}")
     elif outer_name:
         note = (f" — you put 'name' = {outer_name!r} at the outer level, beside 'calls'; "
                 "each calls[] entry carries its own 'name'. Corrected shape: "
@@ -330,7 +339,9 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
                     "tool_call: calls[%d] was missing 'name'; lifted nested "
                     "arguments.name=%r (dominant malformed form)", position, candidate)
             else:
-                return [], _missing_name_error(position, raw, str(args.get("name") or "").strip())
+                return [], _missing_name_error(
+                    position, raw, str(args.get("name") or "").strip(),
+                    stray_strings=[s for s in raw_calls if isinstance(s, str)])
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")

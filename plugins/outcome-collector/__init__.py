@@ -40,6 +40,8 @@ _NAMESPACE = "outcome_collector"
 
 # Flush when in-memory buffer reaches this many entries
 _FLUSH_THRESHOLD = 50
+# findings.md older than this is a stopped analyzer's leftover, not a live signal.
+_FINDINGS_MAX_AGE_DAYS = 7
 
 # Tools whose args we never capture (privacy / noise)
 _NO_ARG_TOOLS = frozenset({
@@ -477,6 +479,15 @@ def _check_findings_for_injection() -> Optional[str]:
 
         findings_path = _m.get_findings_path()
         if not findings_path.exists():
+            return None
+        # A findings file nobody refreshes is history, not a live signal: the analyzer job
+        # can sit disabled for months while this injection keeps repeating its old verdicts.
+        age_days = (time.time() - findings_path.stat().st_mtime) / 86400
+        if age_days > _FINDINGS_MAX_AGE_DAYS:
+            logger.info(
+                "outcome-collector: findings.md is %.0f days old; not injecting (analyzer not running?)",
+                age_days,
+            )
             return None
 
         content = findings_path.read_text(encoding="utf-8-sig").strip()

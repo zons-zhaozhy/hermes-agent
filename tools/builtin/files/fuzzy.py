@@ -371,8 +371,40 @@ def _matched_regions(content: str, matches: list[Span]) -> str:
     return "".join(content[start:end] for start, end in matches)
 
 
+def _enclosing_block_name(content: str, start: int) -> str:
+    """Name of the nearest enclosing def/class/function heading above ``start`` ('' when none).
+
+    Walks up to the first non-blank line indented less than the match line; language
+    is not known here, so the name is taken from the token that follows the common
+    declaration keywords, else from the identifier before the first '('.
+    """
+    line_start = content.rfind("\n", 0, start) + 1
+    match_indent = len(content[line_start:]) - len(content[line_start:].lstrip())
+    pos = line_start
+    while pos > 0:
+        prev_start = content.rfind("\n", 0, pos - 1) + 1
+        line = content[prev_start:pos - 1]
+        pos = prev_start
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "*", "/*", "@", ")")):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent >= match_indent:
+            continue
+        for keyword in ("def ", "class ", "function ", "interface ", "enum "):
+            head, sep, rest = stripped.partition(keyword)
+            if sep and not head:
+                name = rest.split("(")[0].split(":")[0].split("{")[0].split("<")[0].strip()
+                return f"{keyword.strip()} {name}" if name else ""
+        before_paren = stripped.split("(")[0].strip()
+        if before_paren.endswith(")"):
+            return ""
+        return before_paren.split()[-1] if " " in before_paren or before_paren else ""
+    return ""
+
+
 def _format_match_locations(content: str, matches: list[Span], cap: int = 5) -> str:
-    """Render up to ``cap`` match positions as 'L<line>: <snippet>' rows."""
+    """Render up to ``cap`` match positions as 'L<line> [<enclosing block>]: <snippet>' rows."""
     rows = []
     for start, _end in matches[:cap]:
         line_no = content.count("\n", 0, start) + 1
@@ -383,7 +415,9 @@ def _format_match_locations(content: str, matches: list[Span], cap: int = 5) -> 
         snippet = content[line_start:line_end].strip()
         if len(snippet) > 80:
             snippet = snippet[:77] + "..."
-        rows.append(f"  L{line_no}: {snippet}")
+        block = _enclosing_block_name(content, start)
+        where = f"L{line_no} in {block}" if block else f"L{line_no}"
+        rows.append(f"  {where}: {snippet}")
     extra = len(matches) - cap
     if extra > 0:
         rows.append(f"  ... and {extra} more")

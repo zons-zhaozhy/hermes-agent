@@ -1916,12 +1916,11 @@ def _handle_terminal(args, **kw):
     if not isinstance(heartbeat, int) or isinstance(heartbeat, bool) or heartbeat < 0:
         return tool_error("heartbeat must be a whole number of seconds (0 disables; positive values are clamped to min 60).")
     if not args.get("background", False):
-        if notify or watch_patterns or notify_on_complete:
-            return tool_error(
-                "notify only applies to background commands (foreground "
-                "results return directly). Either drop it, or run as "
-                "terminal(command=..., background=true, notify=...)."
-            )
+        # Foreground results return directly, so the notification flags have nothing
+        # to do; refusing them only spent a model turn on a resend (135/7d measured).
+        notify = None
+        watch_patterns = None
+        notify_on_complete = False
         heartbeat = 0
         if args.get("pty", False):
             return tool_error(
