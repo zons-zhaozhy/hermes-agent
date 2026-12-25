@@ -152,3 +152,51 @@ def test_a_real_duplicate_check_verdict_arrives_as_a_note_not_a_veto() -> None:
                                   tool_call_id=cid, session_id="s-dup-real")
     assert note is not None  # 期望: 查重的结论随这次写入的结果送回
     assert "查重" in note or "重复" in note  # 期望: 送到的是查重那条结论
+
+
+def test_coding_standards_and_test_probe_verdicts_also_arrive_as_notes() -> None:
+    """另两道检查的真实命中：编码规范违规、测试文件导入的模块没跑过，都只提醒不拦。
+
+    两道各自的判定函数单独调用都返回 action="block"；合进写前检查后要降为提醒，
+    并且正文出现在这次写入的工具结果里。
+    """
+    from plugins import _advisory
+    from plugins import guards as guards_pkg
+
+    root = Path(__file__).resolve().parents[2]
+    cases = [
+        ("coding standards：except 块里只有 pass",
+         {"path": "/tmp/zz_cs_probe_real.py",
+          "content": "def f():\n    try:\n        return 1\n    except Exception:\n        pass\n"},
+         "CodingStandards"),
+        ("test probe：测试导入的仓库内模块本会话没跑过",
+         {"path": str(root / "tests" / "test_zz_probe_real.py"),
+          "content": "from hermes_constants import get_hermes_home\n\n"
+                     "def test_x():\n    assert get_hermes_home()\n"},
+         "TEST-PROBE"),
+    ]
+
+    class _Ctx:
+        def __init__(self) -> None:
+            self.hooks: list[tuple[str, Any]] = []
+
+        def register_hook(self, name: str, fn: Any, *a: Any, **kw: Any) -> None:
+            self.hooks.append((name, fn))
+
+    for label, args, marker in cases:
+        _advisory._PENDING.clear()
+        ctx = _Ctx()
+        guards_pkg.register(ctx)
+        bundled = [cb for name, cb in ctx.hooks
+                   if name == "pre_tool_call"
+                   and getattr(cb, "__module__", "") == "plugins.guards"]
+        assert bundled  # 期望: 聚合钩子在场
+        cid = f"c-real-{marker}"
+        sid = f"s-real-{marker}"
+        outs = [cb(tool_name="write_file", args=args, session_id=sid,
+                   tool_call_id=cid, cwd=str(root)) for cb in bundled]
+        assert not [o for o in outs if isinstance(o, dict) and o.get("action") == "block"], label
+        note = _advisory.append_notes(tool_name="write_file", args=args,
+                                      result='{"output": "written", "exit_code": 0}',
+                                      tool_call_id=cid, session_id=sid)
+        assert note is not None and marker in note, label  # 期望: 这一道的结论随结果送回
