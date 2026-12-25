@@ -76,7 +76,10 @@ class GoalStatusMixin:
         return self.is_active() or self.awaiting_user()
 
     def blocker_check_due(self) -> bool:
-        return self.awaiting_user() and 0 < getattr(self._state, "next_blocker_check_at", 0.0) <= time.time()
+        # Legacy needs_user rows also have timers. Only an explicit external check may run unattended.
+        s = self._state
+        return (s is not None and s.last_verdict == "needs_external" and self.awaiting_user()
+                and 0 < s.next_blocker_check_at <= time.time())
 
     def has_goal(self) -> bool:
         return self._state is not None and self._state.status in {"active", "paused"}

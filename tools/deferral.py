@@ -30,10 +30,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from session_rules.recovery import (
+    BRIDGE_TOOL_NAMES, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME, normalize_tool_call_entries,
+)
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
-    BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
+    CHARS_PER_TOKEN,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
     _registry_toolset, build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
@@ -1106,7 +1109,6 @@ __all__ = [
     "is_deferrable_tool_name",
     "listing_token_budget",
     "load_config",
-    "normalize_tool_call_entries",
     "out_of_scope_reason",
     "resolve_underlying_call",
     "scope_block_reason",

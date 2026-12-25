@@ -104,7 +104,7 @@ _HOOK_TIMEOUT_DEGRADE_HOOKS: set[str] = {"pre_llm_call"}
 # unstarted instead of queueing more wall clock.
 _HOOK_TURN_BUDGET_FACTOR = 1.5
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
-_HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
+_HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop", "llm_http_response"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
 # The back-off is keyed per session (one process serves many; a callback that timed out in one
 # session is no evidence it would in the others) and ends as soon as no worker of that callback
@@ -1029,6 +1029,8 @@ class PluginDispatchMixin:
         budget timeout fails the unit of work closed instead of degrading to its no-verdict path."""
         from hermes_cli.plugins import VALID_HOOKS
 
+        if hook_name == "llm_http_response" and inspect.iscoroutinefunction(callback):
+            raise TypeError("llm_http_response callbacks must be synchronous and nonblocking")
         handle = context._track_callback("hook", hook_name, callback, self._hooks, VALID_HOOKS)
         plugin_id = getattr(context, "plugin_id", None)
         manifest_name = getattr(getattr(context, "manifest", None), "name", None)

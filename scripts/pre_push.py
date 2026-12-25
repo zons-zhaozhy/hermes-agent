@@ -37,18 +37,23 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from hermes_agent.compat.paths import current_path
-from pm.filesystem import is_junction
-from scripts.check_detached_spawns import (
-    SCAN_ROOT_FILES as _DETACHED_ROOT_FILES,
-    SCAN_TREES as _DETACHED_TREES,
-    SKIP_PARTS as _DETACHED_SKIP_PARTS,
-)
 from scripts.ci.check_dockerfile_downloads import matches_dockerfile
+
+from pm.filesystem import is_junction
 from scripts.code_health import gitio
 from scripts.code_health.guard_runner import SCOPED_PY_GUARD_SCRIPTS
 from scripts.code_health.ruff_runner import resolve_ruff
+from scripts.code_health.scope import (
+    JS_EXTS as _JS_EXTS,
+    PATH_ARG_LIMIT as _PATH_ARG_LIMIT,
+    RUFF_SUFFIXES,
+    detached_spawn_py_files as _detached_spawn_py_files,
+    footgun_py_files as _footgun_py_files,
+    full_guard_triggers as _full_guard_triggers,
+    ruff_needs_full,
+    select_fast_guards as _select_fast_guards,
+)
 
-_JS_EXTS = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts"})
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _PATH_ARG_LIMIT = 500
@@ -319,68 +324,6 @@ def _worktree_is_clean(repo: Path, *, allow_untracked: bool) -> bool:
     return not gitio.git(repo, *args, check=False).strip()
 
 
-def _footgun_py_files(py_files: list[str]) -> list[str]:
-    prefixes = tuple(current_path(top) + "/" for top in _FOOTGUN_ROOTS)
-    return [rel for rel in py_files if rel.startswith(prefixes)]
-
-
-def _detached_spawn_py_files(py_files: list[str]) -> list[str]:
-    prefixes = tuple(current_path(tree) + "/" for tree in _DETACHED_TREES)
-    root_files = {current_path(name) for name in _DETACHED_ROOT_FILES}
-    out: list[str] = []
-    for rel in py_files:
-        if rel not in root_files and not rel.startswith(prefixes):
-            continue
-        path = Path(rel)
-        if _DETACHED_SKIP_PARTS.intersection(path.parts) or path.name.startswith("test_"):
-            continue
-        out.append(rel)
-    return out
-
-
-def _full_guard_triggers(
-    changed: list[str], py_files: list[str], existing_sorted: list[str]
-) -> dict[str, bool]:
-    """Guards whose config/definition/scale changed enough to require their full-repo run."""
-    too_many_py = len(py_files) > _PATH_ARG_LIMIT
-    changed_set = set(changed)
-    return {
-        "shebangs": len(existing_sorted) > _PATH_ARG_LIMIT or "scripts/check_bash_shebangs.py" in changed_set,
-        "footguns": too_many_py or "scripts/check-windows-footguns.py" in changed_set,
-        "detached-spawns": too_many_py or "scripts/check_detached_spawns.py" in changed_set,
-        "config-writers": too_many_py or "scripts/check_config_yaml_writers.py" in changed_set,
-        "config-readers": too_many_py or "scripts/check_config_yaml_readers.py" in changed_set,
-        "profile-create-entry": too_many_py or "scripts/check_profile_create_entry.py" in changed_set,
-        "install-root": too_many_py
-        or bool(
-            changed_set
-            & {
-                "pyproject.toml",
-                ".gitattributes",
-                "scripts/install_root_lint.py",
-                "scripts/install_root_lint_baseline.json",
-            }
-        ),
-        "packaged-imports": too_many_py
-        or "pyproject.toml" in changed_set
-        or "scripts/check_packaged_imports.py" in changed_set
-        or any(Path(p).name == "__init__.py" for p in changed),
-        "backend-imports": too_many_py
-        or any(
-            p.startswith("persistence/")
-            or p
-            in {
-                "persistence_assembly.py",
-                "hermes_state_loop_guard.py",
-                "tools/session_search_tool.py",
-                "scripts/ci/check_backend_imports.py",
-            }
-            for p in changed
-        ),
-        "lazy-deps": too_many_py or "scripts/ci/check_lazy_deps_imports.py" in changed_set,
-    }
-
-
 _DISK_WALKING_FULL_GUARDS = frozenset(
     {
         "footguns",
@@ -403,10 +346,11 @@ def _needs_strict_clean(repo: Path, changed: list[str]) -> bool:
         return True
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
     py_files = [p for p in existing_sorted if p.endswith(".py")]
-    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
-    return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards))
+    # A whole-tree ruff (config, pin or ignore-file edit) would lint untracked scratch .py too.
+    return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards)) or ruff_needs_full(changed)
 
 
 def _select_fast_guards(
@@ -507,6 +451,7 @@ def _plan_scoped_guard_jobs(
     base: str,
     head: str,
     full_triggers: dict[str, bool],
+    changed: list[str] | None = None,
 ) -> list[CheckJob]:
     jobs: list[CheckJob] = []
 
@@ -544,7 +489,7 @@ def _plan_scoped_guard_jobs(
         )
 
     footgun_script = repo / "scripts/check-windows-footguns.py"
-    footgun_files = _footgun_py_files(py_files)
+    footgun_files = _footgun_py_files(existing_sorted)
     if footgun_files and not full_triggers["footguns"] and footgun_script.is_file():
         jobs.append(
             CheckJob(
@@ -571,7 +516,10 @@ def _plan_scoped_guard_jobs(
         for name, script_rel in SCOPED_PY_GUARD_SCRIPTS.items()
         if not full_triggers[name] and (repo / script_rel).is_file()
     ]
-    if py_files and scoped_names and runner.is_file():
+    # shims also runs when the only .py change is a deletion (a removed shim has no file to pass).
+    # Not on .py-free pushes: its stray scan reads untracked files, which a clean-HEAD push ignores.
+    any_py = py_files or any(p.endswith(".py") for p in changed or ())
+    if scoped_names and (py_files or ("shims" in scoped_names and any_py)) and runner.is_file():
         jobs.append(
             CheckJob(
                 f"py guards ({','.join(scoped_names)})",
@@ -665,14 +613,18 @@ def plan_checks(
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
     existing_set = set(existing_sorted)
     py_files = [p for p in existing_sorted if p.endswith(".py")]
-    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
 
     jobs: list[CheckJob] = []
-    if py_files:
-        ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
-        jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--config", str(repo / "ruff.toml"), "--", *py_files), repo))
+    ruff_files = [p for p in existing_sorted if p.endswith(RUFF_SUFFIXES)]
+    if ruff_needs_full(changed) or ruff_files:
+        ruff = [*(ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)), "check", "--config", str(repo / "ruff.toml")]
+        if ruff_needs_full(changed):  # a config, pin or ignore-file edit reaches every file
+            jobs.append(CheckJob("ruff (whole tree)", (*ruff, "."), repo))
+        else:
+            jobs.append(CheckJob("ruff (changed .py)", (*ruff, "--force-exclude", "--", *ruff_files), repo))
 
-    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers))
+    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers, changed))
 
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)

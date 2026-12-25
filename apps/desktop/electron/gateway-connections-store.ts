@@ -57,7 +57,7 @@ import {
 } from './connection-registry'
 import { tightenSecretFileMode } from './hardening'
 import { NativeAuthChangedError } from './native-access-token'
-import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -85,11 +85,13 @@ export interface ConnectionsChange {
   reason: 'removed' | 'saved' | 'updated'
 }
 
+export interface RegistrySnapshots {
+  before: ConnectionRegistry
+  after: ConnectionRegistry
+}
+
 /** `before`/`after`: the list as last announced and as now read (a removed entry is only in `before`). */
-export type RegistryChangeHandler = (
-  changes: ConnectionsChange[],
-  lists: { after: ConnectionRegistry; before: ConnectionRegistry }
-) => void
+export type RegistryChangeHandler = (changes: ConnectionsChange[], lists: RegistrySnapshots) => void
 
 export interface GatewayConnectionsStoreDeps {
   /** The store directory (main's ROOT Hermes home, through symlinks). */
@@ -757,7 +759,8 @@ export interface GatewayConnectionsStore {
   read(): ConnectionRegistry
   /** `read`, but a store that cannot be read throws instead of answering a local-only list. */
   readStrict(): ConnectionRegistry
-  write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): void
+  /** The locked snapshots on either side of this write, including any rebase. */
+  write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): RegistrySnapshots
   invalidate(): void
   /** A NativeTokenStoreIo over the tokens file, keyed by connection id (unbound URLs fall back). */
   nativeTokenIo(log?: (message: string) => void): NativeTokenStoreIo
@@ -922,12 +925,16 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     }
   }
 
-  function write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): void {
+  function write(
+    registry: ConnectionRegistry,
+    editBase?: ConnectionRegistry,
+    onCommitted?: () => void
+  ): RegistrySnapshots {
     const base = editBase ?? cache ?? read()
     const baseRevision = cacheRevision
     const plain = plainSecrets(registry, deps.decrypt).registry
 
-    withStoreLockSync(file, stillOurs => {
+    return withStoreLockSync(file, stillOurs => {
       const { corrupt, doc } = readDoc<StoreDoc>(file)
       const disk = normalizeRegistry(doc)
       const moved = editBase !== undefined || revisionOf(doc) !== baseRevision
@@ -937,6 +944,8 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       // Cleanup can throw after the registry replacement already landed.
       onCommitted?.()
       dropTokens(signedInIdsGone(disk, stored), disk, stored)
+
+      return { before: disk, after: stored }
     })
   }
 
@@ -1018,7 +1027,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
     // Use the import lock order. Neither the watcher cache nor lastRead
     // describes the sign-in that started a network round trip.
-    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) {
       return withStoreLockSync(file, registryOurs => withStoreLockSync(tokensFile, tokensOurs => {
         const registry = readDoc<StoreDoc>(file).doc
         const read = readDoc<TokensDoc>(tokensFile)
@@ -1033,20 +1042,31 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         const doc = emptyTokens(read.doc)
         const bound = id && doc.tokens[id]
         const usable = bound && boundSet(bound, entry)
+        const removeSelected = () => {
+          const entries = usable ? doc.tokens : doc.unbound[url] ? doc.unbound : doc.undecrypted
+          delete entries[usable ? id! : url]
+        }
         let stored = usable || doc.unbound[url]
 
         if (!stored && doc.undecrypted[url]) {
           stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
         }
 
+        if (logout !== undefined && nativeLoginKey(stored) !== logout) {
+          return false
+        }
         if (
-          !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
+          (logout === undefined && !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected))) ||
           (next && !matchesMachine(next, entry))
         ) {
           throw new NativeAuthChangedError()
         }
 
-        replaceUrlTokens(doc, url, id, next)
+        if (logout === undefined) {
+          replaceUrlTokens(doc, url, id, next)
+        } else {
+          removeSelected()
+        }
         doc.revision += 1
         const ownsBoth = () => registryOurs() && tokensOurs()
 

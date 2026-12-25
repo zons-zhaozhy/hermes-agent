@@ -812,3 +812,10 @@ def test_staged_lane_judges_the_index_not_the_worktree(tmp_path, monkeypatch):
 
     _git(repo, "add", "pkg/a.py")
     assert pre_push.main(["--repo", str(repo), "--staged"]) == 1
+
+
+@pytest.mark.parametrize(
+    "changed", ["scripts/ci/state_db_access_allowlist.tsv", "scripts/ci/check_backend_imports.py"]
+)
+def test_the_state_db_allowlist_triggers_the_full_backend_imports_guard(changed):
+    assert pre_push._full_guard_triggers([changed], [], [changed])["backend-imports"] is True

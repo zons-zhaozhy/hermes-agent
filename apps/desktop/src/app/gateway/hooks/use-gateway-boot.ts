@@ -134,6 +134,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
+import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
 import { useLauncherTransitions } from './use-launcher-transitions'
@@ -173,19 +174,6 @@ const RECONNECT_ESCALATE_AFTER_MS = 300_000
 // forced wake reconnects (online / power resume) are coalesced into one per
 // window instead of tearing down every secondary socket on each signal (#94769).
 const WAKE_RECONNECT_HOLDOFF_MS = 15_000
-
-// Bounded self-heal for a failed REMOTE boot (#82679): main classifies every
-// fault it can see (via getBootProgress().retryable); the renderer adds the one
-// it cannot — a valid remote WebSocket dial that fails before becoming usable.
-// The renderer re-attempts the whole boot with the same full-jitter backoff the
-// post-boot reconnect loop uses, up to this many attempts. Retries are bounded
-// and end in the real recovery affordance (the boot-failure overlay with
-// Retry / Settings), never an infinite spinner. Local failures and confirmed
-// reauth rejections never enter this loop.
-const BOOT_RETRY_MAX_ATTEMPTS = 5
-// Base delay for boot retries. Deliberately slower than the socket reconnect
-// loop's 300ms: each attempt may rebuild an SSH master + remote dashboard.
-const BOOT_RETRY_BASE_DELAY_MS = 2_000
 
 /** Registry identity whose runtimes died with the primary connection. */
 export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'connectionId' | 'mode'>): null | string {
@@ -501,7 +489,7 @@ export function useGatewayBoot({
 
     const wakeRecovery = createWakeRecovery({
       canProbe: () => !cancelled && bootCompleted && gatewayOpen() && !$gatewaySwitching.get(),
-      canReconnect: () => !cancelled && !primaryReauth.getError() && !gatewayOpen() && !$gatewaySwitching.get(),
+      canReconnect: source => !cancelled && (source === 'manual' || !gateway.signedOut) && !primaryReauth.getError() && !gatewayOpen() && !$gatewaySwitching.get(),
       getWorkingSessionCount: () => $workingSessionIds.get().length,
       onReprobeForceClose: () => {
         ownCloseReason = 'timeout'
@@ -717,7 +705,7 @@ export function useGatewayBoot({
     function scheduleReconnect(manual?: { profile: string; activationEpoch: number }) {
       if (
         cancelled ||
-        primaryReauth.getError() ||
+        gateway.signedOut || primaryReauth.getError() ||
         wakeRecovery.isReconnecting() ||
         reconnectTimer !== null ||
         gatewayOpen() ||
@@ -960,7 +948,8 @@ export function useGatewayBoot({
       }
 
       let switchToken: null | ReturnType<typeof beginGatewaySwitch> = null
-
+      const previousProfile = normalizeProfileKey($activeGatewayProfile.get())
+      const openChat = snapshotOpenChat()
       try {
         // Barrier up + machine-context reset + session wipe, in one synchronous
         // step — the shared commit point of every connection switch. Keep this
@@ -977,6 +966,12 @@ export function useGatewayBoot({
         resetReconnectBackoff()
         primaryReauth.clear()
         bootFailed = false
+
+        // Light reuses the first-run form over the failure dialog. A successful
+        // Apply closes that form before the replacement socket has opened.
+        if (desktop.remoteOnlyBackend && $desktopBoot.get().error) {
+          resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+        }
 
         gateway.close()
         // The primary mode is changing, but registered v2 sources remain
@@ -1005,12 +1000,14 @@ export function useGatewayBoot({
         // A connection apply re-homes the primary: resolve the profile it
         // serves there first so connection and profile publish as one pair.
         const profileLookup = lookupPrimaryProfile(conn)
-        const primaryProfile = await profileLookup.catch(() => normalizeProfileKey(primaryProfileOverride(conn)))
+        const resolvedProfile = await profileLookup.catch(() => null)
+        const primaryProfile = resolvedProfile ?? normalizeProfileKey(primaryProfileOverride(conn))
 
         if (!ownsSwitch()) {
           return
         }
 
+        restoreSameBackendTranscript(primaryConnection, conn, resolvedProfile === previousProfile, openChat)
         publish(conn)
         recordPrimaryConnection(conn, primaryProfile)
 
@@ -1034,16 +1031,8 @@ export function useGatewayBoot({
 
         initialDialCompleted = true
 
-        // Same shape as boot(): profile first (session scope depends on it),
-        // then the independent fetches concurrently. refreshActiveProfile is
-        // explicit here: the rail's $profiles still shows the PREVIOUS
-        // backend's list after a connection/mode apply, and nothing else
-        // re-pulls /api/profiles deterministically post-switch — leaving the
-        // rail stale or (if a stale in-flight response landed) collapsed
-        // (#85731). Best-effort like the rest: a failure keeps the cached
-        // list rather than blanking the rail. NOT awaited: refreshProfiles
-        // now carries a bounded retry chain (#70679), and switch completion
-        // must not wait out backoff timers against an unhealthy backend.
+        // Adopt profile before session-scoped reads. Re-fetch the rail from
+        // the new machine (#85731), without waiting for its retry backoff.
         if (
           !(await adoptPrimaryProfile(
             conn,
@@ -1109,13 +1098,8 @@ export function useGatewayBoot({
         return
       }
 
-      // Soft switch / post-boot startHermes re-emits progress — ignore so the
-      // cold-boot CONNECTING overlay stays down. A boot that ended in failure
-      // is concluded too: replaying its steps would take the recovery overlay
-      // back down. Post-boot errors are gated:
-      // only confirmed reauth takes the full-screen recovery surface. Transient
-      // ticket-mint / host-unreachable failures must stay in the reconnect loop
-      // (otherwise a 1–3 min blip bricks reading/drafting behind "couldn't start").
+      // Late progress must not hide recovery or cover a healthy chat.
+      // Only confirmed reauth can interrupt a reconnect.
       if ($gatewaySwitching.get() || bootCompleted || bootFailed) {
         // The blocked-update screen is not a boot step: a pool/profile backend
         // can meet a hold after the primary booted (R8 M6).
@@ -1677,20 +1661,23 @@ export function useGatewayBoot({
         // ensureBackend spawns/reuses it from the pool. Full peers use the source/profile Electron
         // pinned before loading. Bounded like the reconnect path (#93454): a wedged main-process
         // round-trip must not hang "Starting Hermes…" forever. Initial boot rides out a full backend
-        // cold spawn, so it gets the shared 45s backend-boot budget, not the 20s reconnect budget.
+        // cold spawn, so it gets the shared backend-boot budget, not the shorter reconnect budget.
         const first = await cloudPrimary.startupDial(() => getWindowBackend(true), BACKEND_BOOT_WAIT_TIMEOUT_MS)
 
+        // Main waits for a first-run choice even while Portal is open or has no agents.
+        // Only charge the connection budget once the user has chosen a backend.
         const conn = await withPausableTimeout(
           first.dial,
           first.budgetMs,
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
-          () => $desktopBoot.get().phase === 'backend.default-plugins',
+          () =>
+            $desktopBoot.get().phase === 'bootstrap.choice' || $desktopBoot.get().phase === 'backend.default-plugins',
           undefined,
           bootAbort.signal
         )
 
-        if (cancelled) {
+        if (!attemptLive()) {
           return
         }
 
@@ -1712,7 +1699,7 @@ export function useGatewayBoot({
         const profileLookup = lookupPrimaryProfile(conn)
         const primaryProfile = await profileLookup.catch(() => normalizeProfileKey(primaryProfileOverride(conn)))
 
-        if (cancelled) {
+        if (!attemptLive()) {
           return
         }
 
@@ -1759,6 +1746,10 @@ export function useGatewayBoot({
         // reaches the recovery affordance instead of hanging "Starting Hermes…".
         const wsUrl = await mintBootGatewayWsUrl(desktop, conn, bootAbort.signal)
 
+        if (!attemptLive()) {
+          return
+        }
+
         // Only a valid WebSocket dial against a remote descriptor counts as a
         // transient renderer-side failure; URL and capability failures stay
         // terminal at their own boundaries.
@@ -1794,21 +1785,25 @@ export function useGatewayBoot({
 
               await gateway.connect(url)
             },
-            isCancelled: () => cancelled,
+            isCancelled: () => !attemptLive(),
             initialUrl: wsUrl
           })
+        }
+
+        if (!attemptLive()) {
+          return
         }
 
         stage = 'connected'
         initialDialCompleted = true
 
-        if (cancelled) {
-          return
-        }
-
         void reportStartupLatency(desktop, (method, params) => gateway.request(method, params))
 
         await adopted // before the cwd seed
+
+        if (!attemptLive()) {
+          return
+        }
 
         setDesktopBootStep({
           phase: 'renderer.config',
@@ -1824,7 +1819,7 @@ export function useGatewayBoot({
           restReads
         ])
 
-        if (cancelled) {
+        if (!attemptLive()) {
           return
         }
 
@@ -1836,55 +1831,64 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         warnIfBackendNeedsAttention()
       } catch (err) {
-        bootAttemptSeq += 1 // this attempt's in-flight reads no longer publish
+        // A new connection can be applied while the initial dial is pending.
+        // Its predecessor must never fail or retry over the new connection.
+        if (!attemptLive()) {
+          return
+        }
+
+        const failureId = ++bootAttemptSeq // this attempt's in-flight reads no longer publish
         // A Cloud primary (refused login, asleep, waking) parks: the normal shell, no boot retry or
         // recovery overlay, no automatic redial; the user's own open is the wake (./cloud-primary).
-        if (!cancelled && cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {
+        if (cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {
           primaryReauth.finishBootOverlay()
           setSessionsLoading(false)
 
           return
         }
 
-        if (!cancelled) {
-          const message = err instanceof Error ? err.message : String(err)
+        const message = err instanceof Error ? err.message : String(err)
 
-          // Main's classification (#82679) still decides every failure it can
-          // see. The one it cannot see is the renderer-owned WebSocket dial:
-          // after a renderer reload main serves its cached descriptor with a
-          // stale `backend.ready / retryable:false` snapshot, so a remote dial
-          // that never became usable is retryable on its own. Anything after a
-          // successful dial keeps the terminal recovery surface.
-          const decision = await decideBootRetry({
-            attempt: bootRetryAttempt,
-            bootFailureIsRetryable,
-            connection: bootConnection,
-            defaultBaseDelayMs: BOOT_RETRY_BASE_DELAY_MS,
-            error: err,
-            maxAttempts: BOOT_RETRY_MAX_ATTEMPTS,
-            signal: bootAbort.signal,
-            stage,
-            startedAt: bootAttemptStartedAt
-          })
+        // Main's classification (#82679) still decides every failure it can
+        // see. The one it cannot see is the renderer-owned WebSocket dial:
+        // after a renderer reload main serves its cached descriptor with a
+        // stale `backend.ready / retryable:false` snapshot, so a remote dial
+        // that never became usable is retryable on its own. Anything after a
+        // successful dial keeps the terminal recovery surface.
+        const decision = await decideBootRetry({
+          attempt: bootRetryAttempt,
+          bootFailureIsRetryable,
+          connection: bootConnection,
+          error: err,
+          signal: bootAbort.signal,
+          stage,
+          startedAt: bootAttemptStartedAt
+        })
 
-          if (decision.retry && !cancelled) {
-            bootRetryAttempt += 1
-            bootFailed = false
-            resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
-            clearBootRetryTimer()
-            bootRetryTimer = setTimeout(() => {
-              bootRetryTimer = null
-              void boot()
-            }, decision.delayMs)
-
-            return
-          }
-
-          bootFailed = true
-          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
-          notifyError(err, translateNow('boot.errors.desktopBootFailed'))
-          setSessionsLoading(false)
+        if (cancelled || failureId !== bootAttemptSeq) {
+          return
         }
+
+        if (decision.retry) {
+          bootRetryAttempt += 1
+          bootFailed = false
+          resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+          clearBootRetryTimer()
+          bootRetryTimer = setTimeout(() => {
+            bootRetryTimer = null
+            void boot()
+          }, decision.delayMs)
+
+          return
+        }
+
+        bootFailed = true
+        failDesktopBoot(message, sshGatewayAttachErrorKind(err))
+        // Light's non-dismissible recovery already owns the error.
+        if (!desktop.remoteOnlyBackend) {
+          notifyError(err, translateNow('boot.errors.desktopBootFailed'))
+        }
+        setSessionsLoading(false)
       }
     }
 

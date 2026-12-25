@@ -148,11 +148,20 @@ def _special(mgr, kind, target, call, args, kwargs):
         except Exception:  # health: allow BLE001 -- the judge degrades to no failed-exit block
             failed_exits = None
         history = kwargs.get("recent_history")
+        # The viewer can still mirror an older goal. Check the original timestamp here too.
+        reply = kwargs.get("user_message") or ""
+        if mgr.awaiting_user() and not mgr.state.accepts_reply_at(kwargs.get("submitted_at")):
+            reply = ""
         with mgr.unless_replaced():
-            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""),
+                                               user_initiated=kwargs.get("user_initiated") is True,
+                                               user_message=reply,
+                                               verify_at=kwargs.get("verify_at") or 0.0,
                                                recent_history=history if isinstance(history, list) else None,
                                                failed_exits=failed_exits,
                                                count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+            if mgr.superseded:
+                decision = mgr.continue_after_edit(decision) or decision
         if mgr.superseded:
             mgr.refresh()
             return {"should_continue": False, "message": "", "verdict": "superseded"}

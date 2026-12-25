@@ -26,6 +26,7 @@ from. LOCAL rows (cron, CLI, TUI) restore from their private receipt and API row
 from datetime import datetime
 
 from gateway.config import Platform
+from gateway.user_device_bridge import release_if_not_local
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 
@@ -133,6 +134,9 @@ def mount_routed_session(authority, sid, plan, *, names_another=None):
         if routed is None and names_another:
             from gateway.session_detached import detach
             detach(authority, live, sid)  # the lane moved past it: its turns stay off the chat
+    if sid in getattr(authority, 'detached_resume_slots', ()):
+        from gateway.run_runtime import _start_detached_resumes
+        _start_detached_resumes(authority.runner, authority)
     return SessionRef(authority.profile_id, sid)
 
 
@@ -210,5 +214,6 @@ def follow_hand_off(authority, source, route, owner, local_owner):
         held = None
     elif local_owner != owner:
         held.source, held.route = source, route
+        release_if_not_local(authority, local_owner, source)
     if held is not None or owner in authority.sessions:
         authority._publish_route(source, owner, route)
