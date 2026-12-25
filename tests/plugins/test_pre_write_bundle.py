@@ -116,3 +116,39 @@ def test_soft_only_note_reaches_the_tool_result_without_blocking(monkeypatch) ->
                                   result='{"output": "written", "exit_code": 0}',
                                   tool_call_id="c1", session_id="s-soft")
     assert note is not None and "只有一条提醒" in note  # 期望: 正文随结果送达
+
+
+def test_a_real_duplicate_check_verdict_arrives_as_a_note_not_a_veto() -> None:
+    """真实判定的命中（不是假的提醒正文）：查重判出重复实现，走聚合之后仍只提醒、不拦。
+
+    duplicate_check 的判定函数单独调用会返回 action="block"。合进写前检查后，
+    这条命中要降为提醒，并且正文真的出现在这次写入的工具结果里。
+    """
+    from plugins import _advisory
+    from plugins import guards as guards_pkg
+
+    _advisory._PENDING.clear()
+
+    class _Ctx:
+        def __init__(self) -> None:
+            self.hooks: list[tuple[str, Any]] = []
+
+        def register_hook(self, name: str, fn: Any, *a: Any, **kw: Any) -> None:
+            self.hooks.append((name, fn))
+
+    ctx = _Ctx()
+    guards_pkg.register(ctx)
+    bundled = [cb for name, cb in ctx.hooks
+               if name == "pre_tool_call" and getattr(cb, "__module__", "") == "plugins.guards"]
+    assert bundled  # 期望: 聚合钩子在场
+    # 这个符号名在标准库 turtledemo 里已有同名定义，查重会判成疑似重复实现
+    args = {"path": "/tmp/zz_dup_probe_real.py", "content": "def f():\n    return 1\n"}
+    cid = "c-dup-real"
+    outs = [cb(tool_name="write_file", args=args, session_id="s-dup-real",
+               tool_call_id=cid, cwd="/tmp") for cb in bundled]
+    assert not [o for o in outs if isinstance(o, dict) and o.get("action") == "block"]  # 期望: 不拦
+    note = _advisory.append_notes(tool_name="write_file", args=args,
+                                  result='{"output": "written", "exit_code": 0}',
+                                  tool_call_id=cid, session_id="s-dup-real")
+    assert note is not None  # 期望: 查重的结论随这次写入的结果送回
+    assert "查重" in note or "重复" in note  # 期望: 送到的是查重那条结论
