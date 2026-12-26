@@ -21,6 +21,7 @@ overrides = [
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "pillow", specifier = "==13.0.0" },
     { name = "pynacl", specifier = ">=1.6,<1.7" },
+    { name = "spacy", specifier = ">=3.8,<4" },
     { name = "spacy-curated-transformers", marker = "sys_platform == 'never'" },
 ]
 
@@ -228,6 +229,126 @@ wheels = [
 ]
 
 [[package]]
+name = "alibabacloud-credentials"
+version = "1.0.13"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiofiles" },
+    { name = "alibabacloud-credentials-api" },
+    { name = "alibabacloud-tea" },
+    { name = "apscheduler" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0a/46/ff64c2f420532cb34503659a7cb48aec933594842f47b1803ffa1bdf30c1/alibabacloud_credentials-1.0.13.tar.gz", hash = "sha256:09ca3b2902ce139aaee7ac95b913490cb64aed39b639e86f5f020bce9de9269a", size = 47157, upload-time = "2026-12-14T19:38:28.886Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/15/3e8b8091d20fc5ec9fd95fd6ebed4c463002a354ee5fb8067b4fe0de0279/alibabacloud_credentials-1.0.13-py3-none-any.whl", hash = "sha256:7da43cf08db6f0e6926adf23870838502c85cae03ec41271bb85e461c6a9aa1c", size = 56333, upload-time = "2026-12-14T19:38:27.985Z" },
+]
+
+[[package]]
+name = "alibabacloud-credentials-api"
+version = "1.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7e/6145e2d132752f0de72701df556304c59dda311405a252a598ad6fd9b4de/alibabacloud_credentials_api-1.0.1.tar.gz", hash = "sha256:8ea0668a6558f6956b8d20b2e561d19a80ea29c22cf56a3004d434b24a981b36", size = 2314, upload-time = "2026-06-25T06:50:33.198Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0b/49/ff401af96d77d40ab918096d831bd3360f3eec60f10e65125e5789c4e617/alibabacloud_credentials_api-1.0.1-py3-none-any.whl", hash = "sha256:5f27889113214fc53493b3e918eb26d73dfab2022e22bdaac262849b8e58cbc0", size = 2230, upload-time = "2026-06-25T06:49:09.991Z" },
+]
+
+[[package]]
+name = "alibabacloud-dingtalk"
+version = "2.2.65"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-endpoint-util" },
+    { name = "alibabacloud-gateway-dingtalk" },
+    { name = "alibabacloud-gateway-spi" },
+    { name = "alibabacloud-openapi-util" },
+    { name = "alibabacloud-tea-openapi" },
+    { name = "alibabacloud-tea-util" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/46/0f/40312cb59239b5383e98fa70082db8b9b18bbecf1151610254e23332440f/alibabacloud_dingtalk-2.2.65.tar.gz", hash = "sha256:28e3ff2836c632db66f8cc7d4085b9434e186e8cae23ad56817057c55ad824cf", size = 2164431, upload-time = "2026-10-15T09:44:45.431Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/58/f5/692fa0f0718808e0831fa3d26632a9bc54524b89961c2fde0ce64e1432c7/alibabacloud_dingtalk-2.2.65-py3-none-any.whl", hash = "sha256:05834d82a53782fabf556049ac4b3f67259e1e87dfb3e9f0d231e33fdf70ddad", size = 2289799, upload-time = "2026-10-15T09:44:43.539Z" },
+]
+
+[[package]]
+name = "alibabacloud-endpoint-util"
+version = "0.0.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/7d/8cc92a95c920e344835b005af6ea45a0db98763ad6ad19299d26892e6c8d/alibabacloud_endpoint_util-0.0.4.tar.gz", hash = "sha256:a593eb8ddd8168d5dc2216cd33111b144f9189fcd6e9ca20e48f358a739bbf90", size = 2813, upload-time = "2025-06-12T07:20:52.572Z" }
+
+[[package]]
+name = "alibabacloud-gateway-dingtalk"
+version = "1.0.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-gateway-spi" },
+    { name = "alibabacloud-tea-util" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d2/40/751d8bdf133d7fcf053f10c98e8e506810e7bee06458a02eaaa14d30ac26/alibabacloud_gateway_dingtalk-1.0.2.tar.gz", hash = "sha256:acea8b0b1d11e0394913f0b0899ddd19c0bfceab716060449b57fcc250ceb300", size = 2938, upload-time = "2023-04-25T09:48:42.249Z" }
+
+[[package]]
+name = "alibabacloud-gateway-spi"
+version = "0.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-credentials" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cd/67/7cd36a36bf0ec53efd3fe31eaf398713f375b7b1cdcd32c51b6c0fdc09e2/alibabacloud_gateway_spi-0.0.4.tar.gz", hash = "sha256:73d6e20d65b54eed26d89c19640d3a7572e18c45ecada627f806f5dbe8ed2130", size = 4253, upload-time = "2026-06-25T06:34:08.238Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/45/85/81170c45e9d1240736f9776a1c690b958c975509381221b5f8d960b5376d/alibabacloud_gateway_spi-0.0.4-py3-none-any.whl", hash = "sha256:0d5256e95d8719da8ec9611b7ffbb12c2d26fdf7ce52c8f64e4e06350731e893", size = 4290, upload-time = "2026-06-25T06:34:07.22Z" },
+]
+
+[[package]]
+name = "alibabacloud-openapi-util"
+version = "0.2.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-tea-util" },
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f6/51/be5802851a4ed20ac2c6db50ac8354a6e431e93db6e714ca39b50983626f/alibabacloud_openapi_util-0.2.4.tar.gz", hash = "sha256:87022b9dcb7593a601f7a40ca698227ac3ccb776b58cb7b06b8dc7f510995c34", size = 7981, upload-time = "2026-01-15T08:05:03.947Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/08/46/9b217343648b366eb93447f5d93116e09a61956005794aed5ef95a2e9e2e/alibabacloud_openapi_util-0.2.4-py3-none-any.whl", hash = "sha256:a2474f230b5965ae9a8c286e0dc86132a887928d02d20b8182656cf6b1b6c5bd", size = 7661, upload-time = "2026-01-15T08:05:01.374Z" },
+]
+
+[[package]]
+name = "alibabacloud-tea"
+version = "0.4.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9a/7d/b22cb9a0d4f396ee0f3f9d7f26b76b9ed93d4101add7867a2c87ed2534f5/alibabacloud-tea-0.4.3.tar.gz", hash = "sha256:ec8053d0aa8d43ebe1deb632d5c5404339b39ec9a18a0707d57765838418504a", size = 8785, upload-time = "2025-03-24T07:34:42.958Z" }
+
+[[package]]
+name = "alibabacloud-tea-openapi"
+version = "0.4.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-credentials" },
+    { name = "alibabacloud-gateway-spi" },
+    { name = "alibabacloud-tea-util" },
+    { name = "cryptography" },
+    { name = "darabonba-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fd/ee/6db1df701153dc203fdf4e930924350d7cfd61c1ff727a45a531f7ea7783/alibabacloud_tea_openapi-0.4.9.tar.gz", hash = "sha256:b1ff59c07e65187d5cbe3610ee34fa4f9c9a1256464afd2bf1fef2d16701a58b", size = 67405, upload-time = "2026-12-15T16:11:13.399Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0f/6d/602f81dfb07ae6d5934220fee1fc162e2cdf88f8d2df3b036c2f1f9b70d8/alibabacloud_tea_openapi-0.4.9-py3-none-any.whl", hash = "sha256:66fd177e12730bebae9853fc5563e6cd141ecb0eb2d62c43707959be0f7ffe91", size = 40836, upload-time = "2026-12-15T16:11:11.997Z" },
+]
+
+[[package]]
+name = "alibabacloud-tea-util"
+version = "0.3.15"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alibabacloud-tea" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/01/22/d3ce00317d9ba963bcc48234210bd718c42425267ecb05881cbb189b1c76/alibabacloud_tea_util-0.3.15.tar.gz", hash = "sha256:79f78e596f6be03fb9565e34ac45420f3730e52888376cc9713bd07432a4c6cc", size = 7548, upload-time = "2026-07-17T10:15:04.213Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/29/6d05604c74f3b1326c317727c532e9054f56dca5299ff5b645f73425680d/alibabacloud_tea_util-0.3.15-py3-none-any.whl", hash = "sha256:afb3dd8ad5cd2f93804258fbbac4360c050462100499269795ea055c1644e193", size = 6709, upload-time = "2026-07-17T10:15:03.317Z" },
+]
+
+[[package]]
 name = "annotated-doc"
 version = "0.0.7"
 source = { registry = "https://pypi.org/simple" }
@@ -275,6 +396,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl", hash = "sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026", size = 134521, upload-time = "2026-11-01T11:20:05.59Z" },
+]
+
+[[package]]
+name = "apscheduler"
+version = "3.11.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tzlocal" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9a/3d/963e2e1cbda552fe468cf4cf4012d2578b284329b97d1cd8689afdb13636/apscheduler-3.11.4.tar.gz", hash = "sha256:057fc1520780346156f980dfb74e67ac37a447f09ae0502d0acf814b2d157ed8", size = 118733, upload-time = "2026-12-21T01:47:27.456Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/94/9a4213c49d7a0af57f3e707d0f2bb0b9cb1b7f8bb466700ee835e1c88e75/apscheduler-3.11.4-py3-none-any.whl", hash = "sha256:3f2382b3159137bd690363b816a44e8055f0a71b9365abe092d5883f9e1c9ab9", size = 65534, upload-time = "2026-12-21T01:47:25.96Z" },
 ]
 
 [[package]]
@@ -1188,6 +1321,22 @@ wheels = [
 ]
 
 [[package]]
+name = "darabonba-core"
+version = "1.0.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "alibabacloud-tea" },
+    { name = "requests" },
+    { name = "urllib3" },
+    { name = "websocket-client" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8d/f6/26fa861f74a6a46935db8be82f8bfdbc0d94b5d15a384290ac8a70da5d7b/darabonba_core-1.0.11.tar.gz", hash = "sha256:8ffd2577ebd85415c0f62ae695da7787c13daf8038588b519e95e782ce259183", size = 30269, upload-time = "2026-11-24T12:20:25.469Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/32/f7/5bb8915648935a93e26ec62b4e385979073d5a3e32f3438c86ccd31bf29f/darabonba_core-1.0.11-py3-none-any.whl", hash = "sha256:260f8e56f6969e667975d8482a61305997e9799e2a2d7a72f035a1431593dd46", size = 33353, upload-time = "2026-11-24T12:20:24.672Z" },
+]
+
+[[package]]
 name = "davey"
 version = "0.1.7"
 source = { registry = "https://pypi.org/simple" }
@@ -1477,6 +1626,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/49/85/12f0a49a7c4ffb70572b6c2ef13c90c88fd190debda93b23f026b25f9634/deprecated-1.3.1.tar.gz", hash = "sha256:b1b50e0ff0c1fddaa5708a2c6b0a6588bb09b892825ab2b214ac9ea9d92a5223", size = 2932523, upload-time = "2025-10-30T08:19:02.757Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/84/d0/205d54408c08b13550c733c4b85429e7ead111c7f0014309637425520a9a/deprecated-1.3.1-py2.py3-none-any.whl", hash = "sha256:597bfef186b6f60181535a29fbe44865ce137a5079f295b479886c82729d5f3f", size = 11298, upload-time = "2025-10-30T08:19:00.758Z" },
+]
+
+[[package]]
+name = "dingtalk-stream"
+version = "0.24.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "requests" },
+    { name = "websockets" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4c/44/102dede3f371277598df6aa9725b82e3add068c729333c7a5dbc12764579/dingtalk_stream-0.24.3-py3-none-any.whl", hash = "sha256:2160403656985962878bf60cdf5adf41619f21067348e06f07a7c7eebf5943ad", size = 27813, upload-time = "2025-10-24T09:36:57.497Z" },
 ]
 
 [[package]]
@@ -2155,6 +2317,7 @@ all = [
     { name = "httplib2" },
     { name = "httpx2" },
     { name = "mcp" },
+    { name = "oauthlib" },
     { name = "pyasn1" },
     { name = "python-multipart" },
     { name = "starlette" },
@@ -2186,6 +2349,12 @@ daytona = [
 ddgs = [
     { name = "ddgs" },
 ]
+dingtalk = [
+    { name = "alibabacloud-dingtalk" },
+    { name = "dingtalk-stream" },
+    { name = "python-socks" },
+    { name = "qrcode" },
+]
 discord = [
     { name = "discord-py", extra = ["voice"] },
 ]
@@ -2212,13 +2381,6 @@ exa = [
 fal = [
     { name = "fal-client" },
 ]
-dingtalk = [
-    { name = "alibabacloud-dingtalk" },
-    { name = "dingtalk-stream" },
-    { name = "python-socks" },
-    { name = "qrcode" },
-]
-
 feishu = [
     { name = "lark-oapi" },
     { name = "qrcode" },
@@ -2232,6 +2394,7 @@ google = [
     { name = "google-auth-httplib2" },
     { name = "google-auth-oauthlib" },
     { name = "httplib2" },
+    { name = "oauthlib" },
     { name = "pyasn1" },
 ]
 google-chat = [
@@ -2326,6 +2489,7 @@ termux-all = [
     { name = "httplib2" },
     { name = "httpx2" },
     { name = "mcp" },
+    { name = "oauthlib" },
     { name = "pyasn1" },
     { name = "python-multipart" },
     { name = "python-telegram-bot", extra = ["webhooks"] },
@@ -2414,6 +2578,7 @@ requires-dist = [
     { name = "aiohttp", marker = "extra == 'teams'", specifier = "==3.14.5" },
     { name = "aiohttp-socks", marker = "sys_platform == 'linux' and extra == 'matrix'", specifier = "==0.12.0" },
     { name = "aiosqlite", marker = "sys_platform == 'linux' and extra == 'matrix'", specifier = "==0.22.1" },
+    { name = "alibabacloud-dingtalk", marker = "extra == 'dingtalk'", specifier = "==2.2.65" },
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = "==0.125.0" },
     { name = "asyncpg", marker = "sys_platform == 'linux' and extra == 'matrix'", specifier = "==0.32.0" },
     { name = "av", marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'stt-whisper') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'stt-whisper') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'stt-whisper')", specifier = "==18.1.1" },
@@ -2429,6 +2594,7 @@ requires-dist = [
     { name = "daytona", marker = "extra == 'daytona'", specifier = "==0.225.0" },
     { name = "ddgs", marker = "extra == 'ddgs'", specifier = "==9.16.1" },
     { name = "defusedxml", marker = "python_full_version >= '3.14'", specifier = "==0.7.1" },
+    { name = "dingtalk-stream", marker = "extra == 'dingtalk'", specifier = "==0.24.3" },
     { name = "discord-py", extras = ["voice"], marker = "extra == 'discord'", specifier = "==2.7.1" },
     { name = "discord-py", extras = ["voice"], marker = "extra == 'messaging'", specifier = "==2.7.1" },
     { name = "edge-tts", marker = "extra == 'edge-tts'", specifier = "==7.4.2" },
@@ -2490,6 +2656,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'audio-io'", specifier = "==2.5.5" },
     { name = "numpy", marker = "extra == 'voice'", specifier = "==2.5.5" },
     { name = "numpy", marker = "extra == 'wake'", specifier = "==2.5.5" },
+    { name = "oauthlib", marker = "extra == 'google'", specifier = ">=4.0.1,<5" },
     { name = "openai", marker = "python_full_version >= '3.14'", specifier = "==2.54.0" },
     { name = "openpyxl", marker = "extra == 'documents'", specifier = "==3.1.5" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otlp'", specifier = "==1.46.1" },
@@ -2523,12 +2690,14 @@ requires-dist = [
     { name = "python-multipart", marker = "extra == 'web'", specifier = "==0.0.34" },
     { name = "python-olm", marker = "sys_platform == 'linux' and extra == 'matrix-e2ee'", specifier = "==3.2.16" },
     { name = "python-pptx", marker = "extra == 'documents'", specifier = "==1.0.2" },
+    { name = "python-socks", marker = "extra == 'dingtalk'", specifier = ">=2.4,<3" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'messaging'", specifier = "==22.8" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'telegram'", specifier = "==22.8" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'termux'", specifier = "==22.8" },
     { name = "pywin32", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = ">=306,<312" },
     { name = "pywinpty", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = ">=3.1.2,<4" },
     { name = "qrcode", marker = "python_full_version >= '3.14'", specifier = "==7.4.2" },
+    { name = "qrcode", marker = "extra == 'dingtalk'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'feishu'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'messaging'", specifier = "==7.4.2" },
     { name = "quickjs-ng", marker = "(python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "==0.18.0.2" },
@@ -2571,11 +2740,6 @@ requires-dist = [
     { name = "winrt-windows-foundation-collections", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = ">=3.2.1,<4" },
     { name = "winrt-windows-services-store", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = ">=3.2.1,<4" },
     { name = "youtube-transcript-api", marker = "extra == 'youtube'", specifier = "==1.2.6" },
-    { name = "alibabacloud-dingtalk", marker = "extra == 'dingtalk'", specifier = "==2.2.65" },
-    { name = "dingtalk-stream", marker = "extra == 'dingtalk'", specifier = "==0.24.3" },
-    { name = "python-socks", marker = "extra == 'dingtalk'", specifier = ">=2.4,<3" },
-    { name = "qrcode", marker = "extra == 'dingtalk'", specifier = "==7.4.2" },
-
 ]
 provides-extras = ["uvloop", "anthropic", "exa", "firecrawl", "parallel-web", "ddgs", "fal", "edge-tts", "neutts", "kittentts", "piper", "modal", "daytona", "vercel", "messaging", "cron", "slack", "matrix", "matrix-e2ee", "keychain", "tts-premium", "voice", "wake", "telegram", "discord", "stt-whisper", "audio-io", "silk", "wake-openwakeword", "wake-sherpa", "wake-porcupine", "google-chat", "doc-extract", "documents", "documents-pdf", "trace-upload", "vision", "pty", "mcp", "nemo-relay", "sms", "teams", "computer-use", "acp", "mistral", "otlp", "bedrock", "vertex", "azure-identity", "termux", "termux-all", "dingtalk", "feishu", "google", "youtube", "web", "all"]
 
@@ -6919,6 +7083,18 @@ wheels = [
 ]
 
 [[package]]
+name = "tzlocal"
+version = "5.4.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/89/2bd035df331499589fc92e59375c17c6cea6a500453b2c5f6a6ec9572825/tzlocal-5.4.5.tar.gz", hash = "sha256:ba976898bad27945178c9ca25c222c19e322b30c10342b9f40b46714f70d2d5f", size = 31483, upload-time = "2026-10-22T09:09:26.38Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/c1/9be4e1a8a30db8729a86628073910e56f85aaf8a659e053f376a2e6ea5a8/tzlocal-5.4.5-py3-none-any.whl", hash = "sha256:ecab534f6d65d9deb4c4ea52c121ab6dd5958e9b878e71dcb102578269752454", size = 18215, upload-time = "2026-10-22T09:09:24.447Z" },
+]
+
+[[package]]
 name = "unpaddedbase64"
 version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -7545,35 +7721,3 @@ sdist = { url = "https://files.pythonhosted.org/packages/fa/40/ef192655a26808485
 wheels = [
     { url = "https://files.pythonhosted.org/packages/22/7f/97ecdc6b79c12e0291382b925e228cbb654b3c4b4fffd6b391afe7fcb893/youtube_transcript_api-1.2.6-py3-none-any.whl", hash = "sha256:64d7229a1804cb217dc968e5388d178db59adb92c091867eb4b86f0a845d4fd5", size = 486277, upload-time = "2026-12-03T12:10:48.57Z" },
 ]
-
-[[package]]
-name = "dingtalk-stream"
-version = "0.24.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "requests" },
-    { name = "websockets" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/44/102dede3f371277598df6aa9725b82e3add068c729333c7a5dbc12764579/dingtalk_stream-0.24.3-py3-none-any.whl", hash = "sha256:2160403656985962878bf60cdf5adf41619f21067348e06f07a7c7eebf5943ad", size = 27813, upload-time = "2025-10-24T09:36:57.497Z" },
-]
-
-
-[[package]]
-name = "alibabacloud-dingtalk"
-version = "2.2.65"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "alibabacloud-endpoint-util" },
-    { name = "alibabacloud-gateway-dingtalk" },
-    { name = "alibabacloud-gateway-spi" },
-    { name = "alibabacloud-openapi-util" },
-    { name = "alibabacloud-tea-openapi" },
-    { name = "alibabacloud-tea-util" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/46/0f/40312cb59239b5383e98fa70082db8b9b18bbecf1151610254e23332440f/alibabacloud_dingtalk-2.2.65.tar.gz", hash = "sha256:28e3ff2836c632db66f8cc7d4085b9434e186e8cae23ad56817057c55ad824cf", size = 2164431, upload-time = "2026-10-15T09:44:45.431Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/f5/692fa0f0718808e0831fa3d26632a9bc54524b89961c2fde0ce64e1432c7/alibabacloud_dingtalk-2.2.65-py3-none-any.whl", hash = "sha256:05834d82a53782fabf556049ac4b3f67259e1e87dfb3e9f0d231e33fdf70ddad", size = 2289799, upload-time = "2026-10-15T09:44:43.539Z" },
-]
-
