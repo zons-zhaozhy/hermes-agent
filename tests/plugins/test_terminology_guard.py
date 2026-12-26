@@ -367,6 +367,87 @@ def test_coined_terms_rescanned_without_judge(monkeypatch: Any) -> None:
     assert injected is not None and "判停双证" in injected["context"]  # 期望: 点名再犯词
 
 
+def test_coined_correction_names_only_terms_in_this_reply(monkeypatch: Any) -> None:
+    """纠正行只点名这一轮回复里真正出现的自造词（本轮新出现的 + 旧词里本轮又出现的），不把累计的旧词全列出来。"""
+    mod = _load_plugin()
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    monkeypatch.setattr(mod, "_load_glossary", list)
+    mod.llm_judge_multi = (
+        lambda task, system, text, keys, **kw: {k: False for k in keys} | {"jargon_coined": True}
+    )
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: {"coined_terms": ["新词丙"]}
+    mod._state("sOffend")["coined_terms"] = ["旧词甲", "旧词乙"]
+
+    ctx.hooks["transform_llm_output"](
+        "这里又用了旧词甲，还用了新词丙，另一个以前点过的词这回没有用，结论已给出。", session_id="sOffend"
+    )
+    injected = ctx.hooks["pre_llm_call"](session_id="sOffend")["context"]
+    correction = [line for line in injected.splitlines() if "你之前的回复存在" in line]
+    # 期望: 纠正行只点名本轮真正出现的两个词
+    assert len(correction) == 1  # 期望: 只有一行纠正
+    assert "旧词甲" in correction[0] and "新词丙" in correction[0]  # 期望: 本轮出现的都点到
+    assert "旧词乙" not in correction[0]  # 期望: 本轮没出现的累计旧词不再被点名
+
+
+def test_standard_names_not_flagged_as_coined(monkeypatch: Any) -> None:
+    """术语表的规范名与本会话已确立的标准名称不算自造词：判定取回的词里要过滤掉，取回后一个不剩就当没命中。"""
+    mod = _load_plugin()
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    monkeypatch.setattr(mod, "_load_glossary", lambda: [
+        {"canonical": "名单筛查", "aliases": ["名单扫描"]}
+    ])
+    mod.llm_judge_multi = (
+        lambda task, system, text, keys, **kw: {k: False for k in keys} | {"jargon_coined": True}
+    )
+    seen_systems: list[str] = []
+
+    def fake_json(task: str, system: str, text: str, keys: Any, **kw: Any) -> Any:
+        seen_systems.append(system)
+        return {"coined_terms": ["交付目录包", "名单筛查", "真自造词"]}
+
+    mod.llm_judge_json = fake_json
+    mod._state("sStd")["ledger"] = ["交付目录包"]
+    ctx.hooks["transform_llm_output"](
+        "两个交付目录包按名单筛查的结果都用了真自造词来说明，结论已给出。", session_id="sStd"
+    )
+    st = mod._state("sStd")
+    # 期望: 标准名称（账本里的、术语表里的）都不进自造词记录
+    assert st.get("coined_terms") == ["真自造词"]  # 期望: 只留真自造词
+    # 期望: 取回时把标准名称告诉了判定模型
+    assert seen_systems and "交付目录包" in seen_systems[0] and "名单筛查" in seen_systems[0]
+
+
+def test_only_standard_names_reported_is_not_a_hit(monkeypatch: Any) -> None:
+    """判定模型只报了标准名称：过滤后一个不剩，不标自造词、下一轮不注入纠正行、照常记账本。"""
+    mod = _load_plugin()
+    ctx = _FakeCtx()
+    mod.register(ctx)
+    monkeypatch.setattr(mod, "_load_glossary", list)
+    mod.llm_judge_multi = (
+        lambda task, system, text, keys, **kw: {k: False for k in keys} | {"jargon_coined": True}
+    )
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: {"coined_terms": ["交付目录包"]}
+    ledger_terms: list[str] = []
+
+    def fake_ledger_json(task: str, system: str, text: str, keys: Any, **kw: Any) -> Any:
+        return {"key_terms": list(ledger_terms)}
+
+    mod.llm_judge_json = lambda task, system, text, keys, **kw: (
+        fake_ledger_json(task, system, text, keys, **kw) if "key_terms" in keys
+        else {"coined_terms": ["交付目录包"]}
+    )
+    mod._state("sStdOnly")["ledger"] = ["交付目录包"]
+    ctx.hooks["transform_llm_output"](
+        "这一版交付目录包的用途和用法已经写清楚，结论已给出，结果对得上。", session_id="sStdOnly"
+    )
+    st = mod._state("sStdOnly")
+    # 期望: 没有被标成自造词
+    assert not st.get("coined_drift") and not st.get("coined_terms")  # 期望: 不算命中
+    assert "生造压缩复合词" not in ctx.hooks["pre_llm_call"](session_id="sStdOnly")["context"]  # 期望: 无纠正行
+
+
 # ── 6. 阶梯注入（轻锚/全量）───────────────────────────────────────────────
 
 def test_injection_compact_and_full_forms() -> None:

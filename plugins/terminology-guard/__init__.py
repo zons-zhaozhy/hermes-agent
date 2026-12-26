@@ -236,26 +236,53 @@ _COINED_SYSTEM = (
 _COINED_TERMS_CAP = 24
 
 
-def _extract_coined_terms(text: str) -> list[str]:
-    """取回判定命中的具体自造词；判定不可用 → 空列表。
+def _standard_names(glossary: list[dict[str, Any]], ledger: list[str]) -> list[str]:
+    """不算自造词的名称：术语表的规范名 + 本会话账本里已确立的用词（去重，保持先后）。
+
+    Contract:
+      Preconditions: glossary 条目含非空 canonical；ledger 为 list[str]
+      Postconditions: 返回 list[str]；无副作用
+    """
+    names = [str(e.get("canonical")) for e in glossary if e.get("canonical")]
+    names.extend(str(term) for term in ledger or [])
+    return list(dict.fromkeys(names))
+
+
+def _extract_coined_terms(text: str, allowed: Any = ()) -> list[str]:
+    """取回判定命中的具体自造词；判定不可用 → 空列表。见 _extract_coined_terms_detail。"""
+    return _extract_coined_terms_detail(text, allowed)[0]
+
+
+def _extract_coined_terms_detail(text: str, allowed: Any = ()) -> tuple[list[str], bool]:
+    """取回判定命中的具体自造词，并说明「取回的词是否全是标准名称」。
+
+    allowed 是不算自造词的标准名称（见 _standard_names）：取回时告诉判定模型不摘，结果里再过滤一遍。
 
     Contract:
       Preconditions: text 为非空 str
-      Postconditions: 返回去重后的 list[str]（≤_COINED_TERMS_CAP）；绝不 raise
+      Postconditions: 返回 (去重后的自造词 list[str]（≤_COINED_TERMS_CAP，不含 allowed 里的名称）,
+                      取回了词但全部是标准名称)；判定不可用或一个词都没取回 → ([], False)；绝不 raise
     """
+    system = _COINED_SYSTEM
+    allowed_names = [str(name) for name in allowed if name]
+    if allowed_names:
+        system += (
+            "下面这些是术语表或本会话已确立的标准名称，即使没带定义也不要摘："
+            + "、".join(allowed_names)
+            + "。"
+        )
     result = llm_judge_json(
         task="terminology_coined_terms",
-        system=_COINED_SYSTEM,
+        system=system,
         text=text,
         keys=["coined_terms"],
     )
-    raw = result.get("coined_terms") or []
+    raw = [str(item).strip() for item in (result.get("coined_terms") or []) if str(item).strip()]
     seen: list[str] = []
-    for item in raw:
-        term = str(item).strip()
-        if term and term not in seen:
+    for term in dict.fromkeys(raw):
+        if term not in allowed_names:
             seen.append(term)
-    return seen[:_COINED_TERMS_CAP]
+    return seen[:_COINED_TERMS_CAP], bool(raw) and not seen
 
 
 def _rescanned_coined_terms(text: str, known: list[str]) -> list[str]:
@@ -361,11 +388,13 @@ def _collect_reply(response_text: str, sid: str, st: dict[str, Any]) -> None:
 
     Contract: Postconditions: 绝不 raise。
     """
-    drifts = detect_alias_drift(response_text, _load_glossary())
+    glossary = _load_glossary()
+    drifts = detect_alias_drift(response_text, glossary)
     if drifts:
         st["pending_drifts"] = drifts
         logger.info("terminology-guard: 别名漂移已标记（下轮注入纠正）: %s", drifts)
     coined: list[str] = []
+    coined_reported = False
     if int(st.get("judge_calls", 0)) < _MAX_JUDGE_CALLS:
         st["judge_calls"] = int(st.get("judge_calls", 0)) + 1
         judged = _judge_output_quality(response_text)
@@ -375,18 +404,26 @@ def _collect_reply(response_text: str, sid: str, st: dict[str, Any]) -> None:
                 st["open_drift"] = True
                 logger.info("terminology-guard: 开放集称谓漂移已标记（下轮注入纠正）")
             if judged.get("jargon_coined"):
-                st.setdefault("pending_flags", []).append("jargon_coined")
-                coined = _extract_coined_terms(response_text)
-                st["coined_drift"] = True
-                logger.info(
-                    "terminology-guard: 生造压缩复合词已标记（下轮注入点名纠正）: %s", coined
+                # 术语表的规范名、账本里已确立的用词是标准名称：判定模型报了、取回的又全是标准名称，才算误报；
+                # 取不到具体词时问题可能仍在，照旧提醒（只是点不出名字）
+                coined, all_standard = _extract_coined_terms_detail(
+                    response_text, _standard_names(glossary, list(st.get("ledger") or []))
                 )
+                if not all_standard:
+                    coined_reported = True
+                    st.setdefault("pending_flags", []).append("jargon_coined")
+                    logger.info(
+                        "terminology-guard: 生造压缩复合词已标记（下轮注入点名纠正）: %s", coined
+                    )
     known: list[str] = list(st.get("coined_terms") or [])
     repeated = _rescanned_coined_terms(response_text, known)
     if repeated:
         logger.warning("terminology-guard: 已点名的自造词再次出现: %s", repeated)
-    if coined or repeated:
+    # 纠正行只点名这一轮回复里真正出现的词：本轮新取回的 + 旧词里本轮又出现的
+    offenders = list(dict.fromkeys(coined + repeated))
+    if coined_reported or offenders:
         st["coined_drift"] = True
+        st["coined_offenders"] = offenders
     if coined:
         for term in coined:
             if term not in known:
@@ -749,6 +786,7 @@ def register(ctx: Any) -> None:
             compact = not (
                 kwargs.get("is_first_turn") or drifts or open_drift or coined_drift
             )
+            # 纠正行只点名本轮真正出现的自造词（coined_offenders）；没命中时的禁用清单仍列全部已记录的词
             text = build_injection(
                 _load_glossary(),
                 drifts,
@@ -756,7 +794,9 @@ def register(ctx: Any) -> None:
                 ledger,
                 coined_drift=coined_drift,
                 compact=compact,
-                coined_terms=st.get("coined_terms") or [],
+                coined_terms=(st.pop("coined_offenders", None) or st.get("coined_terms") or [])
+                if coined_drift
+                else [],
             )
             if st.get("coined_terms") and not coined_drift:
                 text = _join_lines(text, _coined_ban_line(st["coined_terms"]))
