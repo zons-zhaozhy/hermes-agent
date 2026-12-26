@@ -1,19 +1,18 @@
 # Hermes Agent - Development Guide
 
-Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k chars here,
+Read each area's auto-loaded `AGENTS.md` before edits. `scripts/check`: 12k chars here,
 30k per chain. Long form: `apps/docs/content/en/developer-guide/`.
 
 **Never give up on the right solution.**
 
 ## Design and review rules
 
-One core serves CLI, TUI, Desktop, web, ACP and messaging. Extend via plugins and skills.
+One core serves CLI, TUI, Desktop, web, ACP and messaging; extend via plugins and skills.
 
-- **Make every effort to keep existing workflows working across updates.** When making
-  changes or reviewing PRs, ask: what might users reasonably rely on today, even if it’s
-  undocumented? A new prompt can break an unattended job even when the feature still works
-  interactively. Take that risk seriously, including for security fixes. Look for a way to
-  preserve the workflow and the protection. Weigh any unavoidable disruption against the
+- **Make every effort to keep existing workflows working across updates.** When changing or
+  reviewing, ask: what might users rely on today, even undocumented? A new prompt can break an unattended job even when the feature still works
+  interactively. Take that risk seriously, even for security fixes. Look for a way to
+  preserve the workflow and the protection. Weigh unavoidable disruption against
   benefit before recommending the change.
 - **Per-conversation prompt caching is sacred.** Mutating past context, swapping toolsets,
   reloading memories or rebuilding the system prompt mid-conversation breaks the cached prefix and
