@@ -25,6 +25,9 @@ logger = logging.getLogger("run_agent")
 
 # ``tool_reason`` for a lost session turn lease: attributes the stop to the lease, not the user (#112647).
 _REASON_LEASE_LOST = "session turn lease lost"
+# Why the refresh path stopped the turn: system-authored, never the user's own words, so callers
+# must not re-queue it as the next prompt (see gateway/run.py::_CONTROL_INTERRUPT_MESSAGES).
+LEASE_REFRESH_FAILED_MESSAGE = "Session turn lease could not be refreshed; stopping to protect the transcript."
 
 LEASE_TTL_SECONDS = 300.0
 # Fork 定制（0f3131b10d）: 等待上限与 TTL 对齐——持锁者 300s 不续期锁即过期，等更久纯属
@@ -230,7 +233,7 @@ class DurableTurnLease:
     def _stop_on_exhausted_authority(self) -> bool:
         """State.db stayed locked until no renewal can land before the row expires: stop now."""
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
-        self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
+        self._interrupt_turn(LEASE_REFRESH_FAILED_MESSAGE)
         return False
 
     def refresh_tick(self):
@@ -294,9 +297,7 @@ class DurableTurnLease:
             logger.warning(
                 "Failed to refresh session turn lease: %s", self._current_session_id(), exc_info=True,
             )
-            self._interrupt_turn(
-                "Session turn lease could not be refreshed; stopping to protect the transcript."
-            )
+            self._interrupt_turn(LEASE_REFRESH_FAILED_MESSAGE)
         return False
 
 

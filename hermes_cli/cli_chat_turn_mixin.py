@@ -924,6 +924,13 @@ class CLIChatTurnMixin:
         self._last_turn_failed = bool(turn.result and turn.result.get("failed"))
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
+            if pending_message:
+                # An interrupt message the system wrote itself (a lost lease, a timeout) is not
+                # the user's words: re-queueing it as the next prompt makes the model answer it
+                # as if the user had just spoken. Drop it here; the marker below still shows.
+                from gateway.run import _is_control_interrupt_message
+                if _is_control_interrupt_message(pending_message):
+                    pending_message = None
             _show_interrupt_marker = bool(response and pending_message)
         elif interrupt_msg:
             # agent.interrupt() fired but the result doesn't acknowledge it (racy): either
