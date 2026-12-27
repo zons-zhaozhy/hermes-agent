@@ -152,6 +152,39 @@ def test_contract_first_waived_by_run_ok(tmp_path: Path) -> None:
     assert r == {}  # 期望: 行内豁免同时豁免契约先行
 
 
+def _generated_repo(tmp_path: Path, sid: str) -> tuple[Path, Path]:
+    """造一个「生成式产物 + 生成器脚本」的项目：产物文件头声明由 tools/gen_contract.py 生成。"""
+    repo = _repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "gen_contract.py").write_text("# 生成器\n")
+    artifact = repo / "sql" / "contract.sql"
+    artifact.parent.mkdir()
+    artifact.write_text("-- 由 tools/gen_contract.py 生成，不要手改\nSELECT 1;\n")
+    return repo, artifact
+
+
+def test_generated_artifact_tracked_via_its_generator(tmp_path: Path) -> None:
+    repo, artifact = _generated_repo(tmp_path, "s-gen")
+    on_post_tool_call(session_id="s-gen", tool_name="write_file",
+                      args={"path": str(artifact), "content": "-- 手改了一行\n"},
+                      result=json.dumps({"success": True}))
+    r = on_pre_tool_call(session_id="s-gen", tool_name="write_file",
+                         args={"path": str(repo / "out.txt"), "content": "hi"})
+    assert r.get("action") == "block"  # 期望: 改了生成式产物却没重跑生成器，拦
+    assert "gen_contract.py" in r["message"]  # 期望: 点名的是生成器脚本，不是产物文件名
+
+
+def test_generated_artifact_allowed_after_check_run(tmp_path: Path) -> None:
+    repo, artifact = _generated_repo(tmp_path, "s-gen-ok")
+    on_post_tool_call(session_id="s-gen-ok", tool_name="write_file",
+                      args={"path": str(artifact), "content": "-- 手改了一行\n"},
+                      result=json.dumps({"success": True}))
+    _ran("s-gen-ok", "python tools/gen_contract.py --check")
+    r = on_pre_tool_call(session_id="s-gen-ok", tool_name="write_file",
+                         args={"path": str(repo / "out.txt"), "content": "hi"})
+    assert r == {}  # 期望: 跑过生成器的 --check 后放行
+
+
 def _verify(sid: str, paths: list[str], attempt: int = 0) -> dict:
     return post_write_run.on_pre_verify(session_id=sid, attempt=attempt, changed_paths=paths)
 
