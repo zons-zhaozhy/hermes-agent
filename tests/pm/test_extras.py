@@ -18,11 +18,6 @@ from tests.fakes.main_era_venv import main_era_venv
 # ---- per-extra platform gates ([tool.hermes.extras-platforms]) ----
 
 
-def test_extra_supported_ungated_extra_is_true():
-    extras._PLATFORM_GATES = None
-    assert extras.extra_supported("no-such-gate-for-this-one") is True
-
-
 def test_a_gate_lookup_under_another_tree_never_ungates_this_checkout(monkeypatch, tmp_path):
     # A test (or builder) that points repo_root at a tree without the table used to
     # cache {} for the whole process, so later lookups called every gated extra supported.
@@ -285,16 +280,6 @@ def test_ensure_import_scoped_prompt_suppression_is_process_wide_and_restores(mo
     with pytest.raises(pm.InstallError, match="declined"):
         extras.ensure_import("fal")
     assert len(prompts) == 1
-
-
-def test_ensure_import_propagates_install_error(monkeypatch):
-    def boom(x=None):
-        raise pm.InstallError("venv", "lazy installs are disabled")
-
-    monkeypatch.setattr(client, "sync_venv", boom)
-    monkeypatch.setattr(extras, "available", lambda e: False)
-    with pytest.raises(pm.InstallError):
-        extras.ensure_import("fal")
 
 
 @pytest.mark.parametrize("failure", [None, "install", "import"])

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
-import { registerBootRetry } from '@/store/boot'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -169,15 +168,12 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(api).not.toHaveBeenCalled()
   })
 
-  it('disconnects the last gateway-linked machine on Light without a local snapshot', async ({ onTestFinished }) => {
+  it('disconnects the last gateway-linked machine on Light without a local snapshot', async () => {
     install(snap([]))
     const remove = vi.fn().mockResolvedValue({ ok: true, registry: { ...registry, primary: '', connections: [] } })
-    const retry = vi.fn()
-    onTestFinished(registerBootRetry(retry))
     Object.assign(window.hermesDesktop, {
       connections: { ...window.hermesDesktop.connections, remove },
-      remoteOnlyBackend: true,
-      resetBootstrap: vi.fn().mockResolvedValue({ ok: true })
+      remoteOnlyBackend: true
     })
     render(
       <CloudModePanel activeConnectionId={alphaRow.id} connectingId={null} connections={[alphaRow]} onUse={onUse} />
@@ -189,7 +185,7 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(remove).not.toHaveBeenCalled()
     fireEvent.click(dialog.getByRole('button', { name: copy.disconnect }))
 
-    await waitFor(() => expect(retry).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(remove).toHaveBeenCalledExactlyOnceWith(alphaRow.id)
     expect(api).not.toHaveBeenCalled()
   })

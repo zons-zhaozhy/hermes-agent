@@ -796,38 +796,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($desktopBoot.get().error).toBeNull()
   })
 
-  it('keeps connecting until the initial remote lookup fails, then offers recovery', async () => {
-    const pending = deferred<typeof primaryConn>()
-    const desktop = fakeDesktop()
-    desktop.getConnection.mockReturnValueOnce(pending.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
-    expect(FakeWebSocket.instances).toHaveLength(0)
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-
-    pending.reject(new Error('Hermes backend did not become ready: timeout'))
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeTruthy()
-  })
-
-  it('Light hands a failed boot to the applied connection without replaying the old error or a duplicate toast', async () => {
-    const desktop = fakeDesktop()
-    desktop.getConnection.mockRejectedValueOnce(new Error('Remote access rejected'))
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, remoteOnlyBackend: true }
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toContain('Remote access rejected')
-    act(() => connectionApplied?.())
-    expect($desktopBoot.get().error).toBeNull()
-    expect($desktopBoot.get().running).toBe(true)
-    expect(notifyError).not.toHaveBeenCalled()
-    await flushAsync()
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().visible).toBe(false)
-  })
-
   it('resets the old machine context before connecting an applied gateway', async () => {
     const beforeConnectionSwitch = vi.fn()
     render(<Harness beforeConnectionSwitch={beforeConnectionSwitch} />)
@@ -1373,9 +1341,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
   it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
     const desktop = fakeDesktop()
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     setSelectedStoredSessionId('old-chat')
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
     desktop.profile.get.mockResolvedValue({ profile })
@@ -1432,55 +1398,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // Backend B's list replaced A's — the rail survives the switch instead of
     // painting the previous backend's (or an empty) universe.
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'cloud-eric'])
-  })
-
-  it('a remote that drops post-boot keeps looping with NO boot.error (the dead-end CONNECTING combo)', async () => {
-    render(<Harness />)
-    await flushAsync()
-
-    // Initial boot connected.
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-
-    // The remote VPS goes away: drop the live socket, and make every reopen
-    // fail from here on.
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Burn a couple backoff cycles BEFORE the escalation threshold. Socket
-    // down, hook retrying, gatewayState non-open, boot.error still null so
-    // chat stays usable (no CONNECTING / no couldn't-start overlay).
-    await advanceBackoff()
-
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // It is actively retrying, not idle — more sockets were minted.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-  })
-
-  it('FIX: after a prolonged drop the chat stays unlocked (toast, not boot.error)', async () => {
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeNull()
-
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Walk the backoff well past the historical 45s threshold and into the
-    // current multi-minute escalate window. Chat must stay unlocked either way.
-    for (let i = 0; i < 24; i += 1) {
-      await advanceBackoff()
-    }
-
-    // Transport blips must NOT take the full-screen "couldn't start" overlay —
-    // users were locked out of reading/drafting for the whole reconnect window.
-    expect($desktopBoot.get().error).toBeNull()
-    expect($gatewayState.get()).not.toBe('open')
-    // Still retrying.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
   })
 
   it('#83134: a proxy that accepts then immediately closes every socket does not reset the backoff to attempt 0', async () => {

@@ -8,12 +8,15 @@ import {
   canOpenSessionInTerminal,
   isPeerInstanceWindow,
   isProfilePinnedWindow,
+  isRestartedWindow,
   openBrowserInNewWindow,
   openNewWindow,
   openSessionInNewWindow,
   openSessionInTerminal,
   reloadWithoutLaunchRoute,
-  secondaryWindowOwnerRoute
+  restartOnConnection,
+  secondaryWindowOwnerRoute,
+  windowConnectionOverride
 } from './windows'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -255,16 +258,37 @@ describe('secondaryWindowOwnerRoute', () => {
 describe('reloadWithoutLaunchRoute', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  function restart(href: string) {
-    const location = { href, reload: vi.fn(), replace: vi.fn() }
+  function restart(href: string, go = reloadWithoutLaunchRoute, route: null | object = null) {
+    const location = { href, search: new URL(href).search, reload: vi.fn(), replace: vi.fn() }
     const setActiveConnectionRoute = vi.fn()
     vi.stubGlobal('location', location)
     desktopWindow.hermesDesktop = { setActiveConnectionRoute } as unknown as Window['hermesDesktop']
-    reloadWithoutLaunchRoute()
-    expect(setActiveConnectionRoute).toHaveBeenCalledExactlyOnceWith(null)
+    go()
+    expect(setActiveConnectionRoute).toHaveBeenCalledExactlyOnceWith(route)
 
     return location
   }
+
+  it('marks a Light main window restarted so a removed saved default is skipped', () => {
+    const location = restart('file:///app/index.html#/', () => {
+      Object.assign(window.hermesDesktop, { remoteOnlyBackend: true })
+      reloadWithoutLaunchRoute()
+    })
+    expect(String(location.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?restarted=1#/')
+    expect(location.reload).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['full Desktop main', 'file:///app/index.html#/', false],
+    ['Light peer', 'file:///app/index.html?peer=1#/', true]
+  ])('keeps a plain reload for a %s window with no launch route', (_label, href, remoteOnlyBackend) => {
+    const location = restart(href, () => {
+      Object.assign(window.hermesDesktop, { remoteOnlyBackend })
+      reloadWithoutLaunchRoute()
+    })
+    expect(location.reload).toHaveBeenCalledOnce()
+    expect(location.replace).not.toHaveBeenCalled()
+  })
 
   it('drops the gateway the window was opened on and keeps the rest of its address', () => {
     const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a&profileWindow=1#/')
@@ -276,5 +300,20 @@ describe('reloadWithoutLaunchRoute', () => {
     const location = restart('file:///app/index.html?peer=1#/')
     expect(location.reload).toHaveBeenCalledOnce()
     expect(location.replace).not.toHaveBeenCalled()
+  })
+
+  it('restarts on a named gateway through Electron’s record, and says so until the next restart', () => {
+    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a#/', () => restartOnConnection('b'), {
+      connectionId: 'b',
+      profile: 'default',
+      registryScoped: true
+    })
+    const url = String(location.replace.mock.calls[0]?.[0])
+    expect(url).toBe('file:///app/index.html?peer=1&restarted=1#/')
+
+    // Not in the address: applying another gateway moves Electron's record, and must win.
+    vi.stubGlobal('location', new URL(url))
+    expect([isRestartedWindow(), windowConnectionOverride()]).toEqual([true, null])
+    expect(String(restart(url).replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/')
   })
 })

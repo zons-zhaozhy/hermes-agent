@@ -5,7 +5,6 @@ show up on the next ``prompt.submit``: a session ``session.mutate model``, or th
 admission's ``model_override``.
 """
 import queue
-from types import SimpleNamespace
 
 from hermes_cli.gateway_client import GatewayClientError
 from hermes_cli.model_switch import ModelSwitchResult

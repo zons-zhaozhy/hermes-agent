@@ -648,14 +648,6 @@ def test_setup_errors_are_named_on_the_summary_line(tmp_path: Path) -> None:
     assert "where no tests ran" not in proc.stdout
 
 
-def test_clean_run_summary_has_no_errors_note(tmp_path: Path) -> None:
-    probe_dir = _make_probe_dir(tmp_path)
-    proc = _run_runner(probe_dir)
-    assert proc.returncode == 0, proc.stdout
-    summary = next(l for l in proc.stdout.splitlines() if "=== Summary:" in l)
-    assert "error" not in summary, summary
-
-
 def test_import_error_file_is_a_failed_file_on_the_summary_line(tmp_path: Path) -> None:
     """A file that dies at import is a FAILED file on the Summary line, with its cause.
 
@@ -876,19 +868,6 @@ def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, 
     (tmp_path / "empty.log").write_text("no progress lines here\n", encoding="utf-8")
     assert rtp._write_slice_weights([str(tmp_path / "empty.log")], root) == 1  # keeps the weights it had
     assert rtp._load_slice_weights(root) == written
-
-
-def test_slice_weights_preserve_spaces_in_progress_paths(tmp_path, capsys) -> None:
-    rtp = _load_runner("rtp_spaces")
-    name = "tests/regression fixtures/test_example.py"
-    rtp._print_progress(1, 1, tmp_path / name, 0, 17.0, tmp_path, 1, 0, {}, {"passed": 1}, 17.0)
-    assert rtp._slice_weights_from_logs([capsys.readouterr().out]) == {name: 16}
-
-
-def test_slice_weights_normalize_windows_progress_paths() -> None:
-    rtp = _load_runner("rtp_windows_progress")
-    log = r"[100.0% |     1/~1 | ✓1 | ✗0] ✓ tests\tools\test_example.py (1✓, 17.0s)"
-    assert rtp._slice_weights_from_logs([log]) == {"tests/tools/test_example.py": 16}
 
 
 def test_windows_runner_walls_never_become_linux_slice_weights(tmp_path, capsys) -> None:

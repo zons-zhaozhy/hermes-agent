@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from agent.compression_marker import elide
-from agent.verification_evidence import is_non_code_path, is_verifier_artifact_path, last_unattributed_run
+from agent.compaction.stubs import elide
+from agent.verification_evidence import is_non_code_path, last_unattributed_run
 
 
 _MAX_CHANGED_PATHS_IN_NUDGE = 8

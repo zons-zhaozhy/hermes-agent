@@ -57,6 +57,15 @@ test('Light waits for remote Apply without probing an installed agent or accepti
   expect(options.ensureLocalRuntime).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['light', { dismissed: true, log: false, 'setup-choice': true }],
+  ['bundled', { dismissed: true, log: false, 'setup-choice': false }]
+] as const)('setup shown in a second %s window follows the first one', async (payload, reaches) => {
+  await artifact(payload, 'electron-updater')
+  const { reachesEveryWindow } = await import('./first-run-setup-gate')
+  expect(Object.fromEntries(Object.keys(reaches).map(type => [type, reachesEveryWindow(type)]))).toEqual(reaches)
+})
+
 test('Light refuses secondary gateway ensure even after a failed primary dial', async () => {
   const { host, options, start } = await artifact('light', 'electron-updater')
   options.resolveRemote.mockResolvedValue('https://gateway.example')
@@ -176,6 +185,113 @@ test('Light prefers a surviving last-used agent without changing a shared local 
   expect(next).toMatchObject({ primary: 'local', lastUsed: 'north' })
   expect(availableConnections(next).primary).toBe('north')
   expect(writers.writeConfig).not.toHaveBeenCalled()
+})
+
+test('Light stays with a saved gateway when full Desktop makes its own agent primary', async () => {
+  await artifact('light', 'external')
+  const { normalizeRegistry } = await import('./connection-registry')
+  const { availableConnections, keepLightPrimary } = await import('./desktop-remote-route')
+  const list = (primary: string, ids: string[]) =>
+    normalizeRegistry({
+      primary,
+      connections: ids.map(id => ({ id, kind: 'remote', label: id, url: `https://${id}.example` }))
+    })
+  const gone: boolean[] = []
+  // One list after another, as full Desktop saves them while Light runs.
+  const primaries = (...lists: ReturnType<typeof list>[]) =>
+    lists.map((next, i) => {
+      if (i) {
+        gone.push(keepLightPrimary(lists[i - 1], next))
+      }
+      return availableConnections(next).primary
+    })
+
+  // Saved gateways alone connect nothing: the user has not picked one here yet.
+  expect(primaries(list('local', ['east', 'west']), list('local', ['west']))).toEqual(['', ''])
+  expect(
+    primaries(
+      list('east', ['north', 'east', 'west']),
+      list('local', ['north', 'east', 'west']),
+      list('local', ['north', 'west']),
+      list('west', ['north', 'west']),
+      list('local', ['north', 'west']),
+      list('local', ['north']),
+      list('local', []),
+      // The same id again is a new gateway, not the one that was removed.
+      list('local', ['north'])
+    )
+  ).toEqual(['east', 'east', 'north', 'west', 'west', 'north', '', ''])
+  // Only where Light's own primary went is there a dialed gateway to forget.
+  expect(gone).toEqual([false, false, true, false, false, true, true, false])
+})
+
+test('only Light clears a saved default gateway that left the list while closed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-default-'))
+  const file = path.join(dir, 'active-profile.json')
+  const writeConfig = vi.fn()
+  const logs: string[] = []
+  const ioBase = {
+    readConfig: () => ({ mode: 'local', remote: {} }),
+    writeConfig,
+    log: (line: string) => logs.push(line)
+  }
+
+  try {
+    await artifact('light', 'external')
+    const { normalizeRegistry } = await import('./connection-registry')
+    const { forgetRemovedGlobalRoute } = await import('./connection-registry-remove')
+    const { createDesktopProfilePreferences } = await import('./desktop-profile')
+    const registry = normalizeRegistry({
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device' },
+        { id: 'kept', kind: 'remote', label: 'Kept', url: 'https://kept.example' }
+      ]
+    })
+
+    const lightPrefs = createDesktopProfilePreferences(file)
+    lightPrefs.setDefault({ connectionId: 'gone', profile: 'work' })
+    lightPrefs.rememberConnectionProfile('gone', 'work')
+    lightPrefs.rememberConnectionProfile('kept', 'work')
+    expect(forgetRemovedGlobalRoute(registry, { ...ioBase, profiles: lightPrefs })).toBe(true)
+    expect(writeConfig).not.toHaveBeenCalled()
+    expect(createDesktopProfilePreferences(file).getDefault()).toBeNull()
+    expect(createDesktopProfilePreferences(file).connectionProfile('gone')).toBeNull()
+    expect(createDesktopProfilePreferences(file).connectionProfile('kept')).toBe('work')
+    expect(logs.join('\n')).toContain('gone')
+    expect(forgetRemovedGlobalRoute(registry, { ...ioBase, profiles: lightPrefs })).toBe(false)
+
+    for (const route of [
+      { connectionId: 'kept', profile: 'work' },
+      { connectionId: null, profile: 'work' }
+    ]) {
+      lightPrefs.setDefault(route)
+      expect(forgetRemovedGlobalRoute(registry, { ...ioBase, profiles: lightPrefs })).toBe(false)
+      expect(lightPrefs.getDefault()).toEqual(route)
+    }
+
+    vi.resetModules()
+    await artifact('bundled', 'electron-updater')
+    const bundled = await import('./connection-registry-remove')
+    const bundledPrefs = (await import('./desktop-profile')).createDesktopProfilePreferences(file)
+    bundledPrefs.setDefault({ connectionId: 'gone', profile: 'work' })
+    expect(bundled.forgetRemovedGlobalRoute(registry, { ...ioBase, profiles: bundledPrefs })).toBe(false)
+    expect(bundledPrefs.getDefault()).toEqual({ connectionId: 'gone', profile: 'work' })
+
+    bundledPrefs.setDefault({ connectionId: 'local', profile: 'work' })
+    vi.resetModules()
+    await artifact('light', 'external')
+    const lightAgain = await import('./connection-registry-remove')
+    const lightPrefsAgain = (await import('./desktop-profile')).createDesktopProfilePreferences(file)
+    expect(lightAgain.forgetRemovedGlobalRoute(registry, { ...ioBase, profiles: lightPrefsAgain })).toBe(false)
+    vi.resetModules()
+    await artifact('bundled', 'electron-updater')
+    expect((await import('./desktop-profile')).createDesktopProfilePreferences(file).getDefault()).toEqual({
+      connectionId: 'local',
+      profile: 'work'
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('Light rejects This device before it can join an in-flight remote dial for the same profile', async () => {
