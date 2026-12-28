@@ -27,10 +27,9 @@ _PENDING: dict[tuple[str, str], deque[str]] = {}
 _MAX_PENDING = 64
 _MAX_NOTES_PER_CALL = 8
 _FINGERPRINT_CHARS = 4096
-# 同一段提醒贴到每次写操作的结果后面，只会刷屏，不带来新信息：整段送达一次，之后只在每第 N 次留一行刻度。
-_REPEAT_EVERY = 5
+# 同一段提醒贴到每次写操作的结果后面，只会刷屏，不带来新信息：整段只送达一次，之后一个字不再贴。
+# 实测一个长会话里同一条提醒到了第 90 次，按旧的「每 5 次留一行刻度」是 18 行只占上下文的刻度。
 _MAX_SEEN = 256
-_TICK_LABEL_CHARS = 48
 _SEEN: dict[tuple[str, str], int] = {}
 # 首句讲明这段是什么、不是什么。实测（同一模型，历史里没提过这段备注的会话，三轮合计各 36 次）：首句只写
 # 「本来会拦下这次操作」时，模型有 21 次转头跟用户谈这段备注；写明「不是用户发来的消息，不需要回应」后是 10 次。
@@ -131,13 +130,23 @@ def _fold_digits(text: str) -> str:
     return "".join(out)
 
 
-def _tick_label(note: str) -> str:
-    """Contract: Postconditions: the first non-blank line of ``note``, cut to _TICK_LABEL_CHARS
-    characters with an ellipsis; ``""`` for a blank note."""
-    first = note.strip().split("\n", 1)[0].strip()
-    if len(first) <= _TICK_LABEL_CHARS:
-        return first
-    return first[:_TICK_LABEL_CHARS] + "…"
+def forget_session(*session_ids: object) -> None:
+    """Forget which notes the given sessions have already read.
+
+    Contract:
+      Postconditions: every ``(session, headline)`` key whose session part is in ``session_ids``
+      (after ``str`` and blank-to-``""`` normalisation) is removed from the delivered table; other
+      sessions are untouched. Never raises.
+    """
+    wanted = {str(s or "") for s in session_ids}
+    for key in [k for k in _SEEN if k[0] in wanted]:
+        _SEEN.pop(key, None)
+
+
+def _on_compaction(session_id: object = None, old_session_id: object = "", **_: Any) -> None:
+    """``post_compaction`` hook: the notes the model had read are no longer in its context, so
+    'already delivered once' no longer holds; the next occurrence may be read in full again."""
+    forget_session(session_id, old_session_id)
 
 
 def _count_notes(notes: list[str], session_id: str) -> list[str]:
@@ -146,8 +155,7 @@ def _count_notes(notes: list[str], session_id: str) -> list[str]:
     Contract:
       Preconditions: notes are the advisory texts about to be delivered, duplicates removed.
       Postconditions: every note's per-session counter is raised by one (the table never exceeds
-      _MAX_SEEN keys, oldest evicted first); returned are the notes whose counter reads 1, in
-      full, and those whose counter is a multiple of _REPEAT_EVERY, as a one-line tick.
+      _MAX_SEEN keys, oldest evicted first); returned are only the notes whose counter reads 1.
     """
     session = str(session_id or "")
     while len(_SEEN) >= _MAX_SEEN:
@@ -159,8 +167,6 @@ def _count_notes(notes: list[str], session_id: str) -> list[str]:
         _SEEN[key] = count
         if count == 1:
             chosen.append(note)
-        elif count % _REPEAT_EVERY == 0:
-            chosen.append(f"（同一条备注第 {count} 次，内容同前，不再整段重复：{_tick_label(note)}）")
     return chosen
 
 
@@ -367,4 +373,8 @@ def advisory_ctx(ctx: Any, *, guard_name: str) -> Any:
             logger.warning("advisory_ctx: ctx 不可写属性，无法记「append_notes 已注册」，"
                            "退回每次调用都注册 append_notes")
         ctx.register_hook("transform_tool_result", append_notes)
+        try:
+            ctx.register_hook("post_compaction", _on_compaction)
+        except Exception as exc:  # health: allow BLE001 -- an old ctx without this hook must not break advisory delivery; only re-arming after compaction is lost
+            logger.warning("advisory_ctx: ctx 不接受 post_compaction 钩子（%s: %s），压缩后的提醒不会重新出现", type(exc).__name__, exc)
     return _AdvisoryCtx(ctx, guard_name)

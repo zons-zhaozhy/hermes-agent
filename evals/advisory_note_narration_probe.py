@@ -59,17 +59,18 @@ def load_module(name: str, source: str) -> types.ModuleType:
 
 
 def note_texts(mod: types.ModuleType) -> tuple[str, str]:
-    """The note exactly as ``mod`` emits it on first delivery and on the fifth, without ``"ok"``.
+    """The note exactly as ``mod`` emits it on first delivery and on the re-delivery after a
+    context compaction, without ``"ok"``.
 
     Contract:
       Preconditions: mod is a loaded ``plugins/_advisory.py`` revision.
-      Postconditions: ``(full, tick)``; ``full`` is the first delivery, ``tick`` the fifth of the
-      same note in one session; the two differ. Both tables are emptied before the first delivery.
+      Postconditions: ``(full, again)``; ``full`` is the first delivery, ``again`` the first one
+      after ``forget_session`` (what post_compaction does); both texts are non-None. Both tables
+      are emptied before the first delivery.
     """
     mod._PENDING.clear()
     mod._SEEN.clear()
     wrapped = mod.wrap(lambda **_: {"action": "block", "message": FINDING}, guard_name="probe")
-    repeat_every = mod._REPEAT_EVERY
 
     def deliver(tag: int) -> str | None:
         """Contract: Postconditions: one more flag of the same finding, then the text ``append_notes``
@@ -78,10 +79,11 @@ def note_texts(mod: types.ModuleType) -> tuple[str, str]:
         wrapped(tool_name="terminal", args=args, session_id="s")
         return mod.append_notes(tool_name="terminal", args=args, result="ok", session_id="s")
 
-    deliveries = [deliver(n) for n in range(1, repeat_every + 1)]
-    full, tick = deliveries[0], deliveries[-1]
-    assert full is not None and tick is not None and full != tick
-    return full[len("ok"):], tick[len("ok"):]
+    full = deliver(1)
+    mod.forget_session("s")
+    again = deliver(2)
+    assert full is not None and again is not None
+    return full[len("ok"):], again[len("ok"):]
 
 
 def live_system_prompt() -> str:

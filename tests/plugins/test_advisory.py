@@ -431,10 +431,10 @@ def test_every_advisory_guard_veto_claim_is_neutralised() -> None:
         assert len(out) >= len(claim) - 2  # 期望: 实质内容没有被删掉
 
 
-def test_identical_reminder_is_read_in_full_once_then_leaves_only_a_tick() -> None:
+def test_identical_reminder_is_read_in_full_once_and_never_again() -> None:
     """The same reminder on every write fills the screen and carries no new information: the first
-    occurrence is delivered in full, the next ones are dropped, and every _REPEAT_EVERY-th leaves a
-    one-line tick so the model can still see the finding stands."""
+    occurrence is delivered in full and every later one is dropped without a tick. Measured on a
+    long session: one reminder reached its 90th occurrence, i.e. 18 tick lines that said nothing."""
     _clear()
     wrapped = _advisory.wrap(
         lambda **_: {"action": "block", "message": "[调查门禁] 调查还不够（已提醒次数：3/6）\n先读目标文件再写"},
@@ -442,13 +442,31 @@ def test_identical_reminder_is_read_in_full_once_then_leaves_only_a_tick() -> No
     )
     first = _flag_and_deliver(wrapped, "c1")
     assert first is not None and "先读目标文件再写" in first  # 期望: 第一次整段送达
-    for n in range(2, _advisory._REPEAT_EVERY):
-        assert _flag_and_deliver(wrapped, f"c{n}") is None  # 期望: 原样重复不再贴
-    tick = _flag_and_deliver(wrapped, f"c{_advisory._REPEAT_EVERY}")
-    assert tick is not None  # 期望: 留一行刻度
-    assert "先读目标文件再写" not in tick  # 期望: 刻度不重复整段
-    assert f"第 {_advisory._REPEAT_EVERY} 次" in tick  # 期望: 刻度写明是第几次
-    assert "[调查门禁]" in tick  # 期望: 刻度指明是哪条提醒
+    for n in range(2, 60):
+        assert _flag_and_deliver(wrapped, f"c{n}") is None  # 期望: 之后原样重复一个字都不贴
+
+
+def test_reminder_is_delivered_again_after_context_compaction() -> None:
+    """Compaction drops the note from the model's context, so 'already read once' no longer holds:
+    the post_compaction hook forgets the session's delivered notes and the next occurrence is
+    delivered in full again — exactly once more."""
+    _clear()
+    wrapped = _advisory.wrap(lambda **_: {"action": "block", "message": "[调查门禁] 先读目标文件再写"},
+                             guard_name="read_think_gate")
+    assert _flag_and_deliver(wrapped, "c1") is not None
+    assert _flag_and_deliver(wrapped, "c2") is None
+    _advisory.forget_session("s1")
+    again = _flag_and_deliver(wrapped, "c3")
+    assert again is not None and "先读目标文件再写" in again  # 期望: 压缩后再完整出现一次
+    assert _flag_and_deliver(wrapped, "c4") is None  # 期望: 之后又不再贴
+
+
+def test_forget_session_leaves_other_sessions_alone() -> None:
+    _clear()
+    assert _advisory._count_notes(["[调查门禁] 甲"], "s1") and _advisory._count_notes(["[调查门禁] 乙"], "s2")
+    _advisory.forget_session("s1")
+    assert _advisory._count_notes(["[调查门禁] 甲"], "s1") != []  # 期望: 被忘记的会话重新送达
+    assert _advisory._count_notes(["[调查门禁] 乙"], "s2") == []  # 期望: 没被忘记的会话照旧不重复
 
 
 def test_reminder_whose_wording_changed_is_delivered_in_full() -> None:
