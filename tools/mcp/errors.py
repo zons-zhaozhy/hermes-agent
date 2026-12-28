@@ -289,6 +289,35 @@ def _auth_error_detail(exc: BaseException) -> str:
     return f" {_sanitize_error(text)}" if text else ""
 
 
+class StdioStartupFileMissingError(RuntimeError):
+    """A stdio child could not open its configured entrypoint.
+
+    Every retry spawns the same command with the same missing path, so the server parks
+    until the configuration or checkout is repaired.
+    """
+
+
+_MISSING_ENTRYPOINT_HEAD = "can't open file '"
+_MISSING_ENTRYPOINT_TAIL = "': [Errno 2] No such file or directory"
+
+
+def stdio_startup_error(stderr_text: str) -> Optional[StdioStartupFileMissingError]:
+    """A permanent startup error recovered from child *stderr_text*, or ``None`` when unrecognized."""
+    if not stderr_text:
+        return None
+    start = stderr_text.find(_MISSING_ENTRYPOINT_HEAD)
+    if start < 0:
+        return None
+    start += len(_MISSING_ENTRYPOINT_HEAD)
+    end = stderr_text.find(_MISSING_ENTRYPOINT_TAIL, start)
+    path = stderr_text[start:end] if end > start else ""
+    if not path or "'" in path:
+        return None
+    return StdioStartupFileMissingError(
+        f"stdio child cannot open entrypoint '{path}' ([Errno 2] No such file or directory); "
+        "restore the file or update this MCP server's args")
+
+
 def _classify_mcp_failure(exc: BaseException) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
     HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native

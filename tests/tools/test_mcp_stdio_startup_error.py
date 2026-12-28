@@ -59,7 +59,6 @@ async def test_stdio_transport_promotes_missing_entrypoint_from_child_stderr(mon
     monkeypatch.setattr(connection, "_write_stderr_log_header", lambda _name: None)
     monkeypatch.setattr(connection, "_StderrTee", CapturedStderr)
     monkeypatch.setattr("tools.mcp.runtime._snapshot_child_pids", set)
-    monkeypatch.setattr("tools.mcp.runtime._filter_mcp_children", lambda pids: set())
     monkeypatch.setattr("tools.mcp.runtime._kill_orphaned_mcp_children", lambda: None)
 
     with pytest.raises(StdioStartupFileMissingError, match="/repo/missing/server.py"):
