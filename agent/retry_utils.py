@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
 
 # Monotonic counter for jitter-seed uniqueness within a process; locked
 # because concurrent gateway sessions retry simultaneously.
@@ -266,7 +267,6 @@ def _resolve_message_zone(name: Optional[str]):
     """``tzinfo`` for an IANA name (the host's zone when absent), or None when unknown."""
     if not name:
         return datetime.now().astimezone().tzinfo
-    from zoneinfo import ZoneInfo
 
     try:
         return ZoneInfo(name)
