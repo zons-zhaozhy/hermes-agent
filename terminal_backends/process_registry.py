@@ -41,12 +41,12 @@ from terminal_backends.process_registry_output_log import ProcessOutputLogMixin,
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
-    COMPLETION_OUTPUT_CHARS, _completion_output, completion_handoff, continued_result, load_completed_results, output_tail, raw_output_tail,
+    COMPLETION_OUTPUT_CHARS, _completion_output, _not_found, completion_handoff, continued_result, load_completed_results, output_tail, raw_output_tail,
     save_completed_result, secret_hider)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
-from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_registry_wait import ProcessLingerMixin, ProcessWaitMixin, max_wait_timeout
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -108,10 +108,6 @@ def format_uptime_short(seconds: int) -> str:
     return f"{hours}h {mins}m"
 
 
-def _not_found(session_id: str) -> dict:
-    return {"status": "not_found", "error": f"No process with ID {session_id}"}
-
-
 @dataclass
 class ProcessSession:
     """A tracked background process with output buffering."""
@@ -146,6 +142,7 @@ class ProcessSession:
     handoff_note: str = ""                      # why a subagent handed this process to its parent (rides the notice)
     persist_on_release: bool = False           # opt out of agent-lifecycle cleanup (release()/turn-abandon kill
                                                 # sweeps), per terminal(background=true, persist_on_release=true) (#41225)
+    deferred_by_user: bool = False              # a user message released wait; stop gates must not re-block the next turn
     output_log: str = ""                        # file the process writes to (worker spawns; no pipe to lose)
     pty_fallback: str = ""                      # why a pty=true local spawn runs in pipe mode instead
     # Watcher/notification routing (persisted for crash recovery)
@@ -241,7 +238,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "deferred_by_user", "output_log")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -257,7 +254,7 @@ _WSL_CHAIN_NOTE = (
 
 
 class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
-                      ProcessLingerMixin):
+                      ProcessWaitMixin, ProcessLingerMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -1552,72 +1549,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "total_lines": total_lines, "showing": f"{len(selected)} lines"}
         if exited and observed_completion_output and not finalizing:
             self._completion_consumed.add(session.id)
-        return result
-
-    def wait(self, session_id: str, timeout: int | None = None) -> dict:
-        """Block until the process exits, the timeout elapses, the user interrupts, or a
-        mid-turn user message (steer/redirect → ``request_yield``) releases the wait.
-        ``timeout`` defaults to (and is clamped by) TERMINAL_TIMEOUT. Returns a dict
-        with status exited|timeout|interrupted|not_found|error and an output snapshot."""
-        from tools.context import consume_yield as _consume_yield, is_interrupted as _is_interrupted
-
-        max_timeout = max_wait_timeout()
-        # The schema says minimum=1 but not every caller enforces it; timeout=0 is
-        # falsy and would silently fall through to the default wait.
-        if timeout is not None and timeout <= 0:
-            return {"status": "error", "error": f"timeout must be positive (got {timeout})"}
-        timeout_note = None
-        effective_timeout = timeout or max_timeout
-        if timeout and timeout > max_timeout:
-            effective_timeout = max_timeout
-            timeout_note = f"Requested wait of {timeout}s was clamped to configured limit of {max_timeout}s"
-        session = self.get(session_id)
-        if session is None:
-            return _not_found(session_id)
-        deadline = time.monotonic() + effective_timeout
-        while time.monotonic() < deadline:
-            session = self._refresh_detached_session(session)
-            if session is None:
-                return _not_found(session_id)
-            self._reconcile_local_exit(session)  # orphaned-pipe reader guard
-            result = None
-            if session.exited and not self._reader_finalizing(session):
-                self._completion_consumed.add(session.id)
-                result = self._exit_snapshot(session, "exited")
-            elif _is_interrupted():
-                result = {
-                    "status": "interrupted", "command": session.command, "output": output_tail(session, 1000),
-                    "note": "User sent a new message -- wait interrupted"}
-            elif _consume_yield(threading.current_thread().ident):
-                # A steer/redirect landed mid-turn: redirect() asks tool workers to YIELD so
-                # the user's message is delivered instead of parked behind this wait. The
-                # process is untouched and still notify-tracked; the model should read the
-                # steer text and respond, not re-issue the wait (kimi-code#3697 class).
-                result = {
-                    "status": "interrupted", "command": session.command, "output": output_tail(session, 1000),
-                    "process_running": True,
-                    "note": ("User sent a new message -- wait released; the process is still "
-                             "running. Respond to the user now.")}
-            if result is not None:
-                if timeout_note:
-                    result["timeout_note"] = timeout_note
-                return result
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            session._completion_event.wait(timeout=min(1.0, remaining))
-        result = {
-            "status": "timeout", "command": session.command, "output": output_tail(session, 1000),
-            # Not a failure — models re-issued identical waits after misreading this as an error.
-            "process_running": True}
-        base_note = (
-            f"Wait window of {effective_timeout}s elapsed — the process is still running. This is not an error.")
-        if session.started_at:
-            base_note += f" Uptime: {int(time.time() - session.started_at)}s."
-        # Only the caller-facing policy knows whether an exit message can reach this turn.
-        if not session.notify_on_complete:
-            base_note += " Poll again later or wait again for the result."
-        result["timeout_note"] = f"{timeout_note}. {base_note}" if timeout_note else base_note
         return result
 
     @staticmethod

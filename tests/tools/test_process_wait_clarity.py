@@ -66,6 +66,7 @@ class TestWaitYieldRelease:
             r = result["r"]
             assert r["status"] == "interrupted"
             assert r["process_running"] is True
+            assert registry.get(sid).deferred_by_user is True
             # The process was not killed and the yield bit was consumed.
             assert registry.poll(sid)["status"] == "running"
             from tools.context import consume_yield

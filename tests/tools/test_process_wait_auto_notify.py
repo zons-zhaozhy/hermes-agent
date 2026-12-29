@@ -38,6 +38,39 @@ def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
     assert "Do NOT call process_manage wait or poll" in second["timeout_note"]
 
 
+def test_user_interrupt_marks_process_deferred_in_checkpoint(sleeper, monkeypatch):
+    """用户打断 wait 后，旧进程继续跑但不得在下一个用户回合再次触发 finish_guard。"""
+    home, session = sleeper
+    from tools import context as tool_context
+
+    monkeypatch.setattr(tool_context, "is_interrupted", lambda: True)
+    result = _wait(session.id)
+
+    assert result["status"] == "interrupted"
+    assert session.deferred_by_user is True
+    entries = json.loads((home / "processes.json").read_text(encoding="utf-8"))
+    persisted = next(item for item in entries if item["session_id"] == session.id)
+    assert persisted["deferred_by_user"] is True
+
+
+def test_explicit_rewait_rearms_finish_guard_for_deferred_process(sleeper, monkeypatch):
+    """模型若确实要继续等，显式 re-wait 会恢复 finish_guard 的保护。"""
+    home, session = sleeper
+    from tools import context as tool_context
+
+    session.deferred_by_user = True
+    pr.process_registry._write_checkpoint()
+    monkeypatch.setattr(tool_context, "is_interrupted", lambda: False)
+
+    result = _wait(session.id)
+
+    assert result["status"] == "timeout"
+    assert session.deferred_by_user is False
+    entries = json.loads((home / "processes.json").read_text(encoding="utf-8"))
+    persisted = next(item for item in entries if item["session_id"] == session.id)
+    assert persisted["deferred_by_user"] is False
+
+
 def test_child_cannot_rely_on_exit_delivery_even_with_notify_set(sleeper, monkeypatch):
     _home, session = sleeper
     monkeypatch.setenv("TERMINAL_TIMEOUT", "1")

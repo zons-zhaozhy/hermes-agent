@@ -268,6 +268,7 @@ def _live_background_processes(owner: str) -> list[str]:
             str(e.get("session_id") or "")
             for e in entries
             if isinstance(e, dict) and str(e.get("owner_task_id") or "") == owner
+            and not e.get("deferred_by_user")
         ]
     except Exception:
         return []

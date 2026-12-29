@@ -25,6 +25,11 @@ from session_rules.automation import admits_identity, encode_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
+
+def _not_found(session_id: str) -> dict:
+    return {"status": "not_found", "error": f"No process with ID {session_id}"}
+
+
 RESULT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_RETAINED_RESULTS = 64
 # Tail of the output a completion notification carries. Right for a build log; a spawner whose

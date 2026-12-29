@@ -68,6 +68,29 @@ def test_live_background_processes_reads_checkpoint(tmp_path, monkeypatch) -> No
     assert fg._live_background_processes("s_midway") == []  # 期望: 读失败 fail-open
 
 
+def test_user_deferred_process_does_not_force_wait_again(tmp_path, monkeypatch) -> None:
+    """用户催下来的回合：已交还后台的旧进程不得再次触发强制 wait。"""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    tmp_path.joinpath("processes.json").write_text(
+        json.dumps([
+            {
+                "session_id": "ps_deferred",
+                "owner_task_id": "s_deferred",
+                "deferred_by_user": True,
+            },
+        ]),
+        encoding="utf-8",
+    )
+    assert fg._live_background_processes("s_deferred") == []
+    result = fg._on_pre_verify(
+        session_id="s_deferred",
+        attempt=0,
+        changed_paths=[],
+        final_response="已按你的新消息处理。" + _FOOTER,
+    )
+    assert result == {}
+
+
 def test_pre_verify_nudges_when_live_process_running(tmp_path, monkeypatch) -> None:
     """T5：写入回合收尾时本会话仍有后台进程在跑 → 强制续跑原地等。"""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
