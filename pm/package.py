@@ -95,6 +95,8 @@ class InstallError(RuntimeError):
 UNDATED_INDEX_REMEDY = ("the package index did not report upload times, which locking Hermes's "
                         "dependencies needs for its 3-day release-age check. Use https://pypi.org/simple "
                         "or a mirror that serves upload times (pip.conf index-url / UV_INDEX_URL), then retry.")
+class InstallBusy(InstallError):
+    """Another process holds the install lock: nothing was tried, so nothing failed."""
 
 
 def probe_base_env() -> dict[str, str]:

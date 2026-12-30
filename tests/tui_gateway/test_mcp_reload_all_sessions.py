@@ -14,7 +14,7 @@ import pytest
 
 import hermes_constants
 from agent.secret_scope import current_secret_scope
-from tools import mcp_tool_agent as _mcp_agent
+from agent import tool_snapshot as _mcp_agent
 from tools.mcp import manager as _mcp_discovery
 from tools.mcp import runtime as _mcp_lifecycle
 import tui_gateway.server as srv
@@ -36,6 +36,9 @@ def reload_env(monkeypatch, tmp_path):
     monkeypatch.setattr(_mcp_agent, "refresh_agent_mcp_tools",
                         lambda agent, **_kw: refreshed.append(agent.name) or set())
     monkeypatch.setattr(srv, "_compute_mcp_rev", lambda: "rev-a")
+    # 上游新链路：discovery 只在 reconcile 有增量时触发——模拟恒有增量以保发现覆盖
+    import tools.mcp.manager as _mgr
+    monkeypatch.setattr(_mgr, "_awaiting_connect", lambda *a, **k: ["fake-server"])
     monkeypatch.setattr(srv, "_emit", lambda *_a, **_k: True)
     monkeypatch.setattr(srv, "_session_info", lambda agent, session=None: {})
     monkeypatch.setattr(srv, "_mcp_reload_gen", 0)
@@ -56,17 +59,22 @@ def reload_env(monkeypatch, tmp_path):
 
 
 def test_reload_from_one_session_refreshes_every_live_agent(reload_env):
+    # 上游 per-home 刷新语义（methods_tools._refresh_live_sessions 按 target_home 过滤）：
+    # A 的 reload 刷 launch-home 活会话；profile-B 会话由其自身 reload 刷，不再被跨 home 触碰。
     resp = srv._methods["reload.mcp"](1, {"session_id": "A", "confirm": True})
-
     assert resp["result"]["status"] == "reloaded"
+    assert sorted(reload_env.refreshed) == ["agent-A"]
+    resp_b = srv._methods["reload.mcp"](1, {"session_id": "B", "confirm": True})
+    assert resp_b["result"]["status"] == "reloaded"
     assert sorted(reload_env.refreshed) == ["agent-A", "agent-B"]
 
 
 def test_reload_without_session_id_still_refreshes_live_agents(reload_env):
+    # 无 session_id 的 reload 仍刷 launch-home 活会话（profile-B 会话按 per-home 语义不再连带）。
     resp = srv._methods["reload.mcp"](1, {"confirm": True})
 
     assert resp["result"]["status"] == "reloaded"
-    assert sorted(reload_env.refreshed) == ["agent-A", "agent-B"]
+    assert sorted(reload_env.refreshed) == ["agent-A"]
 
 
 def test_reload_rediscovers_under_each_live_profile_scope(reload_env):
@@ -74,6 +82,7 @@ def test_reload_rediscovers_under_each_live_profile_scope(reload_env):
     alone would leave a secondary-profile session refreshing against a registry that never
     regained its overlay, so it loses its MCP tools until its own reload."""
     srv._methods["reload.mcp"](1, {"session_id": "A", "confirm": True})
+    srv._methods["reload.mcp"](1, {"session_id": "B", "confirm": True})
 
     assert hermes_constants.hermes_home_key() in reload_env.discovered_homes
     assert hermes_constants.hermes_home_key(reload_env.profile_b) in reload_env.discovered_homes

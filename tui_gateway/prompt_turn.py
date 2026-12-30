@@ -428,7 +428,8 @@ def _goal_followup_after_turn(
         return goal_followup
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
-            from hermes_cli.goals import count_active_delegations, gather_failed_exits as _gather_failed
+            from hermes_cli.goals import (
+                count_active_delegations, gather_failed_exits as _gather_failed_exits, judge_on_agent_route)
             # The internal queue projection also travels through the isolated compute host.
             if isinstance(user_message, tuple):
                 parts = [text for stamp, text in user_message
@@ -439,10 +440,10 @@ def _goal_followup_after_turn(
             # Fork addition: this session's failed exits feed the judge's failed-exit channel.
             _failed_exits = None
             try:
-                _failed_exits = _gather_failed(owner_task_id=session.get("session_key") or None)
+                _failed_exits = _gather_failed_exits(owner_task_id=session.get("session_key") or None)
             except Exception:
                 _failed_exits = None
-            with goal_mgr.unless_replaced():
+            with judge_on_agent_route(session.get("agent")), goal_mgr.unless_replaced():
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)),
@@ -470,7 +471,9 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
+                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:
