@@ -101,7 +101,9 @@ def record_turn_intent(session_id: str, message: str) -> None:
         state["standing_user_words"] = text
         engineering = has_engineering_intent(text)
         state["turn_is_engineering"] = engineering
-        if engineering:
+        # 派活只认带动作动词的话：带工程名词的问句（「视图和基表怎么区分」）是提问，
+        # 登记成派活会让完成门把每次回答都打回重写（2026-12-31 会话 83e63758 真机复现）。
+        if engineering and ENGINEERING_ACTION_RE.search(text):
             state["standing_work_order"] = text
             # 用户的每次派活（含重复发「继续」）都重新武装续跑提醒：旧机制按任务
             # 文本去重，同一句「继续」只买到一次强制续跑，之后每次停轮都要用户

@@ -138,6 +138,23 @@ def test_evidence_releases_and_retires_the_order():
     assert later == {}  # 期望: 派活完成后的下一个提问不再被打回重写
 
 
+def test_question_with_engineering_words_is_not_a_work_order():
+    # 真机复现（2026-12-31 会话 83e63758）：「视图和基表怎么区分？只答三句」因含「数据库」
+    # 被记成派活，门禁打回 3 次、模型为凑「真实结果」起了 docker 容器。只有带动作动词的
+    # 话才是派活；带工程名词的问句是提问。
+    sid = _sid()
+    mi.record_turn_intent(sid, "PostgreSQL 数据库里视图和基表在 information_schema 里怎么区分？只答三句。")
+    assert mi.standing_work_order(sid) == ""  # 期望: 问句不登记为派活
+    out = fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    assert out == {}  # 期望: 回答提问不被打回重写
+
+
+def test_action_verbs_still_register_the_order():
+    sid = _sid()
+    mi.record_turn_intent(sid, "修复导出空白的问题，全链路验证")
+    assert mi.standing_work_order(sid).startswith("修复导出空白")  # 期望: 真派活照旧登记
+
+
 def test_new_work_order_rearms_the_nudge():
     sid = _sid()
     mi.record_turn_intent(sid, _ORDER)
