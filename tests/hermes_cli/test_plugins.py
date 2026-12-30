@@ -1937,6 +1937,21 @@ class TestGetPreVerifyContinueMessage:
         assert seen["attempt"] == 2
         assert seen["changed_paths"] == ["a.py"]
 
+    def test_all_continue_directives_are_delivered_in_one_nudge(self, monkeypatch):
+        # Several gates fire on the same stop (log 4 files: 39 of 264 stops had two). Dropping
+        # all but the first makes the model rewrite the whole answer once per gate.
+        def two_gates(hook_name, **kwargs):
+            return [
+                {"action": "continue", "message": "[gate-a] fix a"},
+                {"action": "block", "reason": "[gate-b] fix b"},
+                {"action": "continue", "message": "   "},
+                {"decision": "approve"},
+            ]
+
+        monkeypatch.setattr("hermes_cli.plugins.invoke_hook", two_gates)
+        out = get_pre_verify_continue_message()
+        assert out is not None and out.index("[gate-a]") < out.index("[gate-b]")  # 期望: 两条都送到，保持注册顺序
+
 
 class TestThreadToolWhitelist:
     """Tests for the thread-local tool whitelist used by background review forks."""

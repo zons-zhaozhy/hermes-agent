@@ -450,8 +450,9 @@ def get_pre_verify_continue_message(
     """Check ``pre_verify`` hooks for a continuation directive.
 
     ``{"action": "continue", "message"}`` (or Claude-Code Stop ``{"decision": "block",
-    "reason"}``) keeps the turn going; first non-empty message wins, any other return lets the
-    turn finish. ``coding``/``attempt`` let hooks scope and self-throttle.
+    "reason"}``) keeps the turn going; every such directive is delivered, joined by a blank
+    line in registration order, so one nudge carries all gates' asks. ``coding``/``attempt``
+    let hooks scope and self-throttle.
     """
     from hermes_cli.plugins import invoke_hook
 
@@ -459,14 +460,18 @@ def get_pre_verify_continue_message(
         "pre_verify", session_id=session_id, platform=platform, model=model, coding=coding,
         attempt=attempt, final_response=final_response, changed_paths=list(changed_paths or []), cwd=cwd,
     )
+    # Every gate that fired on this stop gets its directive into the one nudge: the model
+    # rewrites the whole answer per nudge, so delivering one and dropping the rest costs a
+    # full rewrite per extra gate (39 of 264 stops in a 4-file log had two gates firing).
+    directives: list[str] = []
     for result in hook_results:
         if not isinstance(result, dict):
             continue
         action = str(result.get("action") or result.get("decision") or "").strip().lower()
         message = result.get("message") or result.get("reason")
         if action in ("continue", "block") and isinstance(message, str) and message.strip():
-            return message.strip()
-    return None
+            directives.append(message.strip())
+    return "\n\n".join(directives) or None
 
 
 class PluginDispatchMixin:
