@@ -170,6 +170,22 @@ def standing_work_order(session_id: str) -> str:
         return ""
 
 
+def complete_work_order(session_id: str) -> None:
+    """Retire the standing work order once a reply carried accepted completion evidence.
+
+    Contract:
+      Postconditions: ``standing_work_order`` returns "" afterwards; on failure nothing is
+        written and the miss is logged as a warning.
+    """
+    try:
+        state = _state(session_id)
+        state.pop("standing_work_order", None)
+        state.pop("work_order_nudged", None)
+        state.pop("undone_work_nudged", None)
+    except Exception:
+        logger.warning("complete_work_order: could not store turn intent", exc_info=True)
+
+
 def undone_nudge_delivered(session_id: str) -> bool:
     """Whether the 「回复自述没做完」 nudge for the current work order has been delivered.
 

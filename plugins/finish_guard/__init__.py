@@ -1180,7 +1180,12 @@ def _on_pre_verify_impl(**kwargs) -> dict:
         work_order = ""
         if not turn_is_machine(sid_text):
             work_order = intent.standing_work_order(sid_text)
-        if work_order and not _has_commit_evidence(final_response):
+        if work_order and _has_commit_evidence(final_response):
+            # 回复带了程序认的完成证据（commit 哈希／「无代码改动」类声明）：放行即销账，
+            # 否则纯调查类派活永远凑不出 commit，同会话之后每个提问都要被打回重写三次。
+            intent.complete_work_order(sid_text)
+            work_order = ""
+        if work_order:
             logger.warning(
                 "finish_guard: 用户插话得到回答后停轮，但会话尚有手上任务未完"
                 "（attempt=%d），强制续跑", attempt
@@ -1191,8 +1196,9 @@ def _on_pre_verify_impl(**kwargs) -> dict:
                     "[finish_guard] 用户中途插话的问题你已回答，但这个会话手上的"
                     f"任务还没做完（任务原话：{work_order[:160]}）。回到该任务"
                     "继续执行：先做与该插话相关的核验，再把任务往前推进，拿真实"
-                    "结果收尾。若该任务确实已经全部完成，或用户已明确叫停，在回复"
-                    "中引用完成证据或用户原话说明后可以停轮。"
+                    "结果收尾。若该任务确实已经全部完成，在回复里写明完成证据：有代码"
+                    "改动的写 commit 哈希；纯调查/问答没有代码改动的，写明「本轮无代码"
+                    "改动」并附实测结果。写明后可以停轮。"
                 ),
             }
         # 人在说话的回合：以拍板信号停轮 → 核停轮合法性（可自行决断的强制续跑；真须用户

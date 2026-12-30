@@ -111,6 +111,33 @@ def test_same_work_order_nudges_only_once():
     assert again == {}  # 期望: 同一条任务不重复提醒
 
 
+def test_nudge_tells_the_exact_release_words():
+    # 续跑指令承诺「引用完成证据后可以停轮」，程序认的只是 commit 哈希或「无代码改动」类字样；
+    # 指令里不写明可停轮的字样，纯调查类派活永远凑不出 commit，必然三次打回到顶
+    sid = _sid()
+    mi.record_turn_intent(sid, _ORDER)
+    mi.record_turn_intent(sid, _QUESTION)
+    out = fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    assert out.get("action") == "continue"
+    assert "无代码改动" in out.get("message", "")  # 期望: 指令写明程序认的可停轮字样
+
+
+def test_evidence_releases_and_retires_the_order():
+    # 回复带了完成证据 → 放行，并把这条派活销账：之后同会话的提问不再被当成「手上任务未完」
+    sid = _sid()
+    mi.record_turn_intent(sid, _ORDER)
+    mi.record_turn_intent(sid, _QUESTION)
+    fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    released = fg._on_pre_verify(
+        attempt=1, session_id=sid,
+        final_response="任务已完成，本轮无代码改动；实测四个接口 200。", changed_paths=[],
+    )
+    assert released == {}  # 期望: 带完成证据放行
+    assert mi.standing_work_order(sid) == ""  # 期望: 派活销账
+    later = fg._on_pre_verify(attempt=0, session_id=sid, final_response=_ANSWER_ONLY, changed_paths=[])
+    assert later == {}  # 期望: 派活完成后的下一个提问不再被打回重写
+
+
 def test_new_work_order_rearms_the_nudge():
     sid = _sid()
     mi.record_turn_intent(sid, _ORDER)
