@@ -89,10 +89,12 @@ import { singleFlightSessionResume } from '../../session/hooks/use-prompt-action
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 import {
+  attachedTurnStartedAt,
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
 import { captureSettleWatermark, settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
+import { withoutStoredLiveSteps } from '../../session/hooks/use-session-actions/stored-live-steps'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -285,7 +287,7 @@ function mergeTileTranscript(
   const storedText = counterpart ? chatMessageText(counterpart) : ''
 
   if (!counterpart || !(storedText.startsWith(localText) || localText.startsWith(storedText))) {
-    return [...merged, stream]
+    return withoutStoredLiveSteps([...merged, stream], previous)
   }
 
   // Keep the stream id for subsequent deltas, but use REST's fuller answer.
@@ -294,7 +296,10 @@ function mergeTileTranscript(
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
       : stream
 
-  return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
+  return withoutStoredLiveSteps(
+    merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message)),
+    previous
+  )
 }
 
 interface SessionTileDelegateParams {
@@ -935,11 +940,6 @@ export function useSessionTileDelegate({
               running,
               stateStreamId: state.streamId
             })
-            const resumedTurnStartedAt =
-              typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
-                ? resumed.turn_started_at * 1000
-                : null
-
             return {
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
@@ -948,7 +948,7 @@ export function useSessionTileDelegate({
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               turnLive: running,
-              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+              turnStartedAt: running ? attachedTurnStartedAt(resumed, state) : null,
               ...(running ? {} : { streamId: null }),
               messages: running ? rearmRunningToolTail(messages) : messages
             }
