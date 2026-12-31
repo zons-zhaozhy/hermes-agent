@@ -675,6 +675,8 @@ export const esRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Mostrar los ${count} chats`
     },
     row: {
+      pinFailed: 'No se pudo fijar el chat',
+      unpinFailed: 'No se pudo desfijar el chat',
       ownedByProfile: profile => `Agente: ${profile}`,
       copyIdFailed: 'No se pudo copiar el ID del chat',
       sessionActions: 'Acciones del chat',
@@ -703,7 +705,7 @@ export const esRedesign: RedesignOverlay = {
       '/export': 'Exportar un agente (configuración, skills, tema) a un archivo compartible',
       '/import': 'Importar un archivo de agente compartido como agente nuevo',
       '/profile': 'Cambiar el agente activo',
-      '/suggestions': 'Revisar las rutinas sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las rutinas sugeridas',
       '/blueprint': 'Configurar una rutina a partir de una plantilla',
       '/platform': 'Pausar, reanudar o listar una plataforma de mensajería que falla',
       '/clear': 'iniciar un chat nuevo',

@@ -1,6 +1,10 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/modes/prepared.py).
+"""Shared prepared-compaction helpers (``compression.prepare_ahead``, agent/compaction/modes/prepared.py).
 
-Behaviour contracts, with the summariser stubbed at its model boundary:
+The behaviour tests that lived here are now zero-mock Hypothesis properties in
+tests/agent/compaction/test_compaction_r2_agent_properties/test_prepared_pass_properties.py. This module keeps
+the helpers other suites import: a ``ContextCompressor`` whose summariser is stubbed at its model boundary
+(``_compressor``), transcripts (``_messages``, ``_grow``), the turn-loop attributes ``maybe_prepare`` reads
+(``_agent``) and the single summary row of a compacted list (``_summary_row``).
 
 * flag off leaves the whole compression path as it was: no state, no pass, inline summary;
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
@@ -16,22 +20,27 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
   manual one splices: test_prepared_compaction_manual.py), and memory-provider
   context stops further passes;
 * a splice leaves the live compressor as the inline call would: main-model fallback state and telemetry.
+
+One test stays: crediting only loopback sleep to a running pass's silent prefill (``CompressionClock`` shared
+with the waiter) needs a machine suspend between two monotonic readings inside ``_PendingPass``, which neither
+configuration nor a loopback server can produce. Replacing ``share_with_waiter()`` with a plain lock in
+``prepared.py`` is caught here and by no zero-mock suite.
 """
 from __future__ import annotations
 
-import copy
 import threading
-import time
 from types import SimpleNamespace
+import copy
+import time
 from unittest.mock import MagicMock, patch
+from hermes_cli.cli_session_mixin import CLISessionMixin
 
 import pytest
 
-from agent.compaction.modes import prepared as pc
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
-from agent.model_metadata import estimate_messages_tokens_rough
+from agent.compaction.modes import prepared as pc
 from agent.compaction.modes.prepared import PreparedCompaction
-from hermes_cli.cli_session_mixin import CLISessionMixin
+from agent.model_metadata import estimate_messages_tokens_rough
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -101,7 +110,11 @@ def _grow(msgs: list, n: int, size: int = 1200, tag: str = "new") -> list:
 
 def _agent(cc, tokens: int = 19500):
     cc.last_prompt_tokens = tokens
-    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled / _native_compaction_rejected: defaults the real AIAgent
+    # always carries (init, or ``CompactionHostDefaults``).
+    return SimpleNamespace(context_compressor=cc, compression_enabled=True, api_mode="chat_completions",
+                           platform=None, _delegate_depth=0, _persist_disabled=False,
+                           _native_compaction_rejected=False)
 
 
 def _prepare(cc, msgs, tokens: int = 19500):
@@ -111,6 +124,7 @@ def _prepare(cc, msgs, tokens: int = 19500):
     entry = cc.prepared_compaction._entry
     assert entry is not None
     return entry
+
 
 
 def _summary_row(compressed: list) -> dict:

@@ -1,10 +1,12 @@
-"""Contract tests for the opt-in non-reasoning compression fast lane."""
+"""Bedrock Converse latency stamps for the compression fast lane.
+
+The rest of the fast-lane contract (certification, wire shape, latency ordering, protected-thread hooks) is a
+zero-mock property in ``tests/agent/compaction/test_compaction_d6b_attempt_storage_properties.py``. This one stays:
+the Bedrock Converse wire is not an OpenAI-compatible endpoint the loopback provider can stand in for, and the
+non-streaming time-to-first-progress stamp it guards is observable only on that client.
+"""
 
 import time
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
-
-
 def _resolve(config, *, provider="ollama", model="qwen3:8b", requested_model=None):
     from agent.auxiliary_client import resolve_compression_fast_lane
 
@@ -19,206 +21,10 @@ def _resolve(config, *, provider="ollama", model="qwen3:8b", requested_model=Non
         )
 
 
-def test_explicit_non_reasoning_compression_route_is_certified():
-    lane = _resolve(
-        {
-            "provider": "ollama",
-            "model": "qwen3:8b",
-            "reasoning_effort": "none",
-            "max_output_tokens": 1400,
-        }
-    )
-
-    assert lane.certified_non_reasoning is True
-    assert lane.reasoning_config == {"enabled": False, "effort": "none"}
-
-
-def test_inherited_auto_or_uncertified_compression_routes_remain_uncapped():
-    inherited = _resolve({"provider": "auto", "model": "", "reasoning_effort": "none", "max_output_tokens": 1400})
-    unknown = _resolve({"provider": "ollama", "model": "qwen3:8b", "max_output_tokens": 1400})
-    reasoning = _resolve(
-        {
-            "provider": "ollama",
-            "model": "qwen3:8b",
-            "reasoning_effort": "low",
-            "max_output_tokens": 1400,
-        }
-    )
-
-    for lane in (inherited, unknown, reasoning):
-        assert lane.certified_non_reasoning is False
-        assert lane.reasoning_config is None
-
-
-def test_inherited_reasoning_control_is_preserved_without_enabling_a_cap():
-    from agent.auxiliary_client import _get_task_extra_body
-
-    certified = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-    inherited = {
-        "provider": "auto",
-        "model": "",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-
-    with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=certified):
-        assert _get_task_extra_body("compression")["reasoning"] == {
-            "enabled": False,
-        }
-    with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=inherited):
-        assert _get_task_extra_body("compression")["reasoning"] == {
-            "enabled": False,
-        }
-
-
-def test_summary_model_override_is_certified_against_the_effective_model():
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-
-    override = _resolve(
-        config,
-        provider="ollama",
-        model="qwen3:14b",
-        requested_model="qwen3:14b",
-    )
-    drifted = _resolve(
-        config,
-        provider="ollama",
-        model="server-selected-model",
-        requested_model="qwen3:14b",
-    )
-
-    assert override.certified_non_reasoning is True
-    assert drifted.certified_non_reasoning is False
-
-
-def test_compression_latency_records_delayed_first_provider_chunk():
-    from agent.auxiliary_client import _notify_aux_progress, call_llm
-
-    class _DelayedSemaphore:
-        def acquire(self):
-            time.sleep(0.01)
-
-        def release(self):
-            pass
-
-    timings = {}
-
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-
-    def _chunks():
-        time.sleep(0.02)
-        yield SimpleNamespace(
-            id="chunk-1",
-            model="qwen3:8b",
-            usage=None,
-            choices=[
-                SimpleNamespace(
-                    finish_reason="stop",
-                    delta=SimpleNamespace(content="summary", tool_calls=None),
-                )
-            ],
-        )
-
-    def _resolve_client(*_args, **_kwargs):
-        # Pre-dispatch liveness must not count as provider response progress.
-        _notify_aux_progress()
-        return client, "qwen3:8b"
-
-    client.chat.completions.create.side_effect = lambda **_kwargs: _chunks()
-
-    with (
-        patch("agent.auxiliary_client._acquire_sync_aux_semaphore", return_value=_DelayedSemaphore()),
-        patch("agent.auxiliary_client._get_cached_client", side_effect=_resolve_client),
-    ):
-        response = call_llm(
-            task="compression",
-            messages=[{"role": "user", "content": "summary request"}],
-            latency_info=timings,
-        )
-
-    assert response.choices[0].message.content == "summary"
-    assert timings["queue_wait_ms"] >= 5
-    assert timings["provider_dispatch_ms"] >= 0
-    assert timings["time_to_first_progress_ms"] >= 15
-    assert timings["time_to_first_progress_ms"] >= timings["provider_dispatch_ms"]
-    assert timings["summary_generation_ms"] >= timings["time_to_first_progress_ms"]
-
-
-def test_certified_fast_lane_ignores_legacy_cap_and_preserves_reasoning():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "qwen3:8b")),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert "max_tokens" not in request
-    # Task-level ``none`` reaches the wire in the Ollama profile's native disable shape
-    # (top-level reasoning_effort + think=False), not as a pass-through extra_body.reasoning.
-    assert request["reasoning_effort"] == "none"
-    assert request["extra_body"]["think"] is False
-    assert "reasoning" not in request["extra_body"]
-
-
-def test_uncertified_effective_primary_route_does_not_receive_fast_cap():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch(
-            "agent.auxiliary_client._get_cached_client",
-            return_value=(client, "server-selected-model"),
-        ),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert "max_tokens" not in request
-    assert "max_completion_tokens" not in request
-    assert "reasoning" not in request.get("extra_body", {})
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 
 def test_bedrock_converse_ttfp_waits_for_the_nonstreaming_response():
