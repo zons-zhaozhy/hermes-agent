@@ -533,6 +533,45 @@ def _judge_verbatim_once(words: str):
     )
 
 
+# 修复声明的证据核对：宣称修好了缺陷，却没同时给出修复前的复现失败输出与修复后的通过输出。
+# 2026-12-31 实测：按同一个假设写的单元测试绿、回放绿，回复写「已修复」，真机仍三次打回——
+# 测试与修复同源，只有独立的红转绿输出才算证据。按仓库纪律走 LLM 判定，不用关键词表。
+_FIX_REPRO_SYSTEM = (
+    "你是回复纪律审查员。判断下面这段 AI 最终回复是否在宣称已经修复了一个缺陷、报错或异常行为"
+    "（「已修复/修好了/根治/问题解决/不再复现」等），并且没有同时给出两样东西：修复前的复现失败输出，"
+    "和修复后的通过输出（命令及其原始结果，或测试由红转绿的结果）。只贴测试通过而没有修复前的失败输出也算缺；"
+    "只描述计划、还没动手的不算；纯问答、汇报不算。只回答 JSON：{\"fix_without_repro\": true} 或 "
+    "{\"fix_without_repro\": false}"
+)
+
+
+def _judge_fix_repro_once(text: str):
+    """一次独立的「修复声明缺红转绿证据」判定。Contract: 同 _judge_decision_once。"""
+    from plugins._llm_judge import llm_decision_typed
+
+    return llm_decision_typed(
+        task="reply_side_guards", system=_FIX_REPRO_SYSTEM, text=text[:6000],
+        true_key="fix_without_repro",
+    )
+
+
+def _fix_claim_lacks_repro(text: str, deadline: Optional[float] = None) -> Optional[bool]:
+    """LLM 语义判定「回复宣称修复但没有修复前失败输出与修复后通过输出」。
+
+    Contract:
+      Preconditions: text 为非空 str；deadline 同 _decision_lacks_advice
+      Postconditions: 返回 True/False/None（判不出为 None）；到 deadline 即返回；绝不 raise
+    """
+    if not text:
+        return None
+    deadline = time.monotonic() + _JUDGE_DEADLINE_SECS if deadline is None else deadline
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_JUDGE_THREAD_PREFIX)
+    try:
+        return _wait_hit(pool.submit(copy_context().run, _judge_fix_repro_once, text), deadline)
+    finally:
+        pool.shutdown(wait=False)
+
+
 def _wait_hit(future, deadline: float) -> Optional[bool]:
     """等到期限取判定：True=判拦，False=不拦，None=判不出（超时/异常/无判定）。
 
@@ -1271,6 +1310,21 @@ def _on_pre_verify_impl(**kwargs) -> dict:
     stop_nudge = _stop_legitimacy_nudge(final_response, attempt, kwargs.get("session_id") or kwargs.get("task_id"))
     if stop_nudge:
         return stop_nudge
+    # 修复声明的证据核对：只在改了代码的回合、每次停轮序列只核一次（每次打回都是整条重写）。
+    if code_changed and attempt == 0 and _fix_claim_lacks_repro(final_response):
+        logger.warning(
+            "finish_guard: 回复宣称修复但没有修复前失败输出与修复后通过输出（attempt=%d），补证据", attempt
+        )
+        return {
+            "action": "continue",
+            "message": (
+                "[finish_guard] 回复宣称修复了问题，但没有给出两份原始输出：①修复前能复现失败的命令"
+                "及其失败输出；②修复后同一命令（或对应测试）的通过输出。测试绿不等于修好了——"
+                "按同一个假设写的测试只会确认假设。补做：先在修复前的代码上跑出失败输出（git stash "
+                "或 HEAD~1 工作树），再在修复后跑同一命令，把两份原始结果贴进回复；确实没法复现的，"
+                "写明为什么并在回复里把「已修复」改为「已改、未验证」。"
+            ),
+        }
     # 收尾纪律动作化：改了代码文件但回复无 commit 证据 → 强制先提交再收尾。
     # 打回前先核 git 实况：改动全在忽略目录、仓库外、或本回合内已提交时不打回
     # （2026-12-23 14:31 实测连打 3 次，模型只能回一条「没有未提交的改动」占屏）。
