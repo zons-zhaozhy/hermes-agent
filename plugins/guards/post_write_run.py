@@ -52,6 +52,26 @@ def tracked_code_path(path: str) -> bool:
     return name.endswith(".py") and name != "__init__.py" and not is_test_path(path)
 
 
+def module_of(path: str) -> Optional[str]:
+    """文件所属模块：仓库根下的目录前缀（两级，如 plugins/finish_guard、agent）。
+
+    Contract:
+      Preconditions: path 为任意字符串。
+      Postconditions: 不在任何 git 仓库内返回 None；不抛异常。
+    """
+    root = repo_root(path)
+    if not root:
+        return None
+    parts = os.path.relpath(os.path.abspath(path), root).split(os.sep)
+    return os.path.join(*parts[:2]) if len(parts) >= 3 else parts[0]
+
+
+def _same_module(a: str, b: str) -> bool:
+    """两个文件是否属于同一模块；判不出模块（不在仓库内）按不同模块处理，保持原来的打断。"""
+    ma, mb = module_of(a), module_of(b)
+    return ma is not None and ma == mb
+
+
 def generator_of(path: str) -> Optional[str]:
     """生成式产物的生成器脚本（文件头声明「由 <脚本> 生成」）。
 
@@ -201,6 +221,10 @@ def on_pre_tool_call(**kwargs: Any) -> dict[str, Any]:
         if targets & set(pending):
             return {}
         roots = {root for root in (repo_root(p) for p in pending) if root}
+        # 「换文件」= 换模块：同一模块（仓库根下前两级目录）内继续改不打断，模块改完再统一跑；
+        # 否则每改一个文件就被打断跑一次，与 SOUL「一个模块改完再统一构建核验」相抵。
+        if pending and all(_same_module(t, p) for t in targets for p in pending):
+            return {}
         if pending:
             hint = _run_hint(next(iter(roots))) if roots else ""
             names = ", ".join(sorted(os.path.basename(p) for p in pending))

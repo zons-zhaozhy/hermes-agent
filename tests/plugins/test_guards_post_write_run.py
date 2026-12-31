@@ -33,6 +33,7 @@ def _not_scratch(monkeypatch):
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg2").mkdir()
     (repo / "scripts").mkdir()
     (repo / "scripts" / "run_tests.sh").write_text("#!/bin/sh\n")
     (repo / "pyproject.toml").write_text("[project]\nname='pkg'\n")
@@ -47,9 +48,10 @@ def _wrote(repo: Path, sid: str, name: str, content: str = "def add(a, b):\n    
                       result=json.dumps({"success": True}))
 
 
-def _next_write(repo: Path, sid: str, name: str = "other.py") -> dict:
+def _next_write(repo: Path, sid: str, name: str = "other.py", module: str = "pkg2") -> dict:
+    # 默认写到另一个模块（pkg2）：「换模块」才触发改完必跑；同模块场景传 module="pkg"
     return on_pre_tool_call(session_id=sid, tool_name="patch",
-                            args={"path": str(repo / "pkg" / name), "new_string": "x = 2\n"})
+                            args={"path": str(repo / module / name), "new_string": "x = 2\n"})
 
 
 def _ran(sid: str, command: str, exit_code: int = 0) -> None:
@@ -57,11 +59,21 @@ def _ran(sid: str, command: str, exit_code: int = 0) -> None:
                       result=json.dumps({"output": "", "exit_code": exit_code, "error": None}))
 
 
+def test_same_module_next_write_is_allowed_until_module_done(tmp_path: Path) -> None:
+    # SOUL.md「一个模块改完再统一构建核验」：同模块内换文件不打断，跨模块才拦
+    repo = _repo(tmp_path)
+    _wrote(repo, "s-mod", "calc.py")
+    assert _next_write(repo, "s-mod", module="pkg") == {}  # 期望: 同模块继续写，不被逼着每文件跑一次
+    r = _next_write(repo, "s-mod")
+    assert r.get("action") == "block" and "calc.py" in r["message"]  # 期望: 换模块前必须先跑
+
+
 def test_written_but_never_run_blocks_next_write(tmp_path: Path) -> None:
+    # weaken-ok: 行为按设计变更——同模块换文件放行，只有跨模块才拦（见上一条测试）
     repo = _repo(tmp_path)
     _wrote(repo, "s-unrun", "calc.py")
     r = _next_write(repo, "s-unrun")
-    assert r.get("action") == "block"  # 期望: 改了 calc.py 没跑过就换文件，提醒
+    assert r.get("action") == "block"  # 期望: 改了 calc.py 没跑过就换模块，提醒
     assert "calc.py" in r["message"]  # 期望: 信息点名文件
     assert "scripts/run_tests.sh" in r["message"]  # 期望: 信息给出项目登记的运行命令
 
@@ -83,7 +95,7 @@ def test_failed_run_still_counts_as_run(tmp_path: Path) -> None:
 def test_same_file_edits_do_not_nag(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _wrote(repo, "s-same", "calc.py")
-    assert _next_write(repo, "s-same", "calc.py") == {}  # 期望: 同一文件连续改不打断
+    assert _next_write(repo, "s-same", name="calc.py", module="pkg") == {}  # 期望: 同一文件连续改不打断
 
 
 def test_unrelated_or_read_only_command_does_not_clear(tmp_path: Path) -> None:
