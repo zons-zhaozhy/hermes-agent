@@ -789,9 +789,13 @@ B. 关系分析：是否识别了调用方、被依赖方、相关兄弟实现�
 C. 既有约束：是否检查了相关测试、配置、项目约定或等价实现？
 D. 历史意图：如果会改变既有行为，是否检查了历史记录/提交/文档并说明原意图？
 E. 修改准备：是否给出验收标准、验证命令/证据、风险、以及合理方案对比？
+F. 根因链（任务是修复缺陷/报错/异常行为时必评，其他任务 PASS）：是否写清症状位置
+   （file:line）与根因位置（file:line）——两者不在同一处要说明因果路径，在同一处要说明
+   为什么不是更上游；是否枚举了同类位置（同模式的其他调用点）并说明一起处理或不处理的理由；
+   是否有修复前能复现失败的命令及其失败输出。只写「根因是 X」而不带位置和复现 → FAIL。
 
 判定规则：
-- 5 条全 PASS → APPROVED
+- 6 条全 PASS → APPROVED
 - 有任何 FAIL → NEEDS_MORE_WORK
 - 分析内容为空或只有意图陈述 → NEEDS_MORE_WORK
 - 重要：如果前几轮已反馈过某个不足，而 agent 本轮分析中已针对该不足做了补充，
@@ -827,7 +831,7 @@ def _judge_investigation(
           调用方应递增 fail_count 而非重置；两种失败都保持 block。
     """
     try:
-        from agent.auxiliary_client import get_text_auxiliary_client, build_judge_thinking_extra_body
+        from agent.auxiliary_client import get_text_auxiliary_client
 
         client, model = get_text_auxiliary_client("investigation_judge")
         if client is None or not model:
@@ -868,7 +872,8 @@ def _judge_investigation(
             max_tokens=_JUDGE_MAX_TOKENS,
             temperature=0,
             timeout=15,
-            extra_body=build_judge_thinking_extra_body(model),
+            # 判定件不需要思考；与 plugins/_llm_judge.py 的判定通道一致显式关闭
+            extra_body={"reasoning_effort": "none"},
         )
         raw = (response.choices[0].message.content or "").strip()
 
@@ -943,16 +948,15 @@ def _classify_via_llm(user_message: str, history_summary: str = "") -> str | Non
         return cached
 
     try:
-        from agent.auxiliary_client import get_text_auxiliary_client, build_judge_thinking_extra_body
+        from agent.auxiliary_client import get_text_auxiliary_client
 
         client, model = get_text_auxiliary_client("complexity_classify")
         if client is None or not model:
             logger.debug("read-think gate: no auxiliary client → fallback")
             return None
 
-        # thinking mode 下 GLM/DeepSeek 可能将答案放在 reasoning_content。
-        # 禁用推理强制直接输出；GLM-5.3 不支持禁用 → 最低档 effort。
-        extra_body = build_judge_thinking_extra_body(model)
+        # 分类件不需要思考，直接输出判定；与调查评审的 extra_body 一致
+        extra_body = {"reasoning_effort": "none"}
 
         # 构建上下文（当前消息 + 历史摘要）
         context = user_message[:500]
