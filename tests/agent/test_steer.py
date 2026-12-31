@@ -481,7 +481,7 @@ class TestSteerInjection:
         """The appended user dict carries no _DB_PERSISTED_MARKER yet, so the
         next _flush_messages_to_session_db writes it to state.db — the steer
         text lands in the durable transcript (messages.content, role=user)."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
         agent = _bare_agent()
         agent.steer("remember this decision")
@@ -569,6 +569,19 @@ class TestSteerInjection:
             agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
         assert not invoke.called
         assert agent._pending_steer == "later"
+
+    def test_the_delivery_log_line_holds_the_length_not_the_text(self, caplog):
+        """INFO+ log lines reach `hermes debug share` uploads."""
+        agent = _bare_agent()
+        text = "call 15551234567 about private health details"
+        agent.steer(text)
+        messages = [{"role": "tool", "content": "output", "tool_call_id": "a"}]
+        with caplog.at_level("DEBUG", logger="run_agent"):
+            agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
+        assert text in messages[-1]["content"]
+        info = [r.getMessage() for r in caplog.records if r.levelname != "DEBUG"]
+        assert any("Delivered /steer" in line and f"{len(text)} chars" in line for line in info), info
+        assert not any("15551234567" in line for line in info), info
 
     def test_no_op_when_no_steer_pending(self):
         agent = _bare_agent()
