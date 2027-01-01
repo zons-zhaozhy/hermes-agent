@@ -52,6 +52,11 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     # The deprecated libolm fallback (MATRIX_E2EE_BACKEND=libolm).
     "matrix-libolm": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
+    # dingtalk left [all] as "covered by lazy-install" (pyproject 2026-05-12 policy) and the
+    # DingTalk adapter imports dingtalk_stream; without this entry _anchors fell back to the
+    # extra name, the generation carry (committed_generation_extras iterates ANCHORS) could
+    # never see it, and every env rebuild dropped the SDK (2026-12-30: new envs fatal).
+    "dingtalk": "dingtalk_stream",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
     "modal": "modal",
