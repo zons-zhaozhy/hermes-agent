@@ -90,6 +90,14 @@ class GatewayStartupWarmupMixin:
                 "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
                 time.monotonic() - t0, tool_count or 0,
             )
+        # The native session WebSocket imports ``tui_gateway.ws`` on its first upgrade; paid on the
+        # owner loop it froze every platform heartbeat (7.4 s measured) and lost the ``ready`` frame.
+        from gateway.run_api import warm_gateway_ws_stack
+        with _log_suppressed(
+            logging.WARNING, "Dashboard WebSocket warm-up failed; the first upgrade imports it inline",
+            exc_info=True,
+        ):
+            await asyncio.get_running_loop().run_in_executor(None, warm_gateway_ws_stack)
         # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
         # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
         from agent.turn_preload import finish_boot_warmup
