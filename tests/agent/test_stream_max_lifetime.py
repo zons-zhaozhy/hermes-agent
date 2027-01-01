@@ -90,6 +90,34 @@ def test_cap_cuts_a_stream_that_never_goes_quiet(drip_wire, monkeypatch, tmp_pat
     assert call("short").choices[0].message.content == "."
 
 
+def test_an_explicit_provider_request_timeout_caps_a_dripping_stream(drip_wire, monkeypatch, tmp_path):
+    """``providers.<id>.timeout_seconds`` is the operator's deadline for the WHOLE response, not just
+    the gap between socket reads: a stream that keeps trickling chunks resets the read timeout on
+    every chunk and otherwise outlives the deadline (2026-01-01 bigmodel: 5 chunks over 24 min,
+    elapsed 3620s against a 900s timeout). With the yaml cap still off, the request timeout alone
+    must cut the attempt and name the setting that set it."""
+    (tmp_path / "config.yaml").write_text(
+        "providers:\n  custom:\n    request_timeout_seconds: 2\n")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "1.0")
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "2")
+    agent = run_agent.AIAgent(
+        api_key="test-key", base_url=drip_wire.base_url, model="m", provider="custom",
+        platform="cli", quiet_mode=True, skip_context_files=True, skip_memory=True,
+        enabled_toolsets=[], max_iterations=1,
+    )
+    def call(prompt):
+        return interruptible_streaming_api_call(agent, {"model": "m", "messages": [{"role": "user", "content": prompt}]})
+
+    started = time.time()
+    with pytest.raises(StreamLifetimeExceeded, match="timeout_seconds"):
+        call("hi")
+    assert time.time() - started < 6.0
+    # Cap kills are not stale kills: the breaker (giveup 2) must not refuse a healthy request.
+    assert call("short").choices[0].message.content == "."
+
+
 def test_yaml_key_is_off_by_default_and_never_undercuts_the_stale_timeout(monkeypatch, tmp_path):
     assert DEFAULT_CONFIG["agent"]["stream_max_lifetime"] == 0
     _set_cap(monkeypatch, tmp_path, 60)

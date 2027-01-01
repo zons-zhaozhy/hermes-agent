@@ -342,7 +342,7 @@ class StreamingWaitMonitor:
                 f"Provider stream stalled: no chunks and the request worker did not unwind after "
                 f"{self._same_attempt_kills} stale-stream kills; request abandoned.")
         else:  # the copy names the setting, like a cap kill that did unwind
-            self._abandon_error = StreamLifetimeExceeded(elapsed, self._lifetime.cap)
+            self._abandon_error = StreamLifetimeExceeded(elapsed, self._lifetime.cap, self._lifetime.source)
         self._call_done.set()
 
     def _poll_local_load_notice(self, now: float) -> bool:
@@ -452,11 +452,11 @@ class StreamingWaitMonitor:
         if elapsed is None:
             return
         model = self.api_kwargs.get("model", "unknown")
-        logger.warning("Stream still running after %.0fs (stream_max_lifetime %.0fs) — killing connection. "
-                       "model=%s", elapsed, self._lifetime.cap, model)
+        logger.warning("Stream still running after %.0fs (lifetime cap %.0fs via %s) — killing connection. "
+                       "model=%s", elapsed, self._lifetime.cap, self._lifetime.source, model)
         self.agent._buffer_diagnostic_status(
-            f"⚠️ Response still streaming after {int(elapsed)}s (stream_max_lifetime "
-            f"{int(self._lifetime.cap)}s, model: {model}). Aborting...")
+            f"⚠️ Response still streaming after {int(elapsed)}s (lifetime cap "
+            f"{int(self._lifetime.cap)}s via {self._lifetime.source}, model: {model}). Aborting...")
         killed = self._attempt_stream_response
         self._lifetime_kill = (attempt, elapsed)  # before the abort: the woken worker reads it at once
         with contextlib.suppress(Exception):
@@ -479,7 +479,7 @@ class StreamingWaitMonitor:
         with self.stream_attempt_lock:
             if kill[0] != int(self.stream_attempt_state["current"]):
                 return e
-        err = StreamLifetimeExceeded(kill[1], self._lifetime.cap)
+        err = StreamLifetimeExceeded(kill[1], self._lifetime.cap, self._lifetime.source)
         err.__cause__ = e
         return err
 
@@ -505,7 +505,15 @@ class StreamingWaitMonitor:
         sleep_watch = (SleepWatch(interval=0.3) if self.agent.base_url
                        and is_loopback_host(urlsplit(self.agent.base_url).hostname) else None)
         if not rearmed:  # one lifetime clock per request, as when retries stayed on one worker
-            self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
+            from agent.stream_max_lifetime import configured_stream_max_lifetime
+            from hermes_cli.timeouts import get_provider_request_timeout
+
+            request_timeout = get_provider_request_timeout(self.agent.provider, self.agent.model, streaming=True)
+            yaml_cap = configured_stream_max_lifetime()
+            source = ("agent.stream_max_lifetime" if yaml_cap > 0
+                      else f"providers.{self.agent.provider} timeout_seconds")
+            self._lifetime = StreamLifetime(
+                resolve_stream_max_lifetime(self._stream_stale_timeout, request_timeout), source=source)
         logger.debug("stream watchdog armed: stale=%.0fs cap=%.0fs model=%s", self._stream_stale_timeout,
                      self._lifetime.cap, self.api_kwargs.get("model", "unknown"))
         while not self._call_done.is_set():

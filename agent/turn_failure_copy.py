@@ -563,9 +563,9 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
     so neither waiting nor a backup provider helps."""
     if isinstance(error, StreamLifetimeExceeded):
-        return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
-                f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "
-                "cap off, if this model legitimately streams this long.")
+        return (f"The response was still streaming when {error.source} ({error.cap:g}s) cut it, "
+                f"on all {attempts} attempts. Raise that setting (agent.stream_max_lifetime also "
+                "overrides a provider timeout) if this model legitimately streams this long.")
     first_attempt = attempts == 1 and reason in _EXHAUSTED_FIRST_ATTEMPT_LEADS
     lead = (_EXHAUSTED_FIRST_ATTEMPT_LEADS if first_attempt else _EXHAUSTED_LEADS).get(
         reason, _EXHAUSTED_DEFAULT_LEAD).format(label=label, attempts=attempts)
