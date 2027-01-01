@@ -58,6 +58,13 @@ def test_gateway_failure_writer_preserves_accepted_turn_identity(tmp_path):
     assert data["blocked_external_attempts"] == [], data["blocked_external_attempts"]
     assert data["passed"] == data["total"], data["observations"]
     assert result.returncode == 0, result.stdout + result.stderr
+    # The probe's throwaway home must not outlive it: each run used to leave a ~55 MB
+    # state.db behind (2027-01-02: two homes from two runs were found on this machine).
+    # The probe removes the bulk on exit; its interpreter-teardown threads can still re-touch
+    # empty cache dirs, so the parent (subprocess fully exited, nothing can recreate) sweeps.
+    import shutil
+    shutil.rmtree(Path(data["home"]), ignore_errors=True)
+    assert not Path(data["home"]).exists(), data["home"]
 
 
 def test_failure_owner_follows_only_live_lineage_markers(tmp_path):

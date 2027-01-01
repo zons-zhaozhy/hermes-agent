@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 ROOT = Path(sys.argv[1]).resolve()
 RECEIPT = Path(sys.argv[2]).resolve()
-HOME = Path(tempfile.mkdtemp(prefix="hermes-104653-state-"))
+# Throwaway home: created per run and removed on exit (the receipt records its path).
+HOME = Path(tempfile.mkdtemp(prefix="gw-failure-ownership-probe-"))
 # Discard inherited credentials/config, preserve only interpreter essentials.
 keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "TZ")}
 os.environ.clear()
@@ -373,4 +374,6 @@ try:
     passed = asyncio.run(main())
 finally:
     server.shutdown()
+    import shutil
+    shutil.rmtree(HOME, ignore_errors=True)  # the receipt already records the path
 sys.exit(0 if passed else 1)
