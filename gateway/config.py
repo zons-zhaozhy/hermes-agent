@@ -254,6 +254,8 @@ class Platform(Enum):
     MSGRAPH_WEBHOOK = "msgraph_webhook"
     BLUEBUBBLES = "bluebubbles"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
+    FEISHU = "feishu"  # fork: feishu stays a core platform here (upstream moved it to the Labs plugin)
+  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod
     def _missing_(cls, value):
