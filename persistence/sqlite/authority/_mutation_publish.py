@@ -11,7 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
-from ._runtime import _json
+from ._runtime import _json, _sqlite_payload_json
 from ._runtime_guards import (active_turn_transcript_mark, has_active_branch_turn, require_branchable,
                               require_target_advanceable)
 from ._runtime_picks import validate_prepared

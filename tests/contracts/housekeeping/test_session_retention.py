@@ -15,7 +15,7 @@ import session_retention
 from hermes_constants import get_hermes_home
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.housekeeping.maintenance import PruneCriteria
 from tests.contracts._scopes import MEDIA_ROOT
 
@@ -230,6 +230,37 @@ def _prune(store, scope, admin, **kwargs):
     # This tree also runs three state_meta chores and reports their counts; their own tests live in
     # tests/persistence_sqlite/housekeeping/, so the retention contract below ignores them.
     return {key: value for key, value in result.items() if key not in _STATE_META_CHORES}
+
+
+def test_auto_prune_keeps_the_finished_subagents_of_a_chat_that_stays(backend, scope_a):
+    store = backend.open(scope_a)
+    old = NOW - 120 * DAY
+    delegate = SessionLineageKind.DELEGATE
+
+    def seed(chat, *, ended):
+        store.sessions.create(NewSession(chat, "cli"))
+        store.sessions.create(NewSession(f"{chat}-sub", "subagent", parent_session_id=chat, lineage_kind=delegate))
+        store.sessions.create(NewSession(f"{chat}-nested", "subagent", parent_session_id=f"{chat}-sub", lineage_kind=delegate))
+        for sid in (chat, f"{chat}-sub", f"{chat}-nested"):
+            store.messages.append(sid, NewMessage(role="user", content="task", timestamp=old))
+        store.sessions.end(f"{chat}-sub", "done")
+        store.sessions.end(f"{chat}-nested", "done")
+        if ended:
+            store.sessions.end(chat, "done")
+        else:
+            store.messages.append(chat, NewMessage(role="user", content="back again", timestamp=NOW))
+
+    seed("live", ended=False)
+    seed("idle", ended=True)
+    left = lambda: {sid for chat in ("live", "idle") for sid in (chat, f"{chat}-sub", f"{chat}-nested") if store.sessions.get(sid)}
+    # CONTRACT: the automatic prune keeps every subagent of a chat that stays, at any depth; an expired chat goes with its own.
+    assert store.maintenance.prune_reclaim_estimate(90, keep_linked_subagents=True).prunable == 3
+    assert _prune(store, scope_a, _Admin(), retention_days=90)["pruned"] == 3
+    assert left() == {"live", "live-sub", "live-nested"}
+    # CONTRACT: an explicit prune takes exactly what its preview lists, subagents of a live chat included.
+    listed = {row.session_id for row in store.maintenance.list_prune_candidates(None, "subagent", whole_lineages=True)}
+    assert listed == {"live-sub", "live-nested"}
+    assert set(store.maintenance.prune_sessions(None, "subagent", media_root=MEDIA_ROOT).deleted_ids) == listed
 
 
 def test_run_auto_prune_refuses_a_negative_retention(backend, scope_a, caplog):

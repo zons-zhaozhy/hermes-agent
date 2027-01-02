@@ -160,6 +160,7 @@ def _special(mgr, kind, target, call, args, kwargs):
                                                verify_at=kwargs.get("verify_at") or 0.0,
                                                recent_history=history if isinstance(history, list) else None,
                                                failed_exits=failed_exits,
+                                               failure=str(kwargs.get("failure") or ""),
                                                count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
             if mgr.superseded:
                 decision = mgr.continue_after_edit(decision) or decision
@@ -240,6 +241,13 @@ async def automation(connection, ref, params):
     stamps[ref.session_id] = time.monotonic()
     runner = authority.runner
     home = Path(authority.profile_id)
+    if kind == "loop" and call == "set":
+        if "files" in kwargs:  # paths this gateway retained, never a client's
+            raise AuthorityRefusal("invalid_params", field="files")
+        if attachments := kwargs.pop("attachments", None):  # staged uploads, as ``slash.exec attachments``
+            from gateway.session_busy_controls import steer_attachments
+            paths, mimes = await steer_attachments(authority, attachments)
+            kwargs["files"] = [{"path": path, "mime": mime} for path, mime in zip(paths, mimes)]
 
     def run():
         from gateway.run import _profile_runtime_scope

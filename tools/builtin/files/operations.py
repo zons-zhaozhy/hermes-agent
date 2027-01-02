@@ -11,7 +11,6 @@ import binascii
 import os
 import re
 import sys
-import difflib
 import hashlib
 import json
 import logging
@@ -38,6 +37,7 @@ from tools.builtin.files.models import (
     normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.masks import shown_diff
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -918,9 +918,9 @@ class ShellFileOperations(FileOperations):
         return head_result.exit_code == 0 and _has_bom(head_result.stdout)
 
     def _unified_diff(self, old_content: str, new_content: str, filename: str) -> str:
-        return ''.join(difflib.unified_diff(
+        return shown_diff(
             old_content.splitlines(keepends=True), new_content.splitlines(keepends=True),
-            fromfile=f"a/{filename}", tofile=f"b/{filename}"))
+            fromfile=f"a/{filename}", tofile=f"b/{filename}", path=filename)
 
     # --- READ ---------------------------------------------------------------
 
@@ -1930,7 +1930,7 @@ class ShellFileOperations(FileOperations):
                     "performed; do not re-send this patch."))
         err_msg = error or f"Could not find match for old_string in {path}"
         try:
-            err_msg += format_no_match_hint(err_msg, match_count, old_string, content)
+            err_msg += format_no_match_hint(err_msg, match_count, old_string, content, path)
         except Exception:
             pass
         return PatchResult(error=err_msg)

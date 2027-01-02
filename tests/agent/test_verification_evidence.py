@@ -707,3 +707,39 @@ def test_masked_ad_hoc_run_is_remembered_for_the_nudge(tmp_path, monkeypatch):
         assert last_unattributed_run(session_id="s1", root=str(tmp_path.resolve())) == masked
     finally:
         script.unlink(missing_ok=True)
+
+def test_commit_keeps_a_pass_and_an_unrecorded_change_ends_it(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _node_project(repo)
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(repo), *args],
+                       check=True, capture_output=True)
+
+    def status():
+        return verification_status(session_id="s1", cwd=repo)["status"]
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "start")
+    source = repo / "app.js"
+    source.write_text("one\n")
+    mark_workspace_edited(session_id="s1", cwd=repo, paths=[str(source)])
+    record_terminal_result(command="scripts/run_tests.sh", cwd=repo, session_id="s1", exit_code=0)
+    index = (repo / ".git" / "index").read_bytes()
+    assert status() == "passed"
+    assert (repo / ".git" / "index").read_bytes() == index  # reading must not stage the user's files
+
+    git("add", "-A")
+    assert status() == "passed"
+    git("commit", "-qm", "checked work")
+    assert status() == "passed"
+
+    source.write_text("two\n")  # as ``sed -i`` would: no file tool, nothing recorded
+    assert status() == "stale"
+    git("commit", "-qam", "unchecked work")
+    assert status() == "stale"

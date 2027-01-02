@@ -48,6 +48,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "requires_hermes", "python_runtime", "provides_locales", "requires_auth",
     "oauth", "config_keys", "gate_suites", "gate_policy", "gate_kind",
     "gate_audit", "telemetry_namespace", "provides_model_providers", "legacy_config_key",
+    "provides_model_providers", "legacy_config_key", "owner_secret_opt_out",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -245,6 +246,17 @@ def legacy_config_key(raw: object, plugin_id: str) -> str:
     return raw
 
 
+def owner_secret_opt_out(raw: object, schema: object) -> str:
+    """A manifest's ``owner_secret_opt_out``: the ``config_schema`` bool that stops this package from reading the
+    launch profile's values for another profile (``ModelServices.owner_secret``). Raises ``ValueError``."""
+    if raw is None:
+        return ""
+    spec = schema.get(raw) if isinstance(raw, str) and isinstance(schema, Mapping) else None
+    if not isinstance(spec, Mapping) or str(spec.get("type")).lower() not in ("bool", "boolean"):
+        raise ValueError(f"owner_secret_opt_out must name a bool setting in config_schema, not {raw!r}")
+    return str(raw)
+
+
 def _dependency_entry(item: object) -> Optional[dict[str, Any]]:
     """``{id, version_range}`` from a requires_plugins item (str shorthand ok); None when malformed."""
     if isinstance(item, str):
@@ -320,6 +332,11 @@ def _parse_manifest_v2_fields(
     gate_kind = _manifest_gate_kind(data, key, provides_hooks)
     gate_audit = _manifest_gate_audit(data, key)
     config_keys = manifest_config_keys(data, key)
+    try:
+        opt_out = owner_secret_opt_out(data.get("owner_secret_opt_out"), schema)
+    except ValueError as exc:  # the package loads; owner_secret then refuses it
+        logger.warning("Plugin %s: %s; ignoring", key, exc)
+        opt_out = ""
     # Forward compat: unknown fields warn (never fail); v1 manifests only at debug.
     unknown = sorted(set(data.keys()) - _KNOWN_MANIFEST_FIELDS)
     if unknown:
@@ -333,6 +350,7 @@ def _parse_manifest_v2_fields(
         "homepage": str(data.get("homepage") or ""), "tags": tags, "config_keys": config_keys,
         "gate_suites": gate_suites, "gate_policy": gate_policy,
         "gate_kind": gate_kind, "gate_audit": gate_audit,
+        "owner_secret_opt_out": opt_out,
     }
 
 
@@ -568,10 +586,14 @@ class PluginManifest:
     config_keys: list[str] = field(default_factory=list)
     # Top-level config.yaml section ``get_config`` falls back to, read-only (see :func:`legacy_config_key`).
     legacy_config_key: Optional[str] = None
+    # The bool setting an install owner turns on to keep the launch profile's values from other profiles.
+    owner_secret_opt_out: str = ""
     provides_middleware: list[str] = field(default_factory=list)
     # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
+    # Settings id of the plugin that lists this model-provider package there; "" for any other plugin.
+    companion_of: str = ""
     telemetry_namespace: str = ""
 
 

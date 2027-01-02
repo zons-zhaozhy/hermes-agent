@@ -160,6 +160,7 @@ import type { GatewayEvent } from './gateway-events.js'
 import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
 import {
   decideLivenessForceClose,
+  LIVENESS_PROBE_TIMEOUT_MS,
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
@@ -266,6 +267,9 @@ export const JSON_RPC_INTERNAL_ERROR = -32603
 /** A window-owned request's session is not shown by any window of this client (tui_gateway/server_requests.py::NOT_SHOWN_CODE). */
 export const JSON_RPC_SESSION_NOT_SHOWN = 4404
 
+/** The window took a plugin request and gave it up: unanswered, and no other window may run it (gateway/session_plugin_rpc.py::ABANDONED_CODE). */
+export const JSON_RPC_REQUEST_ABANDONED = 4409
+
 /** Map a raw `error` member of a response frame to the typed error every surface inspects. */
 export function jsonRpcErrorFromFrame(raw: unknown, fallbackMessage = 'Hermes RPC failed'): JsonRpcGatewayError {
   const err = (raw && typeof raw === 'object' ? raw : {}) as JsonRpcErrorPayload
@@ -336,6 +340,12 @@ export interface JsonRpcRequestChannelOptions {
    * Ink TUI over stdio) keeps exactly today's behaviour.
    */
   workingSessionCount?: () => number
+  /**
+   * The owner's own liveness probe: it rejects only once this SOCKET is proven dead, and stays pending
+   * while the gateway answers nobody (`probeGatewayLiveness`). With it the heartbeat deadline is no
+   * longer a verdict of its own: silence that long starts this probe instead of dropping the transport.
+   */
+  probeLiveness?: () => Promise<unknown>
   /** `setTimeout`/`setInterval` handles are `unref`'d when the runtime supports it (Node) so a pending call cannot pin the process. */
   unrefTimers?: boolean
   /**
@@ -411,6 +421,8 @@ const READY_FRAME_WAIT_MS = 5_000
 // renderer, intensive throttling, OS suspend): the gap says nothing about the
 // peer, so the deadline is not judged on it alone.
 const LATE_TICK_INTERVALS = 1.5
+// A free gateway answers a ping well within this.
+const STUCK_ANSWER_MS = 250
 
 // Hoisted decoder: attach mode can drive high-frequency binary frames (tool
 // deltas, reasoning streams) and a fresh TextDecoder per message is avoidable
@@ -482,6 +494,10 @@ export class JsonRpcRequestChannel {
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
   private backendDeviceHardware = false
+  /** The bound generation's backend withholds a refused turn control's generation from older builds (`client.capabilities` `control_refusal_generation`). */
+  private backendControlRefusalGeneration = false
+  /** The generation this build declared that it keeps a control refusal's generation out of its cache. */
+  private controlRefusalDeclaredTo: JsonRpcTransport | null = null
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -493,6 +509,10 @@ export class JsonRpcRequestChannel {
   private attachedAt = 0
   private backendReplayPaging = false
   private readonly answeredRequests = new Set<string>()
+  /** Requests handed out on this transport. */
+  private readonly deliveredRequests = new Set<string>()
+  /** Sessions being read on a connection that never dropped: what was handed out on it is still on screen. */
+  readonly liveReads = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -504,6 +524,7 @@ export class JsonRpcRequestChannel {
       | 'onRequestHandlerError'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
+      | 'probeLiveness'
       | 'userDevice'
       | 'workingSessionCount'
     >
@@ -517,6 +538,7 @@ export class JsonRpcRequestChannel {
       | 'onRequestHandlerError'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
+      | 'probeLiveness'
       | 'userDevice'
       | 'workingSessionCount'
     >
@@ -537,6 +559,7 @@ export class JsonRpcRequestChannel {
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
       onUnhandledRequest: options.onUnhandledRequest,
+      probeLiveness: options.probeLiveness,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       unrefTimers: options.unrefTimers ?? false,
@@ -632,6 +655,8 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -656,6 +681,8 @@ export class JsonRpcRequestChannel {
     this.announcedTo = null
     this.backendReplayPaging = false
     this.answeredRequests.clear()
+    this.deliveredRequests.clear()
+    this.liveReads.clear()
     this.capabilitiesReady = null
     this.settleReadyWaiters()
     this.rejectAllPending(error)
@@ -730,20 +757,14 @@ export class JsonRpcRequestChannel {
       }
 
       if (timeoutMs > 0) {
-        pending.timer = setTimeout(() => {
-          if (this.pending.delete(id)) {
-            detachAbort()
-            // Include the configured timeout so a caller (or a user looking
-            // at an error toast) can tell whether the default window fired
-            // or a per-call override — e.g. /compress opts into 120s.
-            const seconds = Math.round(timeoutMs / 1000)
-            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
-          }
-        }, timeoutMs)
-
-        if (this.options.unrefTimers) {
-          unrefTimer(pending.timer)
-        }
+        this.armDeadline(id, pending, timeoutMs, () => {
+          detachAbort()
+          // Include the configured timeout so a caller (or a user looking
+          // at an error toast) can tell whether the default window fired
+          // or a per-call override — e.g. /compress opts into 120s.
+          const seconds = Math.round(timeoutMs / 1000)
+          reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
+        })
       }
 
       // Abort drops the pending call immediately (no dangling resolver/timer);
@@ -768,6 +789,55 @@ export class JsonRpcRequestChannel {
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
+  }
+
+  /**
+   * Run *expire* once the call went unanswered for *timeoutMs*. For an owner with `probeLiveness`, time in
+   * which the gateway answered nobody does not count: the call is waiting there and is answered when the
+   * gateway goes on, so giving up on it only loses that answer. A caller that chose a deadline well under
+   * the ordinary budget has its own fallback and keeps it exactly.
+   */
+  private armDeadline(id: GatewayRequestId, call: PendingCall, timeoutMs: number, expire: () => void): void {
+    const probe = timeoutMs * 2 > this.options.requestTimeoutMs ? this.options.probeLiveness : undefined
+
+    const fire = async () => {
+      const startedAt = Date.now()
+      const silentSince = this.lastLivenessAt
+
+      if (probe && startedAt - silentSince >= LIVENESS_PROBE_TIMEOUT_MS) {
+        const alive = await probe().then(() => true, () => false)
+
+        if (this.pending.get(id) !== call) {
+          return
+        }
+
+        // Longer than a heartbeat allows, and the probe had to wait: the gateway was stuck and is back,
+        // and only now gets to work on this call.
+        const stuck =
+          Date.now() - silentSince >= this.options.heartbeatIntervalMs * LATE_TICK_INTERVALS &&
+          Date.now() - startedAt >= STUCK_ANSWER_MS
+
+        if (alive && stuck) {
+          arm()
+
+          return
+        }
+      }
+
+      if (this.pending.delete(id)) {
+        expire()
+      }
+    }
+
+    const arm = () => {
+      call.timer = setTimeout(() => void fire(), timeoutMs)
+
+      if (this.options.unrefTimers) {
+        unrefTimer(call.timer)
+      }
+    }
+
+    arm()
   }
 
   /**
@@ -798,6 +868,8 @@ export class JsonRpcRequestChannel {
     if (this.answeredRequests.has(id)) {
       return true
     }
+
+    this.deliveredRequests.add(id)
 
     let settled = false
 
@@ -896,6 +968,11 @@ export class JsonRpcRequestChannel {
         }
 
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
+
+        if (!authoritative && this.deliveredRequests.has(entry.id) && this.liveReads.has(String(params.session_id))) {
+          continue
+        }
+
         this.deliverRequest(entry.id, entry.method, params, true)
       }
     }
@@ -1082,10 +1159,13 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
     this.backendDeviceHardware = result?.device_bridge_hardware === true
+    this.backendControlRefusalGeneration = result?.control_refusal_generation === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
     }
+
+    this.declareControlRefusalGeneration()
 
     if (
       (!hadClientActivity && this.backendClientActivity) ||
@@ -1093,6 +1173,23 @@ export class JsonRpcRequestChannel {
     ) {
       this.options.onCapabilitiesChange?.()
     }
+  }
+
+  /**
+   * Tell the owner this build keeps a refused turn control's `execution_generation` out of its cached
+   * generation, so a Stop/steer refusal may carry the fence it lost to. A Desktop older than that
+   * extra fence adopts it from any refusal and never declares this, so it is answered without it.
+   * Sent once per connection in a call of its own, so an older owner refusing the key costs only this.
+   */
+  private declareControlRefusalGeneration(): void {
+    const transport = this.transport
+
+    if (!this.backendControlRefusalGeneration || !transport || this.controlRefusalDeclaredTo === transport) {
+      return
+    }
+
+    this.controlRefusalDeclaredTo = transport
+    void this.request('client.capabilities', { control_refusal_generation: true }).catch(() => undefined)
   }
 
   /** (Re)send the bound generation's user device declaration — on its capabilities answer and on a setting change. */
@@ -1215,7 +1312,9 @@ export class JsonRpcRequestChannel {
         this.endStallProbeEpisode()
       }
 
-      if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
+      const silence = now - this.lastLivenessAt
+
+      if (unanswered && silence >= this.options.heartbeatDeadlineMs && !this.options.probeLiveness) {
         if (!stalled || graceProbeSent) {
           this.failHeartbeat(new GatewayTransportError('disconnected', 'WebSocket heartbeat acknowledgement timed out'))
 
@@ -1237,10 +1336,13 @@ export class JsonRpcRequestChannel {
       if (
         this.options.workingSessionCount !== undefined &&
         unanswered &&
-        this.pending.size > 0 &&
         this.activeStallProbe === null &&
         !this.stallProbeEpisodeProbed &&
-        now - this.lastLivenessAt >= this.options.heartbeatIntervalMs
+        silence >= this.options.heartbeatIntervalMs &&
+        // An idle socket has nobody waiting: a probing owner starts one interval before the deadline,
+        // so its verdict comes no later than the deadline did.
+        (this.pending.size > 0 ||
+          (this.options.probeLiveness && silence >= this.options.heartbeatDeadlineMs - this.options.heartbeatIntervalMs))
       ) {
         this.runStallProbe()
       }
@@ -1304,7 +1406,7 @@ export class JsonRpcRequestChannel {
     this.activeStallProbe = probeId
     this.stallProbeEpisodeProbed = true
 
-    probeGatewayLiveness(this).then(
+    ;(this.options.probeLiveness?.() ?? probeGatewayLiveness(this)).then(
       () => {
         if (this.transport !== transport || this.activeStallProbe !== probeId) {
           return
